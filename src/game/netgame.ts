@@ -19,8 +19,8 @@ import type { GameType } from './instance';
 import { Life1, Life3 } from './life';
 import { GameMap } from './map';
 import {
-  Addon, Ark, Asteroid, Base, Billboard, Bullet, Flag, HomingMissile, Object3D, SpaceObject,
-  SpaceShip, spawnExplosion,
+  Addon, Ark, Asteroid, Base, Billboard, Bullet, Flag, HomingMissile, MINI_STAR_MAX_ANGULAR, Object3D,
+  SpaceObject, SpaceShip, spawnExplosion,
 } from './objects';
 import type { Abstract3D, ModelData } from './objects';
 import { P } from './physics';
@@ -403,7 +403,9 @@ export class NetGame extends GameInstance {
       const ambient = this.teams.get('ambient') ?? this.teamsByIndex[0];
       if (ambient) {
         for (const d of s.decor) {
-          new Billboard(this.map, ambient, vec3.fromValues(d.x, d.y, d.z), tex, d.scale, 1);
+          new Billboard(
+            this.map, ambient, vec3.fromValues(d.x, d.y, d.z), tex, d.scale, 1, MINI_STAR_MAX_ANGULAR,
+          );
         }
       }
     }
@@ -515,7 +517,9 @@ export class NetGame extends GameInstance {
       }
       case WireKind.Billboard: {
         if (!team) break;
-        obj = new Billboard(this.map, team, pos, this.rc.tex('flare1'), sp.scale, 1);
+        obj = new Billboard(
+          this.map, team, pos, this.rc.tex('flare1'), sp.scale, 1, MINI_STAR_MAX_ANGULAR,
+        );
         break;
       }
       default:

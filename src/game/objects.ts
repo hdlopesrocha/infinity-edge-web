@@ -1454,11 +1454,26 @@ export function spawnExplosion(
 }
 
 // --------------------------------------------------------------- Billboard
+/**
+ * Largest angular radius (size / camera distance) a mini-star billboard may
+ * have. Far stars keep their world size; the ones the camera flies close to
+ * are shrunk instead of ballooning into huge discs.
+ */
+export const MINI_STAR_MAX_ANGULAR = 0.006;
+
+/** World size for a billboard at `distance`, capped by its angular radius. */
+export function billboardSize(size: number, distance: number, maxAngular: number): number {
+  if (maxAngular <= 0) return size;
+  return Math.min(size, Math.max(0, distance) * maxAngular);
+}
+
 export class Billboard extends Abstract3D {
   pos = vec3.create();
   prevPos = vec3.create();
   team: Team;
   tex: TexEntry | null;
+  /** 0 = world-sized; otherwise cap `sradius / distance` to this value. */
+  maxAngular: number;
 
   get kind(): ObKind {
     return ObKind.Uncollidable;
@@ -1466,13 +1481,14 @@ export class Billboard extends Abstract3D {
 
   constructor(
     map: import('./map').GameMap, team: Team, position: vec3,
-    tex: TexEntry | null, scale: number, alpha: number,
+    tex: TexEntry | null, scale: number, alpha: number, maxAngular = 0,
   ) {
     super(P.EMPTY);
     this.team = team;
     vec3.copy(this.pos, position);
     vec3.copy(this.prevPos, position);
     this.tex = tex;
+    this.maxAngular = maxAngular;
     this.scale = scale;
     this.alpha = alpha;
     map.insertObject(this);
@@ -1497,8 +1513,9 @@ export class Billboard extends Abstract3D {
     if (!d.rc.options.billboards) return;
     const dist = d.camDistance(this.pos);
     const a = this.alpha * clamp((d.rc.options.distance - dist) / 32, 0, 1);
+    const size = billboardSize(this.sradius, dist, this.maxAngular);
     d.draw.setBillboardPrev(this.prevPos[0], this.prevPos[1], this.prevPos[2]);
-    d.draw.drawBillboard(this.tex, this.pos[0], this.pos[1], this.pos[2], this.sradius, [1, 1, 1], a, d.view, d.proj);
+    d.draw.drawBillboard(this.tex, this.pos[0], this.pos[1], this.pos[2], size, [1, 1, 1], a, d.view, d.proj);
     d.rc.renderer.trackDraws();
   }
 }

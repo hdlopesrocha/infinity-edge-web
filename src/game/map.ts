@@ -6,8 +6,8 @@ import { ObKind, OctNode } from '../engine/octree';
 import type { OctItem } from '../engine/octree';
 import type { DrawCtx } from './objects';
 import {
-  Abstract3D, Addon, Ark, Asteroid, Base, Billboard, Bullet, Flag, SmokePuff, SpaceObject, SpaceShip, Fragment,
-  spawnExplosion,
+  Abstract3D, Addon, Ark, Asteroid, Base, Billboard, Bullet, Flag, MINI_STAR_MAX_ANGULAR, SmokePuff, SpaceObject,
+  SpaceShip, Fragment, spawnExplosion,
 } from './objects';
 import type { AddonKind, SmokeOpts } from './objects';
 import { stringToLife } from './life';
@@ -219,7 +219,9 @@ export class GameMap {
         const qtt = def.amount ?? 1;
         const tex = gi.rc.tex('flare1');
         for (let i = 0; i < qtt; i++) {
-          new Billboard(this, team, this.parsePosition(def.position, team), tex, 2, 1);
+          new Billboard(
+            this, team, this.parsePosition(def.position, team), tex, 2, 1, MINI_STAR_MAX_ANGULAR,
+          );
         }
       }
       obj = null;
