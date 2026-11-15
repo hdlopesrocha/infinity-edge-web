@@ -174,6 +174,93 @@ try {
     return R().uiOverlay.teamFilter === 'team1'; })()`));
   await clickRegion(host, 'filter:all');
 
+  // --------------------------------------------------------- roster control
+  // The host manages the bots from the room: AI/team pickers, remove, add; a
+  // guest is kicked with the same × control. Guests only see their own team.
+  const hostRoster = await host.evaluate(`(async () => { ${PAGE}
+    const ids = R().uiOverlay.regions.map((r) => r.id);
+    return {
+      ai: ids.includes('botai:0'), team: ids.includes('botteam:0'),
+      remove: ids.includes('botremove:0'), add: ids.includes('bot:add'),
+      kick: ids.includes('kick:1'),
+    }; })()`);
+  check('host can manage bots and kick guests', hostRoster.ai && hostRoster.team
+    && hostRoster.remove && hostRoster.add && hostRoster.kick, hostRoster);
+  const guestRoster = await guest.evaluate(`(async () => { ${PAGE}
+    const ids = R().uiOverlay.regions.map((r) => r.id);
+    return {
+      ai: ids.some((id) => id.startsWith('botai:')),
+      team: ids.some((id) => id.startsWith('botteam:')),
+      remove: ids.some((id) => id.startsWith('botremove:')),
+      add: ids.includes('bot:add'), kick: ids.some((id) => id.startsWith('kick:')),
+    }; })()`);
+  check('guest roster stays read-only', !guestRoster.ai && !guestRoster.team
+    && !guestRoster.remove && !guestRoster.add && !guestRoster.kick, guestRoster);
+
+  await clickRegion(host, 'botai:0');
+  const aiChoice = await host.evaluate(`(async () => { ${PAGE}
+    const current = 'opt:botai:0:' + snap().bots[0].ai;
+    const r = R().uiOverlay.regions.find((x) => x.id.startsWith('opt:botai:0:') && x.id !== current);
+    return r ? r.id : null; })()`);
+  check('host opened the bot AI dropdown', !!aiChoice, aiChoice);
+  await clickRegion(host, aiChoice);
+  const aiId = aiChoice.slice('opt:botai:0:'.length);
+  const aiSynced = await poll(guest, `snap() && snap().bots[0].ai === ${JSON.stringify(aiId)}`, 20000);
+  check('bot AI change reaches the guest', aiSynced === true, aiId);
+
+  await clickRegion(host, 'botteam:0');
+  const botTeamChoice = await host.evaluate(`(async () => { ${PAGE}
+    const current = 'opt:botteam:0:' + snap().bots[0].team;
+    const r = R().uiOverlay.regions.find((x) => x.id.startsWith('opt:botteam:0:') && x.id !== current);
+    return r ? r.id : null; })()`);
+  check('host opened the bot team dropdown', !!botTeamChoice, botTeamChoice);
+  await clickRegion(host, botTeamChoice);
+  const botTeam = botTeamChoice.slice('opt:botteam:0:'.length);
+  const botTeamSynced = await poll(guest, `snap() && snap().bots[0].team === ${JSON.stringify(botTeam)}`, 20000);
+  check('bot team change reaches the guest', botTeamSynced === true, botTeam);
+
+  const botCount = await host.evaluate(`(async () => { ${PAGE} return snap().bots.length; })()`);
+  await clickRegion(host, 'botremove:0');
+  const botRemoved = await poll(guest, `snap() && snap().bots.length === ${botCount - 1}`, 20000);
+  check('host removed a bot (guest rosters shrink)', botRemoved === true, { before: botCount });
+  await clickRegion(host, 'bot:add');
+  const botAdded = await poll(guest, `snap() && snap().bots.length === ${botCount}
+    && snap().bots[snap().bots.length - 1].name.startsWith('BOT')`, 20000);
+  check('host added a bot (guest rosters grow)', botAdded === true, { after: botCount });
+  // Adding jumps to the new tail row; reset the roster scroll before the team
+  // checks below (clicking a filter goes back to the top).
+  await clickRegion(host, 'filter:team1');
+  await clickRegion(host, 'filter:all');
+
+  // ------------------------------------------------------------- kick guest
+  // A second guest joins so the host's × on a player row can be exercised;
+  // the kicked client must leave the room and the roster must shrink again.
+  const spare = await openPage(PORT, pageUrl('multiplayer', 'spare', 'SparePilot'), DEBUG);
+  const spareFound = await spare.evaluate(`(async () => {
+    ${PAGE}
+    await until(() => window.__ieMP && R(), 60000);
+    const mp = window.__ieMP;
+    await mp.connect();
+    await until(() => mp.online, 20000);
+    await until(uiReady, 30000);
+    const k = await until(() => {
+      const room = mp.rooms.find((x) => x.id === ${JSON.stringify(roomId)});
+      if (!room) return null;
+      const key = room.hostPubkey + ':' + room.id;
+      return R().uiOverlay.regions.some((r) => r.id === 'join:' + key) ? key : null;
+    }, 60000);
+    return k;
+  })()`);
+  await clickRegion(spare, 'join:' + spareFound);
+  await spare.waitForUrl('#/room', 90000);
+  const threeInRoom = await poll(host, `snap() && snap().players.length === 3`, 30000);
+  check('second guest joined the room', threeInRoom === true);
+  await clickRegion(host, 'kick:2');
+  await spare.waitForUrl('#/multiplayer', 60000);
+  const kicked = await poll(host, `snap() && snap().players.length === 2
+    && !snap().players.some((p) => p.name === 'SparePilot')`, 30000);
+  check('host kicked the second guest', kicked === true);
+
   // ------------------------------------------------------------------- chat
   await clickRegion(guest, 'chat');
   await typeChat(guest, 'hello from the guest');

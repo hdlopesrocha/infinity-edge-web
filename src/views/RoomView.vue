@@ -130,6 +130,26 @@ export default defineComponent({
           mp.setPlayerTeam(index, team);
           refresh();
         },
+        setBotTeam: (index, team) => {
+          mp.setBotTeam(index, team);
+          refresh();
+        },
+        setBotAi: (index, ai) => {
+          mp.setBotAi(index, ai);
+          refresh();
+        },
+        removeBot: (index) => {
+          mp.removeBot(index);
+          refresh();
+        },
+        addBot: () => {
+          mp.addBot();
+          refresh();
+        },
+        kickPlayer: (index) => {
+          mp.kickPlayer(index);
+          refresh();
+        },
         cycleBet: () => {
           mp.cycleBet();
           refresh();

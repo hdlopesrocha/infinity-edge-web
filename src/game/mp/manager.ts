@@ -33,7 +33,9 @@ import { decodeMessage, encodeMessage, textDecoder, textEncoder } from '../net';
 import { GameMsg } from '../protocol';
 import { decodeVoiceFrame, encodeVoiceFrame } from './voice';
 import { loadLevel } from '../levels';
-import { rosterFor } from '../agents';
+import { nextBotName, rosterFor } from '../agents';
+import type { AgentConfig } from '../agents';
+import { BOT_AIS } from '../ai';
 import { TEAMS } from '../config';
 import {
   createHostCert, importCertKey, newNonce, signAnswer, signAuth, verifyAnswer, verifyAuth,
@@ -100,7 +102,7 @@ export interface RoomPlayerInfo {
   lud16?: string;
 }
 
-/** One of the level's bots as the waiting room shows it (read-only). */
+/** One of the level's bots as the waiting room shows it (host-editable). */
 export interface RoomBotInfo {
   name: string;
   /** Team id ('' = the level's default). */
@@ -397,6 +399,10 @@ export class Multiplayer implements DmTransport {
   private roomTeams: string[] = [];
   /** The level's bots, listed in the waiting room next to the players. */
   private roomBots: RoomBotInfo[] = [];
+  /** Host only: the level's editable roster (the match builds from it). */
+  private roomRoster: AgentConfig[] | null = null;
+  /** Guests the host kicked; their bye must not print a "left" notice. */
+  private kickedPeers = new Set<string>();
   private hostTeam = '';
   private micOn = false;
   /** Host-set escrowed bet amount (0 = none). */
@@ -505,13 +511,16 @@ export class Multiplayer implements DmTransport {
    */
   leaveGuestRoom(): void {
     const room = this.guestRoom?.info ?? this.lastRoom;
+    const guest = this.guestRoom;
+    // Detach before closing: the transport's onclose handler treats a still
+    // attached waiting room as an unexpected drop.
+    this.guestRoom = null;
     if (room && this.pool) {
       const evt = finalizeEvent(
         signalTemplate(room.id, room.hostPubkey, { kind: 'bye', sid: room.sid }), this.sk);
       void this.pool.publish(evt);
     }
-    try { this.guestRoom?.transport.close(); } catch { /* already closed */ }
-    this.guestRoom = null;
+    try { guest?.transport.close(); } catch { /* already closed */ }
     this.roster = [];
     this.roomBots = [];
     this.chat = [];
@@ -843,12 +852,13 @@ export class Multiplayer implements DmTransport {
       names.sort((a, b) => order.indexOf(a) - order.indexOf(b));
       this.roomTeams = names.length > 0 ? names : ['team1'];
       // The host applies this roster when the match starts (instance.ts), so the
-      // waiting room lists exactly the bots that will fly it.
-      this.roomBots = rosterFor(levelKey, def)
-        .filter((a) => a.role === 'bot' && a.enabled)
-        .map((a) => ({ name: a.name, team: a.team, ai: a.ai }));
+      // waiting room lists exactly the bots that will fly it. Keep the roster
+      // itself so the host can retune/remove/add bots from the room.
+      this.roomRoster = rosterFor(levelKey, def);
+      this.refreshRoomBots();
     } catch {
       this.roomTeams = ['team1'];
+      this.roomRoster = null;
       this.roomBots = [];
     }
     this.onRoom?.();
@@ -1011,6 +1021,8 @@ export class Multiplayer implements DmTransport {
     this.roomPassword = '';
     this.roster = [];
     this.roomBots = [];
+    this.roomRoster = null;
+    this.kickedPeers.clear();
     this.chat = [];
     this.roomPhase = 'waiting';
     this.betAmount = 0;
@@ -1104,6 +1116,92 @@ export class Multiplayer implements DmTransport {
       const payload = textEncoder.encode(JSON.stringify({ t: 'team', team }));
       this.guestRoom.transport.send(encodeMessage(GameMsg.Room, payload));
     }
+  }
+
+  /** The level's enabled bots, in the order the room lists them. */
+  private roomBotList(): AgentConfig[] {
+    return this.roomRoster?.filter((a) => a.role === 'bot' && a.enabled) ?? [];
+  }
+
+  /** Rebuild the waiting-room bot list from the editable roster. */
+  private refreshRoomBots(): void {
+    this.roomBots = this.roomBotList().map((b) => ({ name: b.name, team: b.team, ai: b.ai }));
+  }
+
+  /** Host: bot edits change the same roster the match builds from. */
+  private commitBotChange(): void {
+    this.refreshRoomBots();
+    this.broadcastRoom();
+    this.onRoom?.();
+    this.emit();
+  }
+
+  /** Host: change a bot's brain (it flies this brain when the match starts). */
+  setBotAi(index: number, ai: string): void {
+    if (!this.hostingRoom || !BOT_AIS.some((a) => a.id === ai)) return;
+    const bot = this.roomBotList()[index];
+    if (!bot) return;
+    bot.ai = ai;
+    this.commitBotChange();
+  }
+
+  /** Host: move a bot to another team. */
+  setBotTeam(index: number, team: string): void {
+    if (!this.hostingRoom) return;
+    if (!team || (this.roomTeams.length > 0 && !this.roomTeams.includes(team))) return;
+    const bot = this.roomBotList()[index];
+    if (!bot) return;
+    bot.team = team;
+    this.commitBotChange();
+  }
+
+  /** Host: drop a bot from the match (added bots vanish, level bots disable). */
+  removeBot(index: number): void {
+    if (!this.hostingRoom || !this.roomRoster) return;
+    const bot = this.roomBotList()[index];
+    if (!bot) return;
+    if (bot.added) {
+      const at = this.roomRoster.indexOf(bot);
+      if (at >= 0) this.roomRoster.splice(at, 1);
+    } else {
+      bot.enabled = false;
+    }
+    this.commitBotChange();
+  }
+
+  /** Host: add another bot to the match (same roster path as the briefing). */
+  addBot(): void {
+    if (!this.hostingRoom || !this.roomRoster) return;
+    const teams = this.roomTeams.length > 0 ? this.roomTeams : [DEFAULT_TEAM];
+    const bots = this.roomBotList();
+    const name = nextBotName(this.roomRoster);
+    this.roomRoster.push({
+      id: name, name, role: 'bot', enabled: true, added: true,
+      team: teams[bots.length % teams.length],
+      ai: BOT_AIS[0].id,
+    });
+    this.commitBotChange();
+  }
+
+  /** Host: remove a guest from the waiting room (their view returns to the lobby). */
+  kickPlayer(index: number): void {
+    if (!this.hostingRoom || index <= 0) return;
+    const entry = [...this.links.entries()].filter(([, l]) => l.authed)[index - 1];
+    if (!entry) return;
+    const [pubkey, link] = entry;
+    this.kickedPeers.add(pubkey);
+    try {
+      const payload = textEncoder.encode(JSON.stringify({ t: 'kick' }));
+      link.transport.send(encodeMessage(GameMsg.Room, payload));
+    } catch { /* the link is already down */ }
+    this.pushChat({
+      from: '', text: `${link.name} was removed by the host`, at: Date.now(), system: true,
+    });
+    // Give the kick frame a moment to reach the guest, then drop the link.
+    setTimeout(() => {
+      if (this.links.get(pubkey) === link) this.dropPeer(pubkey, true, true);
+      else this.kickedPeers.delete(pubkey);
+    }, 120);
   }
 
   /** Chat message from this client (room or match: the relay keeps it alive). */
@@ -1900,8 +1998,9 @@ export class Multiplayer implements DmTransport {
     this.onVoice?.(index, pcm);
   }
 
-  private dropPeer(pubkey: string, intentional = false): void {
+  private dropPeer(pubkey: string, intentional = false, quiet = false): void {
     const leaving = this.links.get(pubkey);
+    const kicked = this.kickedPeers.delete(pubkey);
     const sessionId = this.linkSessionIds.get(pubkey);
     // An UNEXPECTED drop of a joined guest during a live match keeps its slot
     // and freezes the match for everyone until it rejoins (or the host drops
@@ -1929,7 +2028,7 @@ export class Multiplayer implements DmTransport {
       this.emit();
       return;
     }
-    if (leaving && this.hostingRoom) {
+    if (leaving && this.hostingRoom && !quiet && !kicked) {
       this.pushChat({ from: '', text: `${leaving.name} left the room`, at: Date.now(), system: true });
     }
     this.links.delete(pubkey);
@@ -2367,6 +2466,23 @@ export class Multiplayer implements DmTransport {
       this.chat = [];
       this.guestBetAccepted = false;
       this.betError = '';
+      // If the host drops the link while we wait (kick / room closed), leave
+      // the room screen instead of sitting on a stale snapshot. During the
+      // match NetGame replaces this handler with its reconnect logic.
+      result.onclose = () => {
+        const guest = this.guestRoom;
+        if (!guest || guest.transport !== result || guest.phase !== 'waiting') return;
+        this.guestRoom = null;
+        this.roster = [];
+        this.roomBots = [];
+        this.chat = [];
+        this.roomPhase = 'waiting';
+        this.guestBetAccepted = false;
+        this.betError = '';
+        this.status = 'connection to the room closed';
+        this.onRoom?.();
+        this.emit();
+      };
     }
     this.emit();
     this.onRoom?.();
@@ -2388,6 +2504,11 @@ export class Multiplayer implements DmTransport {
   }): void {
     const room = this.guestRoom;
     switch (msg.t) {
+      case 'kick':
+        if (!room) return;
+        this.status = 'removed by the host';
+        this.leaveGuestRoom();
+        return;
       case 'paused':
         this.netPaused = msg.paused === true;
         this.netPausedBy = typeof msg.name === 'string' ? msg.name : '';

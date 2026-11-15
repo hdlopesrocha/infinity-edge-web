@@ -79,7 +79,7 @@ composition; the compiled XNB is exact. It is kept only for reference.
 | `#/` → `#/engine` → `#/start` | EngineScreen (floating-gear wheel + "Floating Gear" wordmark, 3 s) → StartScreen ("Infinity Edge" wordmark, 3 s) → MainMenu. The wordmarks are text in the bundled **Airstrike** face (`public/assets/fonts/airstrike.ttf`, by Daniel Zadorozny / Iconian Fonts), preloaded from `index.html` and started before the asset preload; the wheel model is fetched before the rest. Both boot screens show the Floating-Gear loading bar while every model, texture and level is preloaded; the sequence only advances to the menu once that finishes |
 | `#/menu` | MainMenu (SINGLE PLAYER / MULTIPLAYER / HANGAR / OPTIONS / ABOUT, one original icon each) |
 | `#/multiplayer` | Public rooms on Nostr + "create a room" — the whole view is painted into the WebGL frame (`src/game/mp/lobbyui.ts`), no HTML |
-| `#/room` | Browser-hosted waiting room: roster + per-pilot teams, chat, microphone toggle and the host's PLAY — painted into the same WebGL frame (`src/game/mp/roomui.ts`), no HTML |
+| `#/room` | Browser-hosted waiting room: host-managed roster (teams, bot AI/add/remove, guest kick), chat, microphone toggle and the host's PLAY — painted into the same WebGL frame (`src/game/mp/roomui.ts`), no HTML |
 | `?username=<name>` | sets and saves the pilot name (search string or hash query), e.g. `#/menu?username=Bob` |
 | `#/single-player` | CTF / TIME TRIAL |
 | `#/ctf`, `#/tt`, `#/tt/{easy,normal,hard}` | Difficulty menus; TT lists Track 01.. / Demo Track |
@@ -551,10 +551,12 @@ ancestry for cold deep links. Reload rebuilds the stack.
 - Multiplayer waiting room: `npm run room:e2e` drives the host and one guest
   through the room menu with **real CDP input** — the host creates a CTF room
   and stays out of the match, the guest joins the same roster, chat text and
-  mic PCM travel over WebRTC (synthetic microphone), both team pickers are
-  exercised, PLAY starts the match for both, the host's own ship moved to its
-  picked team (`team2`), the guest flies its picked team (`team1`, 11 team1 /
-  12 team2 ships, 2 flags) on the render-only `NetGame`, and chat still relays
+  mic PCM travel over WebRTC (synthetic microphone), the host re-brains,
+  retags, removes and adds bots (the guest mirrors every change) and kicks a
+  second guest back to the lobby, both team pickers are exercised, PLAY starts
+  the match for both, the host's own ship moved to its picked team (`team2`),
+  the guest flies its picked team (`team1`, 10 team1 / 13 team2 ships after the
+  roster edits, 2 flags) on the render-only `NetGame`, and chat still relays
   during the match. It fails on any missing step; screenshots of both room
   menus and both matches are written to `/tmp/opencode/shots`.
 - Game channel (server authoritative): Node load client against the C++ server

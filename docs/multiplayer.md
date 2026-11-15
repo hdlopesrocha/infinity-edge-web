@@ -194,10 +194,12 @@ is rendered there either. The host owns the room state; the guests mirror it.
   can join again from the lobby. Chat and voice frames keep flowing on the
   same data channels during the match (the client has no in-match chat UI yet).
 
-The room menu renders no DOM: the roster (players plus the level's read-only
-bots, narrowed by the shared team filter, which starts on Team 1), team
-dropdowns, chat log/input, the mic meter, PLAY and the corner buttons are all
-part of the WebGL overlay.
+The room menu renders no DOM: the roster (players plus the level's bots,
+narrowed by the shared team filter, which starts on Team 1), team/AI
+dropdowns, the host's bot add/remove and guest kick controls, chat log/input,
+the mic meter, PLAY and the corner buttons are all part of the WebGL overlay.
+The host's bot edits go through the same per-level roster the match builds
+from, so the waiting room always lists exactly the ships that will fly.
 
 ## Dedicated server (no player, all computation on the server)
 
@@ -336,9 +338,11 @@ the lobby and of the guest's match are written to `/tmp/opencode/shots`
 (CDP mouse/key events): the host creates a CTF room and does not start the
 match, the guest joins the same room menu, chat text and mic PCM travel over
 WebRTC (a synthetic microphone is enabled in the headless profile), the host
-assigns both teams through the dropdowns, PLAY starts the match for both, and
-the guest flies the assigned team while the host's own ship moved to its own
-pick. It also checks that chat keeps relaying during the match.
+re-brains, retags, removes and adds bots (the guest mirrors every change) and
+kicks a second guest back to the lobby, assigns both teams through the
+dropdowns, PLAY starts the match for both, and the guest flies the assigned
+team while the host's own ship moved to its own pick. It also checks that chat
+keeps relaying during the match.
 
 The Nostr layer has its own tests: `tests/nostr.test.ts` runs the official
 BIP-340 vectors plus nostr-tools cross-check fixtures; `tests/mp-rooms.test.ts`

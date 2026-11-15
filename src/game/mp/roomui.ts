@@ -41,6 +41,16 @@ export interface RoomHooks {
   back(): void;
   /** Pick a team for a player (host: anyone; guest: itself). */
   setTeam(index: number, team: string): void;
+  /** Host: cycle a bot's team. */
+  setBotTeam(index: number, team: string): void;
+  /** Host: change a bot's AI brain. */
+  setBotAi(index: number, ai: string): void;
+  /** Host: remove a bot from the match. */
+  removeBot(index: number): void;
+  /** Host: add another bot to the match. */
+  addBot(): void;
+  /** Host: remove a guest from the room. */
+  kickPlayer(index: number): void;
   /** Host: cycle the escrowed bet (0 / 50 / 100 / 200). */
   cycleBet(): void;
   /** Guest: accept / withdraw from the host's bet. */
@@ -60,9 +70,14 @@ export class RoomUi implements ScreenUi {
   private regions: Region[] = [];
   private hover: string | null = null;
   private pressed: string | null = null;
-  private openTeam: number | null = null;
+  /** Open roster dropdown: a player's team, or a bot's team/AI. */
+  private openPick: { kind: 'player-team' | 'bot-team' | 'bot-ai'; index: number } | null = null;
   /** Team filter for the players/bots list (null = show everyone). */
   private teamFilter: string | null = 'team1';
+  /** Scroll offset of the players/bots list, in design pixels. */
+  private rosterScroll = 0;
+  private rosterMaxScroll = 0;
+  private rosterBox = { x: 0, y: 0, w: 0, h: 0 };
   private focusChat = false;
   private chatText = '';
   private chatScroll = 0;
@@ -180,7 +195,7 @@ export class RoomUi implements ScreenUi {
       accent: this.accent,
     }));
 
-    if (this.openTeam !== null) this.paintTeamDropdown(ctx, snap, s, X, Y, U);
+    if (this.openPick !== null) this.paintPickDropdown(ctx, snap, s, X, Y, U);
   }
 
   private paintPlayers(
@@ -188,34 +203,72 @@ export class RoomUi implements ScreenUi {
     X: (x: number) => number, Y: (y: number) => number, U: (u: number) => number,
   ): void {
     const x0 = leftPanelX(0), y0 = PANEL_Y, w = PANEL_W, h = PANEL_H;
+    const isHost = snap.isHost;
     ctx.fillStyle = '#ffffff';
     ctx.font = `700 ${U(19)}px ${FONT}`;
     ctx.fillText('PLAYERS', X(x0 + 20), Y(y0 + 26));
+    if (isHost) {
+      // Always reachable, even when the roster itself has to scroll.
+      this.button(ctx, X(x0 + w - 148), Y(y0 + 12), U(128), U(26), '+ ADD BOT', 'bot:add',
+        this.hover === 'bot:add', U(12));
+    }
 
     // The shared roster component: the same team filter and rows the briefing
-    // uses, fed from the room snapshot. The level's bots are listed too (they
-    // fly the match), read-only: their AI and team come from the briefing.
+    // uses, fed from the room snapshot. The host manages the level's bots here
+    // (AI, team, add/remove) and may kick a guest; everyone else sees the same
+    // rows read-only (their own team picker stays live).
     const options = teamOptions(snap.teams);
     const aiOptions = BOT_AIS.map((a) => ({ value: a.id, label: a.label }));
     const bots = snap.bots ?? [];
-    const entries: RosterEntry[] = [
-      ...snap.players.map((p): RosterEntry => ({
-        id: p.pubkey,
-        name: p.name,
-        team: p.team,
-        teamOptions: options,
-        badges: [...(p.host ? ['HOST'] : []), ...(p.mic ? ['MIC'] : [])],
-      })),
-      ...bots.map((b): RosterEntry => ({
-        id: 'bot:' + b.name,
-        name: b.name,
-        team: b.team,
-        teamOptions: options,
-        ai: b.ai,
-        aiOptions,
-      })),
-    ];
-    const teamsPresent = [...new Set(entries.map((e) => e.team || DEFAULT_TEAM))].sort();
+    const all: {
+      entry: RosterEntry;
+      teamRgb: Rgb;
+      ids: { team?: string; ai?: string; remove?: string };
+      highlight?: boolean;
+    }[] = [];
+
+    snap.players.forEach((player, i) => {
+      const team = player.team || DEFAULT_TEAM;
+      const me = i === snap.meIndex;
+      all.push({
+        entry: {
+          id: player.pubkey || 'player:' + i,
+          name: player.name,
+          team,
+          teamOptions: options,
+          badges: [...(player.host ? ['HOST'] : []), ...(player.mic ? ['MIC'] : [])],
+          removable: isHost && !player.host,
+        },
+        teamRgb: teamColor(team, store.options),
+        ids: {
+          team: isHost || me ? 'team:' + i : undefined,
+          remove: isHost && !player.host ? 'kick:' + i : undefined,
+        },
+        highlight: me,
+      });
+    });
+    bots.forEach((bot, i) => {
+      const team = bot.team || DEFAULT_TEAM;
+      all.push({
+        entry: {
+          id: 'bot:' + bot.name,
+          name: bot.name,
+          team,
+          teamOptions: options,
+          ai: bot.ai,
+          aiOptions,
+          removable: isHost,
+        },
+        teamRgb: teamColor(team, store.options),
+        ids: {
+          ai: isHost ? 'botai:' + i : undefined,
+          team: isHost ? 'botteam:' + i : undefined,
+          remove: isHost ? 'botremove:' + i : undefined,
+        },
+      });
+    });
+
+    const teamsPresent = [...new Set(all.map((r) => r.entry.team || DEFAULT_TEAM))].sort();
     if (this.teamFilter !== null && !teamsPresent.includes(this.teamFilter)) this.teamFilter = null;
     this.regions.push(...paintTeamFilter({
       ctx, x: X(x0 + 20), y: Y(y0 + 42), scale: s, hover: this.hover,
@@ -224,51 +277,77 @@ export class RoomUi implements ScreenUi {
     }));
 
     const rowH = 44;
-    let y = y0 + 76;
-    snap.players.forEach((player, i) => {
-      const team = player.team || DEFAULT_TEAM;
-      if (this.teamFilter !== null && team !== this.teamFilter) return;
-      const me = i === snap.meIndex;
-      const canPick = snap.isHost || me;
+    const viewTop = y0 + 76;
+    const viewBottom = y0 + h - 100;
+    const visible = all.filter((r) => this.teamFilter === null || (r.entry.team || DEFAULT_TEAM) === this.teamFilter);
+    const emptySlots = this.teamFilter === null
+      ? Math.max(0, Math.min(6, snap.maxPlayers - snap.players.length))
+      : 0;
+    this.rosterMaxScroll = Math.max(0, visible.length * rowH + emptySlots * rowH - (viewBottom - viewTop));
+    this.rosterScroll = Math.max(0, Math.min(this.rosterScroll, this.rosterMaxScroll));
+    this.rosterBox = { x: X(x0 + 12), y: Y(viewTop), w: U(w - 24), h: U(viewBottom - viewTop) };
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(this.rosterBox.x, this.rosterBox.y, this.rosterBox.w, this.rosterBox.h);
+    ctx.clip();
+    const regionStart = this.regions.length;
+    let y = viewTop - this.rosterScroll;
+    for (const row of visible) {
       this.regions.push(...paintRosterRow({
         ctx, x: X(x0 + 22), y: Y(y - 4), w: U(w - 44), h: U(rowH - 6), scale: s,
-        entry: entries[i],
+        entry: row.entry,
         hover: this.hover,
         accent: this.accent, accentText: this.accentText, font: FONT, fontPx: U(15),
-        teamRgb: teamColor(team, store.options),
-        ids: { team: canPick ? 'team:' + i : undefined },
-        teamPrefix: '', chipW: 150, highlight: me,
+        teamRgb: row.teamRgb,
+        ids: row.ids,
+        teamPrefix: '', chipW: 150, highlight: row.highlight,
       }));
       y += rowH;
-    });
-    bots.forEach((bot, i) => {
-      const team = bot.team || DEFAULT_TEAM;
-      if (this.teamFilter !== null && team !== this.teamFilter) return;
-      this.regions.push(...paintRosterRow({
-        ctx, x: X(x0 + 22), y: Y(y - 4), w: U(w - 44), h: U(rowH - 6), scale: s,
-        entry: entries[snap.players.length + i],
-        hover: this.hover,
-        accent: this.accent, accentText: this.accentText, font: FONT, fontPx: U(15),
-        teamRgb: teamColor(team, store.options),
-        ids: {},
-        teamPrefix: '', chipW: 150,
-      }));
-      y += rowH;
-    });
-    // Fill the empty slots so the room size is visible (only when unfiltered).
-    if (this.teamFilter === null) {
-      for (let i = snap.players.length; i < snap.maxPlayers && i < snap.players.length + 6; i++) {
-        ctx.font = `${U(13)}px ${FONT}`;
-        ctx.fillStyle = 'rgba(255,255,255,0.22)';
-        ctx.fillText('waiting for a pilot…', X(x0 + 22), Y(y + 6));
-        y += rowH;
-      }
     }
+    // Fill the empty slots so the room size is visible (only when unfiltered).
+    for (let i = 0; i < emptySlots; i++) {
+      ctx.font = `${U(13)}px ${FONT}`;
+      ctx.fillStyle = 'rgba(255,255,255,0.22)';
+      ctx.fillText('waiting for a pilot…', X(x0 + 22), Y(y + 6));
+      y += rowH;
+    }
+    ctx.restore();
+    this.clampRegions(regionStart, this.rosterBox.y, this.rosterBox.y + this.rosterBox.h);
+
+    if (this.rosterMaxScroll > 0) {
+      const sx = X(x0 + w - 16);
+      const sy = Y(viewTop);
+      const sh = U(viewBottom - viewTop);
+      ctx.fillStyle = 'rgba(255,255,255,0.12)';
+      ctx.fillRect(sx, sy, Math.max(1, U(3)), sh);
+      const knobH = Math.max(U(24), sh * ((viewBottom - viewTop) / (viewBottom - viewTop + this.rosterMaxScroll)));
+      const knobY = sy + (sh - knobH) * (this.rosterScroll / this.rosterMaxScroll);
+      ctx.fillStyle = 'rgba(255,255,255,0.35)';
+      ctx.fillRect(sx, knobY, Math.max(1, U(3)), knobH);
+    }
+
     ctx.font = `${U(12)}px ${FONT}`;
     ctx.fillStyle = 'rgba(255,255,255,0.45)';
     ctx.fillText(snap.isHost
-      ? 'pick a team for every pilot (auto = level default)'
+      ? 'AI/team pickers + × manage the roster; scroll for more'
       : 'your team can be changed on your own row', X(x0 + 20), Y(y0 + h - 20));
+  }
+
+  /** Keep row hit regions inside the scrolled roster viewport. */
+  private clampRegions(from: number, top: number, bottom: number): void {
+    const kept: Region[] = [];
+    for (let i = 0; i < this.regions.length; i++) {
+      const r = this.regions[i];
+      if (i < from) {
+        kept.push(r);
+        continue;
+      }
+      const y = Math.max(r.y, top);
+      const b = Math.min(r.y + r.h, bottom);
+      if (b - y >= 2) kept.push({ ...r, y, h: b - y });
+    }
+    this.regions = kept;
   }
 
   /** Escrowed-bet control (host sets it; guests accept it). */
@@ -406,35 +485,51 @@ export class RoomUi implements ScreenUi {
     ctx.fillText(micOn ? 'voice is live (WebRTC)' : 'tap to talk', X(meterX), Y(micY + 12));
   }
 
-  /** Team dropdown (host, or your own row): floats over everything. */
-  private paintTeamDropdown(
+  /** Roster dropdown (host, or your own row): floats over everything. */
+  private paintPickDropdown(
     ctx: CanvasRenderingContext2D, snap: RoomSnapshot, s: number,
     X: (x: number) => number, Y: (y: number) => number, U: (u: number) => number,
   ): void {
-    const index = this.openTeam!;
-    const anchor = this.regions.find((r) => r.id === 'team:' + index);
+    const pick = this.openPick!;
+    let anchorId: string;
+    let prefix: string;
+    let options: RosterOption[];
+    let value: string;
+    if (pick.kind === 'player-team') {
+      anchorId = 'team:' + pick.index;
+      prefix = 'team';
+      options = [{ value: 'auto', label: 'auto' }, ...teamOptions(snap.teams)];
+      value = snap.players[pick.index]?.team || 'auto';
+    } else if (pick.kind === 'bot-team') {
+      anchorId = 'botteam:' + pick.index;
+      prefix = 'botteam';
+      // Bots never use the players' `auto`: the roster always names a team.
+      options = teamOptions(snap.teams);
+      value = snap.bots[pick.index]?.team ?? '';
+    } else {
+      anchorId = 'botai:' + pick.index;
+      prefix = 'botai';
+      options = BOT_AIS.map((a) => ({ value: a.id, label: a.label }));
+      value = snap.bots[pick.index]?.ai ?? '';
+    }
+    const anchor = this.regions.find((r) => r.id === anchorId);
     if (!anchor) {
-      this.openTeam = null;
+      this.openPick = null;
       return;
     }
-    const options: RosterOption[] = [
-      { value: 'auto', label: 'auto' },
-      ...teamOptions(snap.teams),
-    ];
     const rowH = Math.max(U(26), anchor.h);
     const pad = U(4);
     const height = optionListHeight(options.length, rowH, pad);
     let y = anchor.y + anchor.h + U(4);
     if (y + height > this.logical.h) y = Math.max(0, anchor.y - height - U(4));
     const rects = paintOptionList({
-      ctx, x: anchor.x, y, w: anchor.w, h: height, options,
-      value: snap.players[index]?.team || 'auto',
-      hoverPrefix: `opt:team:${index}:`, hover: this.hover,
+      ctx, x: anchor.x, y, w: anchor.w, h: height, options, value,
+      hoverPrefix: `opt:${prefix}:${pick.index}:`, hover: this.hover,
       rowH, padding: pad, fontPx: U(13), font: FONT,
       accent: this.accent, accentText: this.accentText, lineWidth: U(1),
     });
     rects.forEach((r) => {
-      this.regions.push({ id: `opt:team:${index}:${r.value}`, x: r.x, y: r.y, w: r.w, h: r.h });
+      this.regions.push({ id: `opt:${prefix}:${pick.index}:${r.value}`, x: r.x, y: r.y, w: r.w, h: r.h });
     });
   }
 
@@ -482,9 +577,9 @@ export class RoomUi implements ScreenUi {
       this.pressed = id;
       if (!id) {
         // Clicking outside the input blurs it (and closes an open dropdown).
-        if (this.focusChat || this.openTeam !== null) {
+        if (this.focusChat || this.openPick !== null) {
           this.focusChat = false;
-          this.openTeam = null;
+          this.openPick = null;
           this.bump();
         }
         return false;
@@ -540,6 +635,39 @@ export class RoomUi implements ScreenUi {
     if (id.startsWith('filter:')) {
       const team = id.slice('filter:'.length);
       this.teamFilter = team === 'all' ? null : team;
+      this.rosterScroll = 0;
+      this.bump();
+      return true;
+    }
+    if (id === 'bot:add') {
+      if (!this.snap?.isHost) return true;
+      // Show the new bot even if a team filter was hiding its team.
+      this.teamFilter = null;
+      this.rosterScroll = Number.MAX_SAFE_INTEGER;
+      this.hooks.addBot();
+      return true;
+    }
+    if (id.startsWith('botremove:')) {
+      if (!this.snap?.isHost) return true;
+      const index = Number(id.slice('botremove:'.length));
+      this.openPick = null;
+      this.hooks.removeBot(index);
+      return true;
+    }
+    if (id.startsWith('kick:')) {
+      if (!this.snap?.isHost) return true;
+      const index = Number(id.slice('kick:'.length));
+      this.openPick = null;
+      this.hooks.kickPlayer(index);
+      return true;
+    }
+    if (id.startsWith('botai:') || id.startsWith('botteam:')) {
+      if (!this.snap?.isHost) return true;
+      const kind = id.startsWith('botai:') ? 'bot-ai' : 'bot-team';
+      const index = Number(id.slice(id.indexOf(':') + 1));
+      if (!Number.isInteger(index)) return true;
+      const same = this.openPick?.kind === kind && this.openPick.index === index;
+      this.openPick = same ? null : { kind, index };
       this.bump();
       return true;
     }
@@ -547,17 +675,25 @@ export class RoomUi implements ScreenUi {
       const index = Number(id.slice(5));
       // Only the host (any row) and the guest itself may pick a team.
       if (!this.snap?.isHost && index !== this.snap?.meIndex) return true;
-      this.openTeam = this.openTeam === index ? null : index;
+      if (!Number.isInteger(index)) return true;
+      const same = this.openPick?.kind === 'player-team' && this.openPick.index === index;
+      this.openPick = same ? null : { kind: 'player-team', index };
       this.bump();
       return true;
     }
-    if (id.startsWith('opt:team:')) {
-      const rest = id.slice('opt:team:'.length);
-      const split = rest.indexOf(':');
-      const index = Number(rest.slice(0, split));
-      const team = rest.slice(split + 1);
-      this.openTeam = null;
-      this.hooks.setTeam(index, team === 'auto' ? '' : team);
+    if (id.startsWith('opt:')) {
+      const rest = id.slice('opt:'.length);
+      const first = rest.indexOf(':');
+      const field = rest.slice(0, first);
+      const rest2 = rest.slice(first + 1);
+      const second = rest2.indexOf(':');
+      const index = Number(rest2.slice(0, second));
+      const value = rest2.slice(second + 1);
+      if (!Number.isInteger(index)) return true;
+      this.openPick = null;
+      if (field === 'team') this.hooks.setTeam(index, value === 'auto' ? '' : value);
+      else if (field === 'botteam') this.hooks.setBotTeam(index, value === 'auto' ? '' : value);
+      else if (field === 'botai') this.hooks.setBotAi(index, value);
       this.bump();
       return true;
     }
@@ -574,8 +710,16 @@ export class RoomUi implements ScreenUi {
   wheel(deltaY: number, x: number, y: number, cssW: number, cssH: number): boolean {
     const lx = x * (this.logical.w / Math.max(1, cssW));
     const ly = y * (this.logical.h / Math.max(1, cssH));
+    const inBox = (box: { x: number; y: number; w: number; h: number }): boolean =>
+      lx >= box.x && lx <= box.x + box.w && ly >= box.y && ly <= box.y + box.h;
+    if (inBox(this.rosterBox) && this.rosterMaxScroll > 0) {
+      this.rosterScroll = Math.max(0, Math.min(this.rosterMaxScroll,
+        this.rosterScroll + (deltaY > 0 ? 88 : -88)));
+      this.bump();
+      return true;
+    }
     const box = this.chatBox;
-    if (lx < box.x || lx > box.x + box.w || ly < box.y || ly > box.y + box.h) return false;
+    if (!inBox(box)) return false;
     this.chatScroll = Math.max(0, this.chatScroll + (deltaY > 0 ? -3 : 3));
     this.bump();
     return true;
