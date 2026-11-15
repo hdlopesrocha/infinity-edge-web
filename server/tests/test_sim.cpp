@@ -185,16 +185,28 @@ void testSim(const std::string& root) {
     CHECK(g.create(*level));
     CHECK(g.gameType == GameType::CTF);
     int bases = 0, flags = 0, ships = 0;
+    ie::Vec3 firstBase{0, 0, 0};
+    float baseSeparation = 0;
     for (Abstract3D* o : g.map.live) {
-      if (dynamic_cast<Base*>(o)) bases++;
+      if (auto* base = dynamic_cast<Base*>(o)) {
+        if (bases == 0) firstBase = base->pos;
+        else baseSeparation = std::hypot(base->pos.x - firstBase.x, base->pos.z - firstBase.z);
+        bases++;
+      }
       if (dynamic_cast<Flag*>(o)) flags++;
       if (dynamic_cast<SpaceShip*>(o)) ships++;
     }
     CHECK(bases == 2);
     CHECK(flags == 2);
     CHECK(ships >= 2);
+    // Positions are calculated, not authored: the two bases sit apart and the
+    // player ship is on its team's spawn shell (not stacked at the origin).
+    CHECK(baseSeparation > 100);
     CHECK(g.selected != nullptr);
-    if (g.selected) CHECK(g.selected->team != nullptr);
+    if (g.selected) {
+      CHECK(g.selected->team != nullptr);
+      CHECK(std::hypot(g.selected->pos.x, g.selected->pos.y, g.selected->pos.z) > 1);
+    }
   }
 
   // KOTS: the sun and the scoring region are parsed out of the level.

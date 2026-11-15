@@ -15,6 +15,8 @@ import {
 } from '../objects';
 import type { Command } from '../objects';
 import type { GameInstance } from '../instance';
+import type { Team } from '../team';
+import { fibonacciSphereOffset } from '../basearrangement';
 import { Life1, Life3 } from '../life';
 import { HILocal } from '../ai';
 import type { ShipControl } from '../ai';
@@ -230,14 +232,46 @@ export class HostSession {
     if (idx >= 0) old.objects.splice(idx, 1);
     ship.team = team;
     team.objects.push(ship);
-    if (team.base) {
-      // Spawn at the new team's base, like a fresh level spawn would.
-      const base = team.base;
-      ship.pos[0] = base.pos[0] + 10;
-      ship.pos[1] = base.pos[1] + 4;
-      ship.pos[2] = base.pos[2] + 10;
+    const pos = this.spawnAroundBase(team, ship);
+    if (pos) {
+      // Same Fibonacci shell the level's initial ships use.
+      vec3.copy(ship.pos, pos);
+      vec3.set(ship.vel, 0, 0, 0);
+      ship.markPrev();
       ship.update();
     }
+  }
+
+  /**
+   * A clear initial-spawn point on the team's Fibonacci sphere: existing team
+   * ships already sit on that shell, so take the candidate farthest from all
+   * of them. Returns null when the team has no base (caller keeps its fallback).
+   */
+  private spawnAroundBase(team: Team, exclude?: SpaceShip): vec3 | null {
+    const base = team.base;
+    if (!base) return null;
+    const radius = base.sradius * 4;
+    const ships = team.objects.filter((o): o is SpaceShip =>
+      o instanceof SpaceShip && o.active && o !== exclude);
+    const count = ships.length + 1;
+    let best: [number, number, number] | null = null;
+    let bestNearest = -1;
+    for (let i = 0; i < count; i++) {
+      const [ox, oy, oz] = fibonacciSphereOffset(i, count, radius);
+      const x = base.pos[0] + ox;
+      const y = base.pos[1] + oy;
+      const z = base.pos[2] + oz;
+      let nearest = Infinity;
+      for (const s of ships) {
+        const d = Math.hypot(s.pos[0] - x, s.pos[1] - y, s.pos[2] - z);
+        if (d < nearest) nearest = d;
+      }
+      if (nearest > bestNearest) {
+        bestNearest = nearest;
+        best = [x, y, z];
+      }
+    }
+    return best ? vec3.fromValues(best[0], best[1], best[2]) : null;
   }
 
   get guestCount(): number {
@@ -461,7 +495,7 @@ export class HostSession {
     // next to the host when that team has none.
     const anchor = team.base ?? host;
     const side = host.side;
-    const pos = vec3.fromValues(
+    const pos = this.spawnAroundBase(team) ?? vec3.fromValues(
       anchor.pos[0] + side[0] * 14 - host.dir[0] * 6,
       anchor.pos[1] + 2 + side[1] * 14,
       anchor.pos[2] + side[2] * 14 - host.dir[2] * 6,

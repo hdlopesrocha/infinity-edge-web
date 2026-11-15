@@ -27,3 +27,29 @@ export function radialBasePosition(
   const radius = BASE_RADIUS_FRACTION * (size / 2);
   return [Math.cos(angle) * radius, 0, Math.sin(angle) * radius];
 }
+
+/** Golden angle: successive Fibonacci-sphere points turn by this much. */
+const GOLDEN_ANGLE = Math.PI * (3 - Math.sqrt(5));
+
+/**
+ * Offset of point `index` (0-based) out of `count` on a Fibonacci sphere of
+ * `radius`, centred on the origin.
+ *
+ * Latitudes are spaced evenly over the full sphere (`y` from +radius to
+ * -radius) and longitudes advance by the golden angle, which gives a stable,
+ * near-uniform spread for any count — no two initial spawns share a point and
+ * no random draw is involved. `index`/`count` are the ship's place in its
+ * team's spawn list, so the layout is deterministic across clients.
+ */
+export function fibonacciSphereOffset(
+  index: number,
+  count: number,
+  radius: number,
+): [number, number, number] {
+  const n = Math.max(1, count);
+  // Midpoint latitudes keep the bands evenly sized and avoid exact poles.
+  const y = 1 - ((index + 0.5) * 2) / n;
+  const ring = Math.sqrt(Math.max(0, 1 - y * y));
+  const angle = index * GOLDEN_ANGLE;
+  return [Math.cos(angle) * ring * radius, y * radius, Math.sin(angle) * ring * radius];
+}

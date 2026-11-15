@@ -17,24 +17,14 @@ SKIES = ['Sky2', 'Sky1', 'Sky3']
 def out_team(team):
     return {'human': 'team1', 'alien': 'team2'}.get(team, team)
 
-# Bases sit ~690 u from the centre: close enough that a respawned ship is back
-# in the fight in ~10 s, far enough that the sun/region stay clear.
-BASE_POS = {
-    'human': '400|400|400',
-    'alien': '-400|-400|-400',
-    'falcon': '-400|400|-400',
-    'viper': '400|-400|-400',
-    'raptor': '-400|-400|400',
-    'comet': '400|-400|400',
-    'nova': '-400|400|400',
-}
-
-def ship(team, name, pos='around', model='Fighter3', life='100|100|100'):
+# Ships and bases carry no authored position: GameInstance calculates bases
+# radially and initial ships on a Fibonacci sphere around each team's base.
+def ship(team, name, model='Fighter3', life='100|100|100'):
     return {'team': out_team(team), 'type': 'spaceShipRespawn', 'model': model,
-            'position': pos, 'name': name, 'life': life}
+            'name': name, 'life': life}
 
 def base(team):
-    return {'team': out_team(team), 'type': 'base', 'model': 'Base', 'position': BASE_POS[team]}
+    return {'team': out_team(team), 'type': 'base', 'model': 'Base'}
 
 def kots_objects(teams, human_count, alien_count, solo_count):
     objs = [

@@ -41,20 +41,17 @@
   {
    "team": "team1",
    "type": "base",
-   "model": "Base",
-   "position": "400|400|400"
+   "model": "Base"
   },
   {
    "team": "team2",
    "type": "base",
-   "model": "Base",
-   "position": "-400|-400|-400"
+   "model": "Base"
   },
   {
    "team": "team1",
    "type": "spaceShipRespawn",
    "model": "Fighter3",
-   "position": "around",
    "name": "HS1",
    "life": "100|100|100"
   },
@@ -62,7 +59,6 @@
    "team": "team1",
    "type": "spaceShipRespawn",
    "model": "Fighter3",
-   "position": "around",
    "name": "HS2",
    "life": "100|100|100"
   },
@@ -70,7 +66,6 @@
    "team": "team1",
    "type": "spaceShipRespawn",
    "model": "Fighter3",
-   "position": "around",
    "name": "HS3",
    "life": "100|100|100"
   },
@@ -78,7 +73,6 @@
    "team": "team1",
    "type": "spaceShipRespawn",
    "model": "Fighter3",
-   "position": "around",
    "name": "HS4",
    "life": "100|100|100"
   },
@@ -86,7 +80,6 @@
    "team": "team2",
    "type": "spaceShipRespawn",
    "model": "Fighter3",
-   "position": "around",
    "name": "AS1",
    "life": "100|100|100"
   },
@@ -94,7 +87,6 @@
    "team": "team2",
    "type": "spaceShipRespawn",
    "model": "Fighter3",
-   "position": "around",
    "name": "AS2",
    "life": "100|100|100"
   },
@@ -102,7 +94,6 @@
    "team": "team2",
    "type": "spaceShipRespawn",
    "model": "Fighter3",
-   "position": "around",
    "name": "AS3",
    "life": "100|100|100"
   }

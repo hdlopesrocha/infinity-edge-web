@@ -6,7 +6,9 @@ export interface LevelObjectJson {
   team: string;
   type: string;
   model: string;
-  position: string;
+  /** Authored world position for static level objects. Omitted for ships,
+   *  bases and flags: their initial position is calculated by the engine. */
+  position?: string;
   name?: string;
   life?: string;
   amount?: number;

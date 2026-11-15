@@ -41,70 +41,60 @@
   {
    "team": "team1",
    "type": "base",
-   "model": "Base",
-   "position": "400|400|400"
+   "model": "Base"
   },
   {
    "team": "team1",
    "type": "spaceShipRespawn",
    "model": "Fighter3",
-   "position": "around",
    "name": "HS1",
    "life": "100|100|100"
   },
   {
    "team": "falcon",
    "type": "base",
-   "model": "Base",
-   "position": "-400|400|-400"
+   "model": "Base"
   },
   {
    "team": "falcon",
    "type": "spaceShipRespawn",
    "model": "Fighter3",
-   "position": "around",
    "name": "FA1",
    "life": "100|100|100"
   },
   {
    "team": "viper",
    "type": "base",
-   "model": "Base",
-   "position": "400|-400|-400"
+   "model": "Base"
   },
   {
    "team": "viper",
    "type": "spaceShipRespawn",
    "model": "Fighter3",
-   "position": "around",
    "name": "VI1",
    "life": "100|100|100"
   },
   {
    "team": "raptor",
    "type": "base",
-   "model": "Base",
-   "position": "-400|-400|400"
+   "model": "Base"
   },
   {
    "team": "raptor",
    "type": "spaceShipRespawn",
    "model": "Fighter3",
-   "position": "around",
    "name": "RA1",
    "life": "100|100|100"
   },
   {
    "team": "comet",
    "type": "base",
-   "model": "Base",
-   "position": "400|-400|400"
+   "model": "Base"
   },
   {
    "team": "comet",
    "type": "spaceShipRespawn",
    "model": "Fighter3",
-   "position": "around",
    "name": "CO1",
    "life": "100|100|100"
   }

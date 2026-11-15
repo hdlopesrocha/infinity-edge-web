@@ -102,11 +102,14 @@ the motion seen in the original.
 ## 3. Levels and menus: `*.json`
 
 `tools/convert-levels.mjs` converts `Level.xml` (+ the sibling `Menu.xml`) into
-JSON: description, imports, objects (team/type/model/position/life/amount),
-camera, actions, goals, briefing text and scoreboard tag. XML comments are
-stripped first, because commented-out objects/actions never reach the original
-parser either. `public/assets/levels/INDEX.json` lists every converted level
-with its source path and object count.
+JSON: description, imports, objects (team/type/model/life/amount), camera,
+actions, goals, briefing text and scoreboard tag. Ships, bases and flags have no
+authored `position`: the engine calculates bases radially and initial ships on a
+Fibonacci sphere around their team base. Static dressing (asteroids, sun,
+region, …) keeps its `position`. XML comments are stripped first, because
+commented-out objects/actions never reach the original parser either.
+`public/assets/levels/INDEX.json` lists every converted level with its source
+path and object count.
 
 ## 4. Ghost recordings: framed binary
 

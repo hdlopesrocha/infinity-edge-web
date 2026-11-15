@@ -1,7 +1,9 @@
 // Radial team-base layout: even spacing, UP-perpendicular plane, correct radius
 // and deterministic ordering.
 import { describe, expect, it } from 'vitest';
-import { BASE_RADIUS_FRACTION, radialBasePosition } from '../src/game/basearrangement';
+import {
+  BASE_RADIUS_FRACTION, fibonacciSphereOffset, radialBasePosition,
+} from '../src/game/basearrangement';
 
 const SIZE = 2048;
 const RADIUS = BASE_RADIUS_FRACTION * (SIZE / 2); // 0.37 * half-size
@@ -77,5 +79,48 @@ describe('radialBasePosition', () => {
     const small = radialBasePosition(0, 2, 1024);
     const large = radialBasePosition(0, 2, 2048);
     expect(planRadius(large)).toBeCloseTo(planRadius(small) * 2, 6);
+  });
+});
+
+describe('fibonacciSphereOffset', () => {
+  const RADIUS = 120;
+
+  it('keeps every point on the requested sphere', () => {
+    for (const count of [1, 2, 7, 19, 34]) {
+      for (let i = 0; i < count; i++) {
+        const [x, y, z] = fibonacciSphereOffset(i, count, RADIUS);
+        expect(Math.hypot(x, y, z)).toBeCloseTo(RADIUS, 6);
+      }
+    }
+  });
+
+  it('is deterministic and gives every ship a unique point', () => {
+    for (const count of [2, 7, 19, 34]) {
+      const seen = new Set<string>();
+      for (let i = 0; i < count; i++) {
+        const a = fibonacciSphereOffset(i, count, RADIUS);
+        const b = fibonacciSphereOffset(i, count, RADIUS);
+        expect(a).toEqual(b);
+        seen.add(a.map((v) => v.toFixed(6)).join(','));
+      }
+      expect(seen.size).toBe(count);
+    }
+  });
+
+  it('spreads points over the full sphere (both hemispheres)', () => {
+    const count = 19;
+    const points = Array.from({ length: count }, (_, i) => fibonacciSphereOffset(i, count, RADIUS));
+    expect(points.some((p) => p[1] > 0)).toBe(true);
+    expect(points.some((p) => p[1] < 0)).toBe(true);
+    // No two points collapse onto the same latitude band.
+    expect(new Set(points.map((p) => p[1].toFixed(6))).size).toBe(count);
+    // Successive points use the golden angle, not a fixed flat ring.
+    expect(new Set(points.map((p) => Math.atan2(p[2], p[0]).toFixed(6))).size).toBe(count);
+  });
+
+  it('handles a single ship without dividing by zero', () => {
+    const [x, y, z] = fibonacciSphereOffset(0, 1, RADIUS);
+    expect(Math.hypot(x, y, z)).toBeCloseTo(RADIUS, 6);
+    expect(Number.isFinite(x + y + z)).toBe(true);
   });
 });

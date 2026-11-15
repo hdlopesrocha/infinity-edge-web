@@ -18,14 +18,12 @@
       "team": "team1",
       "type": "base",
       "model": "Base",
-      "position": "0|0|0",
       "name": "HB"
     },
     {
       "team": "team1",
       "type": "spaceShipRespawn",
       "model": "Fighter3",
-      "position": "0|0|0",
       "name": "HS1",
       "life": "100|100|100"
     },

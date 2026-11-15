@@ -18,6 +18,13 @@ const outDir = join(webRoot, 'public', 'assets', 'levels');
 
 const attr = (tag, name) => (tag.match(new RegExp(`${name}\\s*=\\s*"([^"]*)"`)) || [])[1] ?? '';
 
+/**
+ * Ships, bases and flags have no authored position in the web levels: the
+ * engine computes bases radially and initial ships on a Fibonacci sphere
+ * around their team base. Drop the XML position when regenerating.
+ */
+const COMPUTED_POSITION_TYPES = new Set(['spaceShip', 'spaceShipRespawn', 'base', 'flag']);
+
 function parseLevel(xml, rel) {
   xml = xml.replace(/<!--[\s\S]*?-->/g, '');
   let descTag = xml.match(/<description\b[^>]*\/>/)?.[0] ?? '';
@@ -38,6 +45,9 @@ function parseLevel(xml, rel) {
       amount: amount ? Number(amount) : undefined,
     };
   });
+  for (const o of objects) {
+    if (COMPUTED_POSITION_TYPES.has(o.type)) delete o.position;
+  }
   const camara = xml.match(/<camara\b[^>]*\/>/)?.[0] ?? '';
   const actions = [...xml.matchAll(/<action\b[^>]*\/>/g)].map((m) => ({
     name: attr(m[0], 'name'), from: attr(m[0], 'from'), to: attr(m[0], 'to') || undefined,

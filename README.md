@@ -367,7 +367,8 @@ ancestry for cold deep links. Reload rebuilds the stack.
   Conditions (Destroyed = !active, MorePoints = strictly ahead of every
   combatant, DrawPoints = tied at the top), four combatant teams + the neutral
   ambient team, an editable per-level combatant roster (players + every level
-  AI ship + added bots; AI + team per entry, applied by GameInstance),
+  AI ship + added bots; AI + team per entry, applied by GameInstance; initial
+  ships spread on a Fibonacci sphere around their team's base),
   full 37_T object hierarchy (GetMatrix fresh, pos-centered spheres, ship
   homings=2, shield absorb + HUD /10), 13 AIs + XM_Actions factories, Map
   (stack timers, outsider root+box rule, first-hit bullets, walls), GameInstance

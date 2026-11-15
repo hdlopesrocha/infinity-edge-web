@@ -15,7 +15,7 @@ import {
 } from './team';
 import type { RewardType, ScoreEntry, ScoreType } from './team';
 import { TEAMS, SKY_HSB } from './config';
-import { radialBasePosition } from './basearrangement';
+import { fibonacciSphereOffset, radialBasePosition } from './basearrangement';
 import { Control } from './controls';
 import { P } from './physics';
 import { stringToLife } from './life';
@@ -27,7 +27,7 @@ import { rosterFor, applyRoster } from './agents';
 import type { AgentConfig } from './agents';
 import { loadGhostFile, saveGhostFile } from './ghost';
 import type { GhostRecord } from './ghost';
-import type { LevelDef } from './levels';
+import type { LevelDef, LevelObjectJson } from './levels';
 import type { RC } from './resources';
 import { partySkyContrast, partySkyHsb } from './party';
 
@@ -201,11 +201,18 @@ export class GameInstance {
         applyAction(gi, a.name, a.from, a.to ?? null);
       }
     }
-    // Bases ignore the level's fixed (diagonal) positions and are distributed
-    // radially around the arena centre, evenly spaced in the ground plane.
-    // This runs before the added bots spawn so they land around their base.
-    gi.arrangeBasesRadially();
-    gi.spawnAddedBots(applied.added);
+    // Bases ignore the level's fixed position and are distributed radially
+    // around the arena centre, evenly spaced in the ground plane. Time trials
+    // and the menu backdrop keep the computed centre: their single base is a
+    // world anchor, not a team outpost.
+    const placedAroundBases = gi.gameType !== 'BACK' && gi.gameType !== 'TT';
+    if (placedAroundBases) gi.arrangeBasesRadially();
+    const addedShips = gi.spawnAddedBots(applied.added);
+    // With the final base positions in place, spread every initial ship on a
+    // Fibonacci sphere around its team's base. Level JSON no longer authors
+    // those positions. Deterministic, so the host and guests agree on the
+    // layout without sending spawn positions.
+    if (placedAroundBases) gi.arrangeInitialShips(applied.objects, addedShips);
     // Web addition: every AI ship hunts the addons it can use (repair, nitro,
     // missiles, shield) and fires its homing missiles / nitro; `?ai=smart`
     // layers the experimental brain underneath. The arena guard is always on.
@@ -249,13 +256,15 @@ export class GameInstance {
   /**
    * Spawn the bots added on the briefing: one ship per entry, around its
    * team's base (or a random point when the team has no base), flying the
-   * chosen AI brain. `upgradeAIShips` wraps these afterwards, exactly like the
-   * level's own AI ships.
+   * chosen AI brain. Returns the spawned names so `arrangeInitialShips` can
+   * include them in the team's Fibonacci sphere. `upgradeAIShips` wraps these
+   * afterwards, exactly like the level's own AI ships.
    */
-  private spawnAddedBots(bots: readonly AgentConfig[]): void {
-    if (this.gameType === 'BACK' || bots.length === 0) return;
+  private spawnAddedBots(bots: readonly AgentConfig[]): { name: string; team: string }[] {
+    const spawned: { name: string; team: string }[] = [];
+    if (this.gameType === 'BACK' || bots.length === 0) return spawned;
     const model = this.rc.model('Fighter3');
-    if (!model) return;
+    if (!model) return spawned;
     const base = this.rc.model('Base');
     bots.forEach((cfg, i) => {
       const team = this.teams.get(cfg.team);
@@ -268,11 +277,55 @@ export class GameInstance {
       let name = cfg.id || ('BOT' + (i + 1));
       if (this.objects.has(name)) name += '_' + (i + 1);
       this.objects.set(name, ship);
+      spawned.push({ name, team: team.name });
       applyAction(this, cfg.ai, name, this.botTarget(cfg.ai, team));
       // An AI that needs a target (guard/raider) must never leave the ship
       // inert: fall back to a self-sufficient skirmisher.
       if (!ship.intelligence) applyAction(this, 'AIGoRandomOffensive', name, null);
     });
+    return spawned;
+  }
+
+  /**
+   * Lay every initial ship on a Fibonacci sphere around its team's base:
+   * level ships whose JSON omits the position first (stable XML order), then
+   * the bots added in the briefing. The sphere radius matches the old random
+   * spawn shell (`base.sradius * 4`). Ships with an authored position keep it.
+   */
+  private arrangeInitialShips(
+    level: readonly LevelObjectJson[],
+    added: readonly { name: string; team: string }[],
+  ): void {
+    const groups = new Map<string, string[]>();
+    const add = (team: string, name: string | undefined): void => {
+      if (!name) return;
+      const list = groups.get(team);
+      if (list) list.push(name);
+      else groups.set(team, [name]);
+    };
+    for (const o of level) {
+      const computed = o.position === undefined || o.position === null
+        || o.position === '' || o.position === 'around';
+      if ((o.type === 'spaceShip' || o.type === 'spaceShipRespawn') && computed) {
+        add(o.team, o.name);
+      }
+    }
+    for (const a of added) add(a.team, a.name);
+
+    for (const [teamName, names] of groups) {
+      const base = this.teams.get(teamName)?.base;
+      if (!base) continue;
+      const radius = base.sradius * 4;
+      names.forEach((name, i) => {
+        const ship = this.objects.get(name);
+        if (!(ship instanceof SpaceShip)) return;
+        const [ox, oy, oz] = fibonacciSphereOffset(i, names.length, radius);
+        vec3.set(ship.pos, base.pos[0] + ox, base.pos[1] + oy, base.pos[2] + oz);
+        vec3.set(ship.vel, 0, 0, 0);
+        ship.markPrev();
+        this.map.refreshObject(ship);
+      });
+    }
   }
 
   /**

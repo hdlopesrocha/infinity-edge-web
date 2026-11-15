@@ -126,6 +126,90 @@ void Team::manage(Game& gi, SpaceObject* controlled) {
   sounds.clear();
 }
 
+// ------------------------------------------------------- computed spawns
+// Mirror of src/game/basearrangement.ts + instance.ts: bases sit on a radial
+// circle and initial ships on a Fibonacci sphere around their team's base.
+namespace {
+
+constexpr float kBaseRadiusFraction = 0.37f;
+constexpr float kGoldenAngle = 2.39996322972865332223f;
+
+Vec3 radialBasePosition(int index, int count, float size) {
+  const int n = std::max(1, count);
+  const float angle = (static_cast<float>(index) / static_cast<float>(n)) * 6.28318530717958647692f;
+  const float radius = kBaseRadiusFraction * (size * 0.5f);
+  return v3(std::cos(angle) * radius, 0.0f, std::sin(angle) * radius);
+}
+
+Vec3 fibonacciSphereOffset(int index, int count, float radius) {
+  const int n = std::max(1, count);
+  const float y = 1.0f - ((static_cast<float>(index) + 0.5f) * 2.0f) / static_cast<float>(n);
+  const float ring = std::sqrt(std::max(0.0f, 1.0f - y * y));
+  const float angle = static_cast<float>(index) * kGoldenAngle;
+  return v3(std::cos(angle) * ring * radius, y * radius, std::sin(angle) * ring * radius);
+}
+
+int teamOrder(const std::string& name) {
+  const int count = static_cast<int>(sizeof(kTeams) / sizeof(kTeams[0]));
+  for (int i = 0; i < count; ++i) {
+    if (name == kTeams[i].name) return i;
+  }
+  return count;
+}
+
+void arrangeBasesRadially(Game& gi) {
+  std::vector<Team*> withBase;
+  for (auto& kv : gi.teams) {
+    if (kv.second->base) withBase.push_back(kv.second.get());
+  }
+  std::sort(withBase.begin(), withBase.end(),
+            [](const Team* a, const Team* b) { return teamOrder(a->name) < teamOrder(b->name); });
+  const int count = static_cast<int>(withBase.size());
+  for (int i = 0; i < count; ++i) {
+    Team* team = withBase[static_cast<size_t>(i)];
+    Base* base = team->base;
+    base->pos = radialBasePosition(i, count, gi.map.size);
+    base->update();
+    gi.map.refreshObject(base);
+    if (team->flag) {
+      team->flag->pos = base->pos;
+      team->flag->update();
+      gi.map.refreshObject(team->flag);
+    }
+  }
+}
+
+void arrangeInitialShips(Game& gi, const Level& def) {
+  // Only ships whose data omits the position are calculated (all shipped
+  // levels); an explicit position in a custom level still wins.
+  std::map<std::string, std::vector<SpaceShip*>> groups;
+  for (const LevelObject& o : def.objects) {
+    if (o.type != "spaceShip" && o.type != "spaceShipRespawn") continue;
+    if (!o.position.empty() && o.position != "around") continue;
+    if (o.name.empty()) continue;
+    auto it = gi.objects.find(o.name);
+    if (it == gi.objects.end()) continue;
+    auto* ship = dynamic_cast<SpaceShip*>(it->second);
+    if (ship) groups[o.team].push_back(ship);
+  }
+  for (auto& kv : groups) {
+    Team* team = gi.team(kv.first);
+    if (!team || !team->base) continue;
+    const float radius = team->base->sradius * 4;
+    const int count = static_cast<int>(kv.second.size());
+    for (int i = 0; i < count; ++i) {
+      SpaceShip* ship = kv.second[static_cast<size_t>(i)];
+      ship->pos = vadd(team->base->pos, fibonacciSphereOffset(i, count, radius));
+      ship->vel = v3(0, 0, 0);
+      ship->markPrev();
+      ship->update();
+      gi.map.refreshObject(ship);
+    }
+  }
+}
+
+}  // namespace
+
 // -------------------------------------------------------------- conditions
 namespace {
 
@@ -476,6 +560,13 @@ bool Game::create(const Level& def) {
     selected = dynamic_cast<SpaceShip*>(object(def.camaraValue));
   }
   for (const LevelAction& a : def.actions) applyAction(*this, a.name, a.from, a.to);
+  // Time trials and the menu backdrop keep their single base/ship at the
+  // computed centre; combat levels get the radial base circle + Fibonacci
+  // spawn shells (the same layout as the browser host).
+  if (gameType != GameType::BACK && gameType != GameType::TT) {
+    arrangeBasesRadially(*this);
+    arrangeInitialShips(*this, def);
+  }
   upgradeAIShips(*this, smartAI);
   for (const LevelGoalSet& g : def.goals) {
     const std::string& r = g.reward;

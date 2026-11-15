@@ -19,7 +19,8 @@ export interface LevelObjectDef {
   team: string;
   type: string;
   model: string;
-  position: string | null;
+  /** Omitted = computed at build time (ships/bases/flags; defaults to origin). */
+  position?: string | null;
   name?: string;
   life?: string;
   amount?: number;
@@ -151,8 +152,8 @@ export class GameMap {
     }
   }
 
-  parsePosition(str: string | null, team: Team): vec3 {
-    if (str == null) return vec3.create();
+  parsePosition(str: string | null | undefined, team: Team): vec3 {
+    if (str == null || str === '') return vec3.create();
     if (str === 'random') return this.randomPosition();
     if (str === 'around') return team.base ? team.base.randomAround(this.rng) : vec3.create();
     return stringToVec3(str);
@@ -203,7 +204,7 @@ export class GameMap {
         addonShield: { model: 'adShield', color: [0.4, 0.6, 1], kind: 'shield' },
       };
       const c = conf[t];
-      obj = new Addon(gi, team, stringToVec3(def.position), c.model, c.color, c.kind, this);
+      obj = new Addon(gi, team, stringToVec3(def.position ?? null), c.model, c.color, c.kind, this);
     } else if (t === 'asteroid') {
       const mdl = modelOf(def.model);
       const qtt = def.amount ?? 1;
