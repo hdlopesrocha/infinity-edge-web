@@ -78,6 +78,11 @@ class EngineHost {
   /** Frame pacing interval driven by thermal state (1/60 or 1/30). */
   double targetFrameInterval() const { return thermalStatus_ >= 3 ? (1.0 / 30.0) : (1.0 / 60.0); }
   int thermalStatus() const { return thermalStatus_; }
+  /** MainActivity onTrimMemory/onLowMemory: request a render-thread cache trim. */
+  void requestMemoryTrim(int level) {
+    int cur = memoryTrimLevel_.load();
+    while (level > cur && !memoryTrimLevel_.compare_exchange_weak(cur, level)) {}
+  }
 
   // Text/diagnostics for the Compose settings Activity / debug overlay.
   std::string summary() const;
@@ -99,6 +104,7 @@ class EngineHost {
     Briefing, Settings, About, Message, Hangar, Social, Shop, Multiplayer, Room,
     Game, Paused, Result,
   };
+  void applyPendingMemoryTrim();
   struct ServiceHighScore {
     std::string type, label, name, owner, value;
   };
@@ -325,6 +331,7 @@ class EngineHost {
   int lastVisible_ = 0, lastCulled_ = 0;
   std::array<int, 4> lodCounts_{0, 0, 0, 0};
   int thermalStatus_ = 0;
+  std::atomic<int> memoryTrimLevel_{0};
   int qualityLevel_ = 0;
   int slowWindows_ = 0, fastWindows_ = 0;
   float rssMb_ = 0.0f;

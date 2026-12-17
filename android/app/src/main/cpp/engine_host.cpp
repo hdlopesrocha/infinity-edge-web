@@ -5127,7 +5127,19 @@ std::vector<float> EngineHost::projectToCanvas(const ie::Vec3& p, bool* behind) 
   return {(x / w * 0.5f + 0.5f) * lw, (y / w * 0.5f + 0.5f) * lh};
 }
 
+void EngineHost::applyPendingMemoryTrim() {
+  const int level = memoryTrimLevel_.exchange(0);
+  if (level <= 0) return;
+  const size_t images = cpuImages_.size();
+  const size_t glyphs = gGlyphCache.size();
+  cpuImages_.clear();
+  cpuImageTried_.clear();
+  gGlyphCache.clear();
+  LOGI("memory trim level=%d: cleared %zu cached images, %zu cached glyphs", level, images, glyphs);
+}
+
 void EngineHost::render() {
+  applyPendingMemoryTrim();
   if (!initialized_ || !game_ || !renderer_.hasWindow()) return;
   RenderCamera cam{};
   const bool menuBackdrop = game_ && game_->gameType == ie::GameType::BACK &&

@@ -1060,6 +1060,11 @@ Java_com_infinityedge_game_MainActivity_nativeSetThermalStatus(JNIEnv*, jobject,
   if (gHost) gHost->setThermalStatus(static_cast<int>(status));
 }
 
+extern "C" JNIEXPORT void JNICALL
+Java_com_infinityedge_game_MainActivity_nativeTrimMemory(JNIEnv*, jobject, jint level) {
+  if (gHost) gHost->requestMemoryTrim(static_cast<int>(level));
+}
+
 extern "C" void android_main(struct android_app* app) {
   app->onAppCmd = onAppCmd;
   gHost = std::make_unique<EngineHost>();

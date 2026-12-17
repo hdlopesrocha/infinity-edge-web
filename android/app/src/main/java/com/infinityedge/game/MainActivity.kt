@@ -39,6 +39,7 @@ class MainActivity : GameActivity(), SensorEventListener {
                                           rt: Float, buttons: Int, hatX: Float, hatY: Float)
     private external fun nativeSetOrientation(yaw: Float, pitch: Float, roll: Float, tracking: Boolean)
     private external fun nativeSetThermalStatus(status: Int)
+    private external fun nativeTrimMemory(level: Int)
 
     private var sensorManager: SensorManager? = null
     private var rotationSensor: Sensor? = null
@@ -141,6 +142,16 @@ class MainActivity : GameActivity(), SensorEventListener {
 
     private fun pushThermalStatus(status: Int) {
         runCatching { nativeSetThermalStatus(status) }
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        runCatching { nativeTrimMemory(level) }
+    }
+
+    override fun onLowMemory() {
+        super.onLowMemory()
+        runCatching { nativeTrimMemory(15) }
     }
 
     @TargetApi(Build.VERSION_CODES.Q)

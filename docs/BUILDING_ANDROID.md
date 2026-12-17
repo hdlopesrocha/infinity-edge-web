@@ -264,7 +264,7 @@ menus/HUD remain part of the engine rendering.
 - Launcher icon: adaptive + legacy mipmaps generated from the shared ship
   artwork (`res/mipmap-*/ic_launcher*`, `mipmap-anydpi-v26/*.xml`,
   `@color/ic_launcher_background`); manifest sets `android:icon` and
-  `android:roundIcon`. Version 1.1.19 (versionCode 24).
+  `android:roundIcon`. Version 1.1.20 (versionCode 25).
 
 ## Current limitations / untested configurations
 
@@ -273,7 +273,10 @@ menus/HUD remain part of the engine rendering.
 - Native post chain runs single-buffered (`kFramesInFlight=1`) to keep shared
   offscreen targets race-free; double-buffered post targets and a separate
   sharp-ships overlay after zoom blur are future optimizations (whole-frame and
-  first-eye per-pass GPU timestamp queries are implemented). SwiftShader multi-pass emulator FPS is ~10-14 at
+  first-eye per-pass GPU timestamp queries are implemented). Memory-pressure
+  `onTrimMemory`/`onLowMemory` trims CPU image/glyph caches on the render thread
+  (verified with `am send-trim-memory`); GPU device-loss recovery is not
+  implemented. SwiftShader multi-pass emulator FPS is ~10-14 at
   1280x640 (hardware GPU measurement pending).
 - Multiplayer: WebRTC host/guest and direct `ie-server` join work. Mid-match
   host pause/reconnect/drop was verified in both directions (headless Chrome
