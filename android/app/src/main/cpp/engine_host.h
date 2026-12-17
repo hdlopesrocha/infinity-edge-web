@@ -224,6 +224,9 @@ class EngineHost {
   void paintPause();
   void paintResult();
   void uploadHud(int w, int h);
+  bool initRenderer(ANativeWindow* window, std::string* err);
+  void preloadRendererAssets();
+  void recoverDeviceLost();
 
   // Native services (Nostr/social/shop/NWC/multiplayer lobby/net transport)
   void refreshServiceState();
@@ -321,6 +324,10 @@ class EngineHost {
   float screenW_ = 1280.0f;
   float screenH_ = 720.0f;
   bool initialized_ = false;
+  ANativeWindow* window_ = nullptr;
+  bool deviceLossHookTriggered_ = false;
+  bool deviceRecoveryInProgress_ = false;
+  int deviceRecoveryCount_ = 0;
   uint64_t frameCount_ = 0;
   float fps_ = 0.0f;
   float smoothedFrameMs_ = 16.67f;

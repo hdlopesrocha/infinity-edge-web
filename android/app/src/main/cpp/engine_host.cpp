@@ -1030,6 +1030,95 @@ void EngineHost::updateDynamicQuality() {
   }
 }
 
+bool EngineHost::initRenderer(ANativeWindow* window, std::string* err) {
+  if (!renderer_.init(window, &assets_, err)) return false;
+  window_ = window;
+  deviceInfo = renderer_.deviceInfo();
+  preloadRendererAssets();
+  return true;
+}
+
+void EngineHost::preloadRendererAssets() {
+  for (const std::string& alias : models_.aliases()) {
+    const ie::ModelData* md = models_.get(alias);
+    if (!md) continue;
+    if (!renderer_.hasModel(md->name)) {
+      std::string merr;
+      if (!renderer_.preloadModel(md->name, &merr)) {
+        LOGI("model %s not loaded: %s", md->name.c_str(), merr.c_str());
+      }
+    }
+  }
+  if (!renderer_.hasModel("Sky1")) renderer_.preloadModel("Sky1", nullptr);
+  modelColorVariant_.clear();
+  modelLodCount_.clear();
+  {
+    // Web RC loads each model's solid LODs (detail count from gameplay.json)
+    // and its optional _color variant. Models are separate JSON files here:
+    // <base>_lodN.json for solid LODs, <base>_color.json for the color pass.
+    std::set<std::string> bases;
+    for (const std::string& alias : models_.aliases()) {
+      const ie::ModelData* md = models_.get(alias);
+      if (md) bases.insert(md->name);
+    }
+    for (const std::string& base : bases) {
+      const bool hasBaseFile = assets_.exists("assets/models/" + base + ".json");
+      const bool hasColorFile = assets_.exists("assets/models/" + base + "_color.json");
+      int want = 1;
+      auto dit = modelDetailCfg_.find(base);
+      if (dit != modelDetailCfg_.end()) want = dit->second;
+      int count = 0;
+      if (hasBaseFile) {
+        for (int i = 0; i < want; ++i) {
+          const std::string name = i == 0 ? base : base + "_lod" + std::to_string(i);
+          if (i > 0 && !assets_.exists("assets/models/" + name + ".json")) break;
+          if (!renderer_.hasModel(name)) renderer_.preloadModel(name, nullptr);
+          if (renderer_.hasModel(name)) ++count;
+        }
+        if (hasColorFile) {
+          const std::string cname = base + "_color";
+          if (!renderer_.hasModel(cname)) renderer_.preloadModel(cname, nullptr);
+          if (renderer_.hasModel(cname)) modelColorVariant_[base] = cname;
+        }
+      } else if (renderer_.hasModel(base)) {
+        // Base has only Base_color.json, which loadModel("Base") resolves to.
+        count = 1;
+      }
+      modelLodCount_[base] = std::max(1, count);
+    }
+  }
+  renderer_.preloadTexture("assets/textures/_hexagon.png");
+  renderer_.preloadTexture("assets/textures/_flare1.png");
+  renderer_.preloadTexture("assets/textures/_flare2.png");
+}
+
+void EngineHost::recoverDeviceLost() {
+  if (deviceRecoveryInProgress_) return;
+  deviceRecoveryInProgress_ = true;
+  LOGI("Vulkan device lost: rebuilding renderer (CPU game state preserved, level=%s screen=%d)",
+       levelKey_.c_str(), static_cast<int>(screen_));
+  const double start = nowSeconds();
+  renderer_.shutdown();
+  if (!window_) {
+    LOGI("Vulkan device recovery deferred: no surface window");
+    deviceRecoveryInProgress_ = false;
+    return;
+  }
+  std::string err;
+  if (!initRenderer(window_, &err)) {
+    LOGE("Vulkan device recovery failed: %s", err.c_str());
+    renderer_.shutdown();
+    deviceRecoveryInProgress_ = false;
+    return;
+  }
+  renderer_.setHudImage(hudImage_);
+  ++deviceRecoveryCount_;
+  deviceRecoveryInProgress_ = false;
+  LOGI("Vulkan device recovered in %.1f ms (recovery #%d, models=%zu, scale=%.2f)",
+       (nowSeconds() - start) * 1000.0, deviceRecoveryCount_, models_.aliases().size(),
+       renderer_.renderScale());
+}
+
 EngineHost::~EngineHost() { shutdown(); }
 
 bool EngineHost::init(AAssetManager* mgr, ANativeWindow* window, std::string* err) {
@@ -1107,8 +1196,7 @@ bool EngineHost::init(AAssetManager* mgr, ANativeWindow* window, std::string* er
   };
   if (!levels_.loadFromReader(levelReader, err)) return false;
 
-  if (!renderer_.init(window, &assets_, err)) return false;
-  deviceInfo = renderer_.deviceInfo();
+  if (!initRenderer(window, err)) return false;
 
   std::string profilesText;
   if (assets_.readText("config/device-profiles.json", &profilesText)) {
@@ -1120,56 +1208,6 @@ bool EngineHost::init(AAssetManager* mgr, ANativeWindow* window, std::string* er
            profile_.targetFps);
     }
   }
-
-  for (const std::string& alias : models_.aliases()) {
-    const ie::ModelData* md = models_.get(alias);
-    if (!md) continue;
-    if (!renderer_.hasModel(md->name)) {
-      std::string merr;
-      if (!renderer_.preloadModel(md->name, &merr)) {
-        LOGI("model %s not loaded: %s", md->name.c_str(), merr.c_str());
-      }
-    }
-  }
-  if (!renderer_.hasModel("Sky1")) renderer_.preloadModel("Sky1", nullptr);
-  {
-    // Web RC loads each model's solid LODs (detail count from gameplay.json)
-    // and its optional _color variant. Models are separate JSON files here:
-    // <base>_lodN.json for solid LODs, <base>_color.json for the color pass.
-    std::set<std::string> bases;
-    for (const std::string& alias : models_.aliases()) {
-      const ie::ModelData* md = models_.get(alias);
-      if (md) bases.insert(md->name);
-    }
-    for (const std::string& base : bases) {
-      const bool hasBaseFile = assets_.exists("assets/models/" + base + ".json");
-      const bool hasColorFile = assets_.exists("assets/models/" + base + "_color.json");
-      int want = 1;
-      auto dit = modelDetailCfg_.find(base);
-      if (dit != modelDetailCfg_.end()) want = dit->second;
-      int count = 0;
-      if (hasBaseFile) {
-        for (int i = 0; i < want; ++i) {
-          const std::string name = i == 0 ? base : base + "_lod" + std::to_string(i);
-          if (i > 0 && !assets_.exists("assets/models/" + name + ".json")) break;
-          if (!renderer_.hasModel(name)) renderer_.preloadModel(name, nullptr);
-          if (renderer_.hasModel(name)) ++count;
-        }
-        if (hasColorFile) {
-          const std::string cname = base + "_color";
-          if (!renderer_.hasModel(cname)) renderer_.preloadModel(cname, nullptr);
-          if (renderer_.hasModel(cname)) modelColorVariant_[base] = cname;
-        }
-      } else if (renderer_.hasModel(base)) {
-        // Base has only Base_color.json, which loadModel("Base") resolves to.
-        count = 1;
-      }
-      modelLodCount_[base] = std::max(1, count);
-    }
-  }
-  renderer_.preloadTexture("assets/textures/_hexagon.png");
-  renderer_.preloadTexture("assets/textures/_flare1.png");
-  renderer_.preloadTexture("assets/textures/_flare2.png");
 
   hudImage_.width = 1024;
   hudImage_.height = 512;
@@ -1285,6 +1323,7 @@ void EngineHost::saveSettings() {
 
 void EngineHost::shutdown() {
   renderer_.shutdown();
+  window_ = nullptr;
   game_.reset();
   initialized_ = false;
 }
@@ -1294,16 +1333,36 @@ void EngineHost::setWindow(ANativeWindow* window) {
     loseWindow();
     return;
   }
-  if (!initialized_ || !renderer_.deviceReady()) {
+  if (!initialized_) {
     LOGE("setWindow ignored: engine host is not initialized");
     return;
   }
+  if (!renderer_.deviceReady() || renderer_.deviceLost()) {
+    // A previous device-loss recovery failed or loss occurred before this
+    // window attach; retry against the new/current surface.
+    LOGI("setWindow: renderer device not ready, attempting rebuild");
+    window_ = window;
+    std::string err;
+    if (!initRenderer(window, &err)) {
+      LOGE("renderer rebuild failed: %s", err.c_str());
+      renderer_.shutdown();
+      return;
+    }
+    renderer_.setHudImage(hudImage_);
+    LOGI("renderer rebuilt on window attach (models=%zu, scale=%.2f)", models_.aliases().size(),
+         renderer_.renderScale());
+    return;
+  }
+  window_ = window;
   if (renderer_.hasWindow()) renderer_.loseWindow();
   std::string err;
   if (!renderer_.setWindow(window, &err)) LOGE("renderer setWindow failed: %s", err.c_str());
 }
 
-void EngineHost::loseWindow() { renderer_.loseWindow(); }
+void EngineHost::loseWindow() {
+  window_ = nullptr;
+  renderer_.loseWindow();
+}
 
 void EngineHost::setScreenSize(float w, float h) {
   screenW_ = std::max(1.0f, w);
@@ -5200,6 +5259,10 @@ void EngineHost::render() {
   }
   ps.hasFocus = false;
   ps.focusStrength = 0.0f;
+  if (renderer_.deviceLost()) {
+    recoverDeviceLost();
+    return;
+  }
   renderer_.setPostSettings(ps);
   renderer_.setUiOverlayMode(screen_ != UiScreen::Game);
   {
@@ -5210,7 +5273,10 @@ void EngineHost::render() {
     }
     renderer_.setRenderScale(dynScale);
   }
-  if (!renderer_.beginFrame()) return;
+  if (!renderer_.beginFrame()) {
+    if (renderer_.deviceLost()) recoverDeviceLost();
+    return;
+  }
   if (stereoVr()) {
     // Stereo split-view VR (Web GameCanvas gyro fallback): two eye cameras
     // ±0.25 world units along the camera right axis, composited side by side
@@ -5294,6 +5360,11 @@ void EngineHost::renderIfReady(float dtSeconds) {
           break;
         }
       }
+    }
+    if (!deviceLossHookTriggered_ && systemProp("debug.ie.simulate-loss") == "1") {
+      deviceLossHookTriggered_ = true;
+      LOGI("debug.ie.simulate-loss: injecting simulated VK_ERROR_DEVICE_LOST");
+      renderer_.simulateDeviceLost();
     }
     const VulkanRenderer::Stats& gs = renderer_.stats();
     const float gpuMs = gs.gpuTimeMs;

@@ -46,6 +46,11 @@ class VulkanRenderer {
   void shutdown();
   bool hasWindow() const { return window_ != nullptr; }
   bool deviceReady() const { return instance_ != VK_NULL_HANDLE && device_ != VK_NULL_HANDLE; }
+  /** True when a Vulkan call failed with VK_ERROR_DEVICE_LOST. EngineHost
+   *  observes this and rebuilds the renderer against the same ANativeWindow. */
+  bool deviceLost() const { return deviceLost_; }
+  /** Debug/automation hook: force the loss path on the next frame. */
+  void simulateDeviceLost() { deviceLost_ = true; }
   bool setWindow(ANativeWindow* window, std::string* err);
   void loseWindow();
 
@@ -344,6 +349,7 @@ class VulkanRenderer {
   uint32_t imageIndex_ = 0;
   bool frameActive_ = false;
   bool swapchainDirty_ = false;
+  bool deviceLost_ = false;
   enum class ActivePass { None, Sky, Scene, Bb };
   ActivePass activePass_ = ActivePass::None;
   bool scenePassDone_ = false;

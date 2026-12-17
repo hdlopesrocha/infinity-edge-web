@@ -80,6 +80,7 @@ adb shell setprop debug.ie.level tt-easy-01
 adb shell setprop debug.ie.level ctf-easy
 adb shell setprop debug.ie.result off   # or: victory | gold | silver | bronze | draw | defeat
 adb shell setprop debug.ie.overlay 1    # debug metrics panel over the live HUD (0/off hides it)
+adb shell setprop debug.ie.simulate-loss 1   # one-shot hook: force the VK_ERROR_DEVICE_LOST rebuild path
 ```
 
 Runtime logging (`InfinityEdge` tag) reports Vulkan device/capabilities, the
@@ -155,6 +156,15 @@ adb shell settings put secure immersive_mode_confirmations confirmed
   recreates the swapchain. This avoids the recreation loop seen when
   `preTransform` was set to the rotated `currentTransform` without rotating
   the renderer.
+- `VK_ERROR_DEVICE_LOST` from fence wait, GPU query readback, image acquire,
+  submit or present sets a renderer device-lost flag. `EngineHost` then tears
+  down the Vulkan device/instance/surface/pipelines/frames/models/textures and
+  rebuilds the renderer against the same `ANativeWindow`, reloading models,
+  LOD/color variants, textures and the HUD while preserving the shared C++
+  simulation/UI state and current render scale. The emulator verifies this
+  path through `debug.ie.simulate-loss` (logged a 1382 ms rebuild, match
+  clock/HUD continued, FPS resumed); a real driver loss on hardware is still
+  untested.
 - Asset decoding (`stb_image`), model upload and pipeline creation happen at
   startup/window creation, off the per-draw path. The HUD strip is uploaded
   per frame in the frame's command buffer using a double-buffered staging
@@ -264,7 +274,7 @@ menus/HUD remain part of the engine rendering.
 - Launcher icon: adaptive + legacy mipmaps generated from the shared ship
   artwork (`res/mipmap-*/ic_launcher*`, `mipmap-anydpi-v26/*.xml`,
   `@color/ic_launcher_background`); manifest sets `android:icon` and
-  `android:roundIcon`. Version 1.1.21 (versionCode 26).
+  `android:roundIcon`. Version 1.1.22 (versionCode 27).
 
 ## Current limitations / untested configurations
 
@@ -275,9 +285,12 @@ menus/HUD remain part of the engine rendering.
   sharp-ships overlay after zoom blur are future optimizations (whole-frame and
   first-eye per-pass GPU timestamp queries are implemented). Memory-pressure
   `onTrimMemory`/`onLowMemory` trims CPU image/glyph caches on the render thread
-  (verified with `am send-trim-memory`); GPU device-loss recovery is not
-  implemented. SwiftShader multi-pass emulator FPS is ~10-14 at
-  1280x640 (hardware GPU measurement pending).
+  (verified with `am send-trim-memory`); GPU device-loss recovery rebuilds the
+  renderer/pipelines/models on the same surface preserving CPU state and is
+  emulator-verified through `debug.ie.simulate-loss` (1382 ms rebuild), though
+  real hardware device loss is untested. SwiftShader multi-pass emulator FPS
+  is ~10-14 at 1280x640 full scale, ~30 at q2 scale 0.70 (hardware GPU
+  measurement pending).
 - Multiplayer: WebRTC host/guest and direct `ie-server` join work. Mid-match
   host pause/reconnect/drop was verified in both directions (headless Chrome
   guest with Android host; Android guest with headless Chrome host, including

@@ -1308,6 +1308,22 @@ void VulkanRenderer::loseWindow() {
 
 void VulkanRenderer::destroyAllResources() {
   if (device_ != VK_NULL_HANDLE) vkDeviceWaitIdle(device_);
+  deviceLost_ = false;
+  swapchainDirty_ = false;
+  gpuQueryPending_ = false;
+  gpuPassMask_ = 0;
+  currentFrame_ = 0;
+  imageIndex_ = 0;
+  frameActive_ = false;
+  activePass_ = ActivePass::None;
+  scenePassDone_ = false;
+  bbPassDone_ = false;
+  lastPipeline_ = VK_NULL_HANDLE;
+  bbqBatches_.clear();
+  smokeQuads_.clear();
+  uiFrameVersion_[0] = uiFrameVersion_[1] = 0;
+  uiFrameOverlayMode_[0] = uiFrameOverlayMode_[1] = 0;
+  stats_ = Stats{};
   destroySwapchainResources();
   destroyPipelines();
   destroyFrames();
@@ -1318,7 +1334,7 @@ void VulkanRenderer::destroyAllResources() {
     }
   }
   models_.clear();
-  for (auto& kv : textures_) destroyTexture(kv.second.get());
+  for (auto& kv : textures_) destroyTexture(kv.second.release());
   textures_.clear();
   for (int i = 0; i < 2; ++i) {
     if (uiFrameTextures_[i]) destroyTexture(uiFrameTextures_[i].release());
@@ -2132,18 +2148,28 @@ void VulkanRenderer::ensureBbPass() {
 }
 
 bool VulkanRenderer::beginFrame() {
-  if (!device_ || !window_) return false;
+  if (!device_ || !window_ || deviceLost_) return false;
   if (swapchainDirty_) {
     if (!setWindow(window_, nullptr)) return false;
   }
   Frame& f = frames_[currentFrame_];
-  vkWaitForFences(device_, 1, &f.fence, VK_TRUE, UINT64_MAX);
+  const VkResult wr = vkWaitForFences(device_, 1, &f.fence, VK_TRUE, UINT64_MAX);
+  if (wr == VK_ERROR_DEVICE_LOST) {
+    LOGE("vkWaitForFences: VK_ERROR_DEVICE_LOST");
+    deviceLost_ = true;
+    return false;
+  }
   vkResetFences(device_, 1, &f.fence);
   if (gpuQueryPool_ != VK_NULL_HANDLE && gpuQueryPending_) {
     uint64_t ts[6] = {0, 0, 0, 0, 0, 0};
     const VkResult qr = vkGetQueryPoolResults(device_, gpuQueryPool_, 0, 6, sizeof(ts), ts,
                                               sizeof(uint64_t), VK_QUERY_RESULT_64_BIT);
     gpuQueryPending_ = false;
+    if (qr == VK_ERROR_DEVICE_LOST) {
+      LOGE("vkGetQueryPoolResults: VK_ERROR_DEVICE_LOST");
+      deviceLost_ = true;
+      return false;
+    }
     auto msBetween = [&](uint64_t a, uint64_t b, float* out) {
       if (b >= a) {
         *out = static_cast<float>(
@@ -2160,12 +2186,22 @@ bool VulkanRenderer::beginFrame() {
   }
 
   VkResult ar = vkAcquireNextImageKHR(device_, swapchain_, UINT64_MAX, f.imageAvailable, VK_NULL_HANDLE, &imageIndex_);
+  if (ar == VK_ERROR_DEVICE_LOST) {
+    LOGE("vkAcquireNextImageKHR: VK_ERROR_DEVICE_LOST");
+    deviceLost_ = true;
+    return false;
+  }
   if (ar == VK_ERROR_OUT_OF_DATE_KHR || ar == VK_SUBOPTIMAL_KHR) {
     if (ar == VK_ERROR_OUT_OF_DATE_KHR) {
       if (!setWindow(window_, nullptr)) return false;
       vkWaitForFences(device_, 1, &f.fence, VK_TRUE, UINT64_MAX);
       vkResetFences(device_, 1, &f.fence);
       ar = vkAcquireNextImageKHR(device_, swapchain_, UINT64_MAX, f.imageAvailable, VK_NULL_HANDLE, &imageIndex_);
+      if (ar == VK_ERROR_DEVICE_LOST) {
+        LOGE("vkAcquireNextImageKHR (recreate): VK_ERROR_DEVICE_LOST");
+        deviceLost_ = true;
+        return false;
+      }
     }
   }
   if (ar != VK_SUCCESS && ar != VK_SUBOPTIMAL_KHR) return false;
@@ -3145,6 +3181,12 @@ bool VulkanRenderer::finishEyeComposite(float vx, float vy, float vw, float vh, 
   si.signalSemaphoreCount = 1;
   si.pSignalSemaphores = &f.renderFinished;
   VkResult sr = vkQueueSubmit(queue_, 1, &si, f.fence);
+  if (sr == VK_ERROR_DEVICE_LOST) {
+    LOGE("vkQueueSubmit: VK_ERROR_DEVICE_LOST");
+    deviceLost_ = true;
+    frameActive_ = false;
+    return false;
+  }
   if (sr != VK_SUCCESS) {
     LOGE("vkQueueSubmit failed: %d", sr);
     frameActive_ = false;
@@ -3158,6 +3200,12 @@ bool VulkanRenderer::finishEyeComposite(float vx, float vy, float vw, float vh, 
   pi.pSwapchains = &swapchain_;
   pi.pImageIndices = &imageIndex_;
   VkResult pr = vkQueuePresentKHR(queue_, &pi);
+  if (pr == VK_ERROR_DEVICE_LOST) {
+    LOGE("vkQueuePresentKHR: VK_ERROR_DEVICE_LOST");
+    deviceLost_ = true;
+    frameActive_ = false;
+    return false;
+  }
   if (pr == VK_ERROR_OUT_OF_DATE_KHR || pr == VK_SUBOPTIMAL_KHR) swapchainDirty_ = true;
   currentFrame_ = (currentFrame_ + 1) % kFramesInFlight;
   stats_.frameIndex++;

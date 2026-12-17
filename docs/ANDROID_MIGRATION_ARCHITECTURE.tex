@@ -420,7 +420,11 @@ mix) is ported with the same target sizes and pass order as Web
 pass while menus use the Web UI FBO response. Offscreen targets are
 single-buffered (\code{kFramesInFlight=1}) with per-slot HUD texture versioning to
 eliminate flicker; offscreen targets scale dynamically (0.85/0.70 at dynamic
-quality levels 1/2) while the swapchain and HUD stay full resolution. Audio output is a platform adapter: Kotlin
+quality levels 1/2) while the swapchain and HUD stay full resolution.
+\code{VK\_ERROR\_DEVICE\_LOST} from fence wait, query readback, acquire, submit
+or present triggers a full renderer teardown/rebuild on the same window while
+preserving the shared C++ simulation and restoring models, HUD and render
+scale. Audio output is a platform adapter: Kotlin
 \code{AudioEngine} uses SoundPool for 25 MP3 cues and MediaPlayer for the
 looping soundtrack, called from C++ over JNI; \code{MainActivity} requests and
 abandons Android audio focus on resume/pause and drives pause/duck policy;
@@ -476,8 +480,9 @@ whole-frame Vulkan GPU timestamp plus first-eye pass breakdown (sky/scene/bb/pos
 visible/culled counts, LOD histogram, RSS, server RTT, dynamic quality level
 and Android thermal status; \code{debug.ie.overlay} paints a debug panel;
 measured dynamic quality (levels 0--2, hysteresis) adjusts flare/zoom
-samples/smoke budget/frame pacing and reacts to API 29+ thermal status
-(per-pass GPU timings and ADPF remain future work). Menu breadcrumbs are
+samples/smoke budget/frame pacing/offscreen render scale and reacts to API 29+
+thermal status; per-pass GPU timestamps are implemented (ADPF/Swappy frame
+pacing remains future work). Menu breadcrumbs are
 clickable and route to their ancestor screens like the Web trail. Audible
 voice and physical-device LAN WebRTC without TURN are untested, VR has a gyro
 stereo split-view path with per-eye HUD and touch mapping (no WebXR/OpenXR
