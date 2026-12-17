@@ -334,7 +334,7 @@ simulation (it fails if the guest's HUD speed does not rise). Screenshots of
 the lobby and of the guest's match are written to `/tmp/opencode/shots`
 (override with `MP_E2E_SHOTS`).
 
-### Native Android parity (1.1.8)
+### Native Android parity (1.1.10)
 
 The Android app implements the same browser-room protocol natively with
 `MpClient.kt` + `MpCrypto.kt` + `MpProtocol.kt` and libdatachannel + mbedTLS
@@ -352,11 +352,21 @@ native-hosted waiting room via Back keeps the room, roster, chat and peer
 connections alive and exposes `RETURN TO ROOM` in the lobby (explicit DELETE
 closes the host session, and starting a regular local match closes it; the
 room is not preserved across app restarts). The native guest also joined a
-dedicated `ie-server` WebRTC room using the guest-offer flow. Known
-differences: host bot editing uses inline team/AI/remove chips rather than the
-Web dropdown overlay; the local emulator host→browser validation used a coturn
-relay via the `iceServers` preference because of emulator NAT; audible voice
-and live bet payouts were not verified.
+dedicated `ie-server` WebRTC room using the guest-offer flow. Mid-match
+network-pause parity is implemented: a host guest link drop suspends the slot
+and freezes the simulation while broadcasting `paused`, the lobby/HUD overlay
+shows `Waiting for <name>` with a host `Drop player & resume` action, a
+reconnecting guest reuses its suspended slot/ship via fresh offers and auth
+(C++ sends a fresh Scene + baseline), and a dropped guest releases its ship.
+Verified on the Android emulator with a headless Chrome guest (transport close
+→ `mp host: guest … disconnected (paused)` / overlay; Chrome `reconnectMatch()`
+→ `mp host: guest … reconnected as ship 1`; drop button → `dropped 1 missing
+guest(s)` and resume). The native-guest reconnect path (`reconnectGuest` +
+`updateNet` rejoin) is implemented symmetrically but was not independently
+exercised end-to-end. Known differences: host bot editing uses inline
+team/AI/remove chips rather than the Web dropdown overlay; the local emulator
+host→browser validation used a coturn relay via the `iceServers` preference
+because of emulator NAT; audible voice and live bet payouts were not verified.
 
 `tools/room-e2e.mjs` focuses on the waiting room and uses **real input** only
 (CDP mouse/key events): the host creates a CTF room and does not start the

@@ -55,6 +55,12 @@ class EngineHost {
   void setGamepadState(float lx, float ly, float rx, float ry, float rt, int buttons, float hatX, float hatY);
   /** Rotation-vector orientation in degrees from the Kotlin sensor adapter. */
   void setOrientation(float yaw, float pitch, float roll, bool tracking);
+  /** Web HUD analog-stick visual (location of the touch stick/knee). */
+  void setTouchStickVisual(bool visible, float backX, float backY, float knobX, float knobY) {
+    touchStickVisible_ = visible;
+    touchStickBackX_ = backX; touchStickBackY_ = backY;
+    touchStickKnobX_ = knobX; touchStickKnobY_ = knobY;
+  }
 
   bool inMenu() const;
   /** True while an Android text-input dialog is open; the native frame loop
@@ -127,6 +133,7 @@ class EngineHost {
     bool joined = false;
     bool spawned = false;
     bool inputNitro = false;
+    bool needsRejoin = false;
     int64_t lastInputMs = 0;
     std::unique_ptr<ie::Command> savedIntelligence;
   };
@@ -233,6 +240,7 @@ class EngineHost {
   void updateParty(float dtMs);
   void applyTeamColorsToGame();
   void partyPlayerColor(float out[3]) const;
+  std::array<uint8_t, 3> menuAccent() const;
   int modelLodIndex(const ie::ModelData* md, float dist) const;
   std::string solidModelName(const ie::ModelData* md, float dist) const;
   std::string colorModelName(const ie::ModelData* md) const;
@@ -445,6 +453,7 @@ class EngineHost {
   bool mpSrv_ = false;
   bool mpHost_ = false;
   bool mpPaused_ = false;
+  bool mpReconnecting_ = false;
   bool mpMicOn_ = false;
   bool mpProtected_ = false;
   bool mpBetAccepted_ = false;
@@ -519,6 +528,11 @@ class EngineHost {
   bool showMs_ = true;
   bool billboards_ = true;
   bool zoomBlur_ = true;
+  bool touchStickVisible_ = false;
+  float touchStickBackX_ = 0.0f, touchStickBackY_ = 0.0f;
+  float touchStickKnobX_ = 0.0f, touchStickKnobY_ = 0.0f;
+  bool netDropActive_ = false;
+  float netDropX_ = 0.0f, netDropY_ = 0.0f, netDropW_ = 0.0f, netDropH_ = 0.0f;
   std::vector<UiRegion> regions_;
   std::string pressedRegion_;
   float pointerDownX_ = 0.0f;

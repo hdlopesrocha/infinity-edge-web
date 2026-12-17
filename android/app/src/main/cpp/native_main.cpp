@@ -145,6 +145,20 @@ void recomputeHostInput(EngineHost* host) {
   recomputeInput(in);
 }
 
+/** Push the Web HUD analog-stick backdrop/knob position (logical canvas px). */
+void syncStickVisual(EngineHost* host) {
+  if (!host || gTouch.stickId < 0) return;
+  auto it = gTouch.pointers.find(gTouch.stickId);
+  if (it == gTouch.pointers.end()) return;
+  float lx = 0.0f, ly = 0.0f;
+  gTouch.toLogical(it->second.first, it->second.second, &lx, &ly);
+  const float vx = deadzoneAxis(std::clamp((lx - gTouch.stickOriginX) / 128.0f, -1.0f, 1.0f));
+  const float vy = deadzoneAxis(std::clamp((ly - gTouch.stickOriginY) / 128.0f, -1.0f, 1.0f));
+  host->setTouchStickVisual(true, gTouch.stickOriginX - 128.0f, gTouch.stickOriginY - 128.0f,
+                            gTouch.stickOriginX + 128.0f * vx - 48.0f,
+                            gTouch.stickOriginY + 128.0f * vy - 48.0f);
+}
+
 void handleTouch(EngineHost* host, const GameActivityMotionEvent& ev) {
   if (!host) return;
   const int32_t action = ev.action & AMOTION_EVENT_ACTION_MASK;
@@ -177,6 +191,7 @@ void handleTouch(EngineHost* host, const GameActivityMotionEvent& ev) {
         gTouch.stickOriginY = ly;
       }
       recomputeHostInput(host);
+      syncStickVisual(host);
       break;
     }
     case AMOTION_EVENT_ACTION_MOVE: {
@@ -190,6 +205,7 @@ void handleTouch(EngineHost* host, const GameActivityMotionEvent& ev) {
         gTouch.pointers[id] = pos;
       }
       recomputeHostInput(host);
+      syncStickVisual(host);
       break;
     }
     case AMOTION_EVENT_ACTION_UP:
@@ -200,6 +216,7 @@ void handleTouch(EngineHost* host, const GameActivityMotionEvent& ev) {
         host->onPointerEvent(pos.first, pos.second, 2);
         break;
       }
+      if (id == gTouch.stickId) syncStickVisual(host);
       gTouch.pointers.erase(id);
       if (id == gTouch.stickId) gTouch.stickId = -1;
       recomputeHostInput(host);
@@ -466,6 +483,9 @@ struct ServicesJni {
   jmethodID mpHostSettle = nullptr;
   jmethodID mpHostSend = nullptr;
   jmethodID mpHostPollFrame = nullptr;
+  jmethodID mpHostPollEvent = nullptr;
+  jmethodID mpHostDropMissing = nullptr;
+  jmethodID mpReconnectGuest = nullptr;
   jmethodID setUsername = nullptr;
 };
 ServicesJni gSvc;
@@ -530,6 +550,9 @@ ServicesJni* servicesJni(JNIEnv* env) {
   gSvc.mpHostSettle = m("mpHostSettle", "(ZZ)V");
   gSvc.mpHostSend = m("mpHostSend", "(Ljava/lang/String;[B)Z");
   gSvc.mpHostPollFrame = m("mpHostPollFrame", "()Ljava/lang/String;");
+  gSvc.mpHostPollEvent = m("mpHostPollEvent", "()Ljava/lang/String;");
+  gSvc.mpHostDropMissing = m("mpHostDropMissing", "()V");
+  gSvc.mpReconnectGuest = m("mpReconnectGuest", "()Z");
   gSvc.setUsername = m("setUsername", "(Ljava/lang/String;)V");
   return &gSvc;
 }
@@ -979,6 +1002,32 @@ bool mpHostPollFrame(std::string* outJson) {
   if (outJson) *outJson = jstr(env, js);
   env->DeleteLocalRef(js);
   return true;
+}
+
+bool mpHostPollEvent(std::string* outJson) {
+  JNIEnv* env = audioEnv();
+  if (!env) return false;
+  ServicesJni* svc = servicesJni(env);
+  if (!svc || !svc->mpHostPollEvent) return false;
+  jstring js = static_cast<jstring>(env->CallStaticObjectMethod(svc->cls, svc->mpHostPollEvent));
+  if (env->ExceptionCheck()) { env->ExceptionClear(); if (js) env->DeleteLocalRef(js); return false; }
+  if (!js) return false;
+  if (outJson) *outJson = jstr(env, js);
+  env->DeleteLocalRef(js);
+  return true;
+}
+
+void mpHostDropMissing() {
+  JNIEnv* env = audioEnv(); ServicesJni* svc = servicesJni(env);
+  if (env && svc) callVoidNoArg(svc->mpHostDropMissing);
+}
+
+bool mpReconnectGuest() {
+  JNIEnv* env = audioEnv(); ServicesJni* svc = servicesJni(env);
+  if (!env || !svc || !svc->mpReconnectGuest) return false;
+  jboolean ok = env->CallStaticBooleanMethod(svc->cls, svc->mpReconnectGuest);
+  if (env->ExceptionCheck()) { env->ExceptionClear(); return false; }
+  return ok == JNI_TRUE;
 }
 
 void setUsername(const std::string& name) {

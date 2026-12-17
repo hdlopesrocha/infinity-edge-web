@@ -450,10 +450,17 @@ waiting-room chat/teams/bots/bets/mic, shared \code{ie::Game} + \code{MatchStrea
 streaming to guests, lobby room-age filter, waiting-room bot AI labels); direct
 \code{ie-server} WebSocket join remains and the dedicated WebRTC guest flow is
 verified. Host back-to-lobby keeps the room and peer links alive for
-\code{RETURN TO ROOM} until explicit deletion or app restart. Party mode is a
+\code{RETURN TO ROOM} until explicit deletion or app restart. Mid-match guest
+link loss pauses the host simulation with the Web-style waiting overlay,
+reconnecting guests reattach to their suspended ship/slot, and the host can
+drop missing guests to resume; \code{reconnectMatch}-equivalent native-guest
+rejoin is implemented, with the host side verified against a headless Chrome
+guest. Party mode is a
 C++ port of \code{party.ts} fed by an Android \code{Visualizer} FFT bridge
 (with synthetic fallback) and team colours apply live to match teams; Settings
-Clear All wipes options, scores, ghosts and the custom soundtrack. Rendering
+Clear All wipes options, scores, ghosts and the custom soundtrack. The HUD
+draws the Web analog touch-stick backdrop/knob, and Pause/Result accent
+colours follow the selected team/party colour. Rendering
 parity now includes Web-style model LOD selection and distance fade
 (Asteroid1--4 \code{\_lod1..3}), Flag \code{Flag\_color} overlay, debris
 fragments from shared explosion events and smoke soft-depth against the copied

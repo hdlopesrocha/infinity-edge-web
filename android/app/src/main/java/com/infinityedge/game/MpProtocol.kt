@@ -20,6 +20,7 @@ object MpProtocol {
     const val MSG_AUTH = 120
     const val MSG_VOICE = 121
     const val MSG_ROOM = 122
+    const val MSG_LEAVE = 112
 
     data class Frame(val type: Int, val payload: ByteArray)
 

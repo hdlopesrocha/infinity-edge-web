@@ -921,6 +921,20 @@ void EngineHost::applyTeamColorsToGame() {
   }
 }
 
+std::array<uint8_t, 3> EngineHost::menuAccent() const {
+  if (partyMode_ && partyActive_) {
+    float pc[3];
+    partyPlayerColor(pc);
+    return {static_cast<uint8_t>(clampf(pc[0], 0.0f, 1.0f) * 255.0f),
+            static_cast<uint8_t>(clampf(pc[1], 0.0f, 1.0f) * 255.0f),
+            static_cast<uint8_t>(clampf(pc[2], 0.0f, 1.0f) * 255.0f)};
+  }
+  const uint32_t c = teamColors_[0];
+  return {static_cast<uint8_t>((c >> 16) & 0xff),
+          static_cast<uint8_t>((c >> 8) & 0xff),
+          static_cast<uint8_t>(c & 0xff)};
+}
+
 int EngineHost::modelLodIndex(const ie::ModelData* md, float dist) const {
   if (!md) return 0;
   auto it = modelLodCount_.find(md->name);
@@ -1428,6 +1442,7 @@ void EngineHost::startLevel(const std::string& key, bool menuBackground) {
   statusTimer_ = 0.0;
   shipSmokeAccum_ = 0.0f;
   missileSmokeAccum_ = 0.0f;
+  touchStickVisible_ = false;
   input_.throttle = 0.0f;
   input_.steerX = input_.steerY = 0.0f;
   input_.fire = input_.homing = input_.nitro = false;
@@ -2239,6 +2254,22 @@ bool EngineHost::onPointerEvent(float x, float y, int phase) {
       dx = x * 1280.0f / std::max(1.0f, screenW_);
       dy = y * logicalH / std::max(1.0f, screenH_);
     }
+    if (mpPaused_ || mpReconnecting_) {
+      if (phase == 0) {
+        const bool hitDrop = netDropActive_ && mpHost_ && dx >= netDropX_ && dx <= netDropX_ + netDropW_ &&
+                             dy >= netDropY_ && dy <= netDropY_ + netDropH_;
+        pressedRegion_ = hitDrop ? "net-drop" : "net-pause";
+      } else if (phase == 2) {
+        if (pressedRegion_ == "net-drop" && netDropActive_ && dx >= netDropX_ &&
+            dx <= netDropX_ + netDropW_ && dy >= netDropY_ && dy <= netDropY_ + netDropH_) {
+          ieandroid::mpHostDropMissing();
+        }
+        pressedRegion_.clear();
+      } else if (phase == 1) {
+        pressedRegion_.clear();
+      }
+      return true;
+    }
     // Game chrome buttons: 40px tiles at top=56, right=8 (back, VR, fullscreen).
     const float size = 40.0f, gap = 6.0f, y0 = 56.0f;
     const float startX = 1280.0f - 8.0f - (size * 3 + gap * 2);
@@ -2983,6 +3014,7 @@ void EngineHost::clearMpRoomLocal() {
   mpHost_ = false;
   mpPaused_ = false;
   mpPausedBy_.clear();
+  mpReconnecting_ = false;
   mpMicOn_ = false;
   mpMicLevel_ = 0.0f;
   mpProtected_ = false;
@@ -3159,7 +3191,29 @@ void EngineHost::hostReleaseShip(HostGuest& g) {
 
 void EngineHost::hostHandleJoin(HostGuest& g, const std::vector<uint8_t>& payload) {
   if (!game_ || !hostStream_) return;
-  if (g.joined) { hostSendError(g.pubkey, "already joined"); return; }
+  if (g.joined) {
+    if (!g.needsRejoin) { hostSendError(g.pubkey, "already joined"); return; }
+    // Reconnected guest: keep its ship, clear input history and send a fresh
+    // Scene + full snapshot baseline (Web HostSession.reattachGuest).
+    g.needsRejoin = false;
+    g.input = ie::PlayerInput{};
+    g.inputNitro = false;
+    g.lastInputMs = hostNowMs();
+    if (!g.ship) {
+      g.joined = false;
+    } else {
+      hostStream_->bindPlayer(g.view, g.ship);
+      hostSendFrame(g.pubkey, ie::proto::Scene, hostStream_->scene(g.view));
+      hostSendFrame(g.pubkey, ie::proto::Snapshot, hostStream_->snapshot(g.view));
+      ie::TickEvents empty;
+      const std::vector<uint8_t> ev = hostStream_->events(g.view, empty);
+      if (!ev.empty()) hostSendFrame(g.pubkey, ie::proto::Events, ev);
+      hostSendFrame(g.pubkey, ie::proto::Hud, hostStream_->hud(g.view));
+      LOGI("mp host: guest %s (%s) reconnected as ship %u", g.pubkey.c_str(), g.name.c_str(),
+           g.view.shipId);
+      return;
+    }
+  }
   ie::proto::Reader r(payload.data(), payload.size());
   std::string levelKey;
   uint8_t flags = 0;
@@ -3255,6 +3309,30 @@ void EngineHost::hostHandleJoin(HostGuest& g, const std::vector<uint8_t>& payloa
 void EngineHost::processHostFrames() {
   if (!mpHostingMatch_ || !game_ || !hostStream_) return;
   const int64_t now = hostNowMs();
+  // Kotlin host-session control events (mid-match link suspend/reconnect).
+  for (int evGuard = 0; evGuard < 32; ++evGuard) {
+    std::string evJson;
+    if (!ieandroid::mpHostPollEvent(&evJson)) break;
+    try {
+      const ie::Json j = ie::Json::parse(evJson);
+      const std::string ev = j["event"].asString();
+      const std::string pub = j["pubkey"].asString();
+      auto it = hostGuests_.find(pub);
+      if (it == hostGuests_.end()) continue;
+      if (ev == "suspended") {
+        it->second.needsRejoin = true;
+        it->second.input = ie::PlayerInput{};
+        it->second.inputNitro = false;
+        LOGI("mp host: guest %s suspended (match paused)", pub.c_str());
+      } else if (ev == "dropped") {
+        hostReleaseShip(it->second);
+        hostGuests_.erase(it);
+        LOGI("mp host: guest %s dropped", pub.c_str());
+      }
+    } catch (const std::exception& e) {
+      LOGE("mp host event parse: %s", e.what());
+    }
+  }
   for (auto& kv : hostGuests_) {
     HostGuest& g = kv.second;
     if (!g.joined || !g.ship) continue;
@@ -3578,6 +3656,7 @@ void EngineHost::stopNetGame(bool sendLeave) {
   netOpenSeen_ = false;
   netSceneReady_ = false;
   netFinished_ = false;
+  mpReconnecting_ = false;
   netObjects_.clear();
   netTeams_.clear();
   netModelAliases_.clear();
@@ -3680,6 +3759,7 @@ void EngineHost::netApplyScene(const std::vector<uint8_t>& payload) {
   netJoining_ = false;
   netJoinSent_ = false;
   netActive_ = true;
+  mpReconnecting_ = false;
   netOpenSeen_ = true;
   netError_.clear();
   netStatus_ = "playing";
@@ -3982,7 +4062,17 @@ void EngineHost::netApplyResult(const std::vector<uint8_t>& payload) {
 void EngineHost::updateNet(float dtSeconds) {
   if (dtSeconds < 0) dtSeconds = 0;
   if (dtSeconds > 0.1f) dtSeconds = 0.1f;
-  gameTime_ += dtSeconds;
+  if (!mpPaused_) gameTime_ += dtSeconds;
+  auto showConnectionLost = [&]() {
+    mpReconnecting_ = false;
+    resultWon_ = false; resultDraw_ = false; resultReward_ = "Defeat";
+    resultMessage_ = "Connection lost";
+    stopNetGame(false);
+    startLevel("background", true);
+    screen_ = UiScreen::Result;
+    paintResult();
+    renderer_.setHudImage(hudImage_);
+  };
   std::vector<uint8_t> frame;
   int guard = 0;
   while (guard++ < 40 && ieandroid::netPollFrame(&frame)) {
@@ -4035,6 +4125,11 @@ void EngineHost::updateNet(float dtSeconds) {
       netError_ = std::string("protocol error: ") + e.what();
     }
   }
+  if (mpReconnecting_ && mpPhase_ == "error") {
+    LOGI("mp guest: reconnect failed: %s", mpError_.c_str());
+    showConnectionLost();
+    return;
+  }
   if (netJoining_) {
     netJoinTimer_ += dtSeconds;
     if (netOpen_) {
@@ -4044,6 +4139,10 @@ void EngineHost::updateNet(float dtSeconds) {
         netStatus_ = "joining\xE2\x80\xA6";
         netJoinTimer_ = 0.0;
       } else if (netJoinTimer_ > 15.0) {
+        if (mpReconnecting_) {
+          showConnectionLost();
+          return;
+        }
         netError_ = "timeout waiting for the Scene frame";
         netStatus_ = "error";
         ieandroid::netDisconnect();
@@ -4054,6 +4153,10 @@ void EngineHost::updateNet(float dtSeconds) {
         renderer_.setHudImage(hudImage_);
       }
     } else if (!netError_.empty()) {
+      if (mpReconnecting_) {
+        showConnectionLost();
+        return;
+      }
       netStatus_ = "error";
       ieandroid::netDisconnect();
       netJoining_ = false;
@@ -4065,16 +4168,35 @@ void EngineHost::updateNet(float dtSeconds) {
   }
   if (!netActive_) return;
   if (netOpen_) netOpenSeen_ = true;
-  if (netOpenSeen_ && !netOpen_ && !netFinished_ && screen_ != UiScreen::Result) {
-    resultWon_ = false; resultDraw_ = false; resultReward_ = "Defeat";
-    resultMessage_ = "Connection lost";
-    stopNetGame(false);
-    startLevel("background", true);
-    screen_ = UiScreen::Result;
-    paintResult();
-    renderer_.setHudImage(hudImage_);
-    return;
+  if (netOpenSeen_ && !netOpen_ && screen_ != UiScreen::Result) {
+    if (!mpHost_ && !mpSrv_ && mpInRoom_ && mpPhase_ == "playing" && !mpReconnecting_ && !netFinished_) {
+      // Browser-hosted room guest: the host froze the match waiting for us.
+      // Re-run the room join here (Web GameCanvas.reconnectMatch) instead of
+      // taking the 'Connection lost' defeat.
+      mpReconnecting_ = true;
+      netJoining_ = true;
+      netJoinSent_ = false;
+      netOpen_ = false;
+      netOpenSeen_ = false;
+      netSceneReady_ = false;
+      netFinished_ = false;
+      netResultShown_ = false;
+      netError_.clear();
+      netStatus_ = "reconnecting\xE2\x80\xA6";
+      netJoinTimer_ = 0.0;
+      netPingSentAt_ = -1.0;
+      netRttMs_ = -1;
+      if (ieandroid::mpReconnectGuest()) LOGI("mp guest: reconnecting to room");
+      else showConnectionLost();
+      return;
+    }
+    if (!netFinished_) {
+      showConnectionLost();
+      return;
+    }
   }
+  if (!netActive_) return;
+  if (mpPaused_ && !mpReconnecting_) return;
   updateEffects(dtSeconds * 1000.0f);
   if (game_) {
     if (game_->notificationTime > 0) game_->notificationTime -= dtSeconds * 1000.0f;
@@ -4158,6 +4280,13 @@ void EngineHost::tick(float dtSeconds) {
     return;
   }
   if (screen_ == UiScreen::Paused || gameFrozen_) return;
+  if (mpHostingMatch_ && mpPaused_) {
+    // Network pause: a guest dropped mid-match; freeze the shared simulation
+    // while keeping host frames/events flowing so reconnect/drop works.
+    processHostFrames();
+    accumulator_ = 0.0;
+    return;
+  }
   if (mpHostingMatch_) processHostFrames();
   if (screen_ == UiScreen::Game) {
     auto padAxis = [](float v) {
@@ -5488,6 +5617,10 @@ void EngineHost::paintHud() {
     const float acel = clampf(input_.throttle, 0.0f, 1.0f);
     const float ky = (H - 400 + 48 + (400 - 96) * (1 - acel) - 48);
     drawImageFile("_accelAnalog.png", W - 96, ky, 96, 96);
+    if (touchStickVisible_ && !stereoVr()) {
+      drawImageFile("_backAnalog.png", touchStickBackX_, touchStickBackY_, 256, 256);
+      drawImageFile("_stickAnalog.png", touchStickKnobX_, touchStickKnobY_, 96, 96);
+    }
   }
 
   // ---- DOM game chrome (back / VR / fullscreen), top right (top 56, 40px tiles)
@@ -5547,6 +5680,31 @@ void EngineHost::paintHud() {
     std::snprintf(buf, sizeof(buf), "%.1f ms", smoothedFrameMs_);
     p.text(buf, W / 2, H - padY - 20, 16, 255, 255, 255, 153, 1, true, false);
   }
+  netDropActive_ = false;
+  if (mpPaused_ || mpReconnecting_) {
+    const std::string title = mpReconnecting_
+        ? std::string("Reconnecting\xE2\x80\xA6")
+        : (mpPausedBy_.empty() ? std::string("Reconnecting\xE2\x80\xA6")
+                               : "Waiting for " + mpPausedBy_);
+    const float bw = 480.0f, bh = 148.0f;
+    const float bx = W * 0.5f - bw * 0.5f;
+    const float by = H * 0.30f;
+    p.fillRect(bx, by, bw, bh, 0, 0, 0, 168);
+    p.strokeRect(bx, by, bw, bh, accent8[0], accent8[1], accent8[2], 170);
+    p.text(title.substr(0, 60), W * 0.5f, by + 22, 24, 255, 255, 255, 255, 1, true, true);
+    p.text("The match is paused until the link is back.", W * 0.5f, by + 56, 14,
+           255, 255, 255, 200, 1, true, false);
+    if (mpHost_ && !mpPausedBy_.empty()) {
+      const float bw2 = 280.0f, bh2 = 42.0f;
+      const float bx2 = W * 0.5f - bw2 * 0.5f, by2 = by + 88.0f;
+      p.fillRect(bx2, by2, bw2, bh2, 10, 14, 22, 220);
+      p.strokeRect(bx2, by2, bw2, bh2, accent8[0], accent8[1], accent8[2], 190);
+      p.text("Drop player & resume", W * 0.5f, by2 + 10, 16,
+             accent8[0], accent8[1], accent8[2], 255, 1, true, true);
+      netDropActive_ = true;
+      netDropX_ = bx2; netDropY_ = by2; netDropW_ = bw2; netDropH_ = bh2;
+    }
+  }
   if (debugOverlay_) {
     char l1[128], l2[128], l3[128], l4[128], l5[128];
     std::snprintf(l1, sizeof(l1), "q=%d th=%d fps=%.1f frame=%.1f work=%.1fms",
@@ -5586,19 +5744,8 @@ void EngineHost::paintMenu() {
   Painter p(hudImage_, 1280.0f, 720.0f, true);
   p.fillAll(4, 8, 14, 107);  // menu dim over the 3D background
   resetRegions();
-  uint8_t accent[3] = {64, 224, 208};
-  if (partyMode_ && partyActive_) {
-    float pc[3];
-    partyPlayerColor(pc);
-    accent[0] = static_cast<uint8_t>(clampf(pc[0], 0.0f, 1.0f) * 255.0f);
-    accent[1] = static_cast<uint8_t>(clampf(pc[1], 0.0f, 1.0f) * 255.0f);
-    accent[2] = static_cast<uint8_t>(clampf(pc[2], 0.0f, 1.0f) * 255.0f);
-  } else {
-    const uint32_t c = teamColors_[0];
-    accent[0] = static_cast<uint8_t>((c >> 16) & 0xff);
-    accent[1] = static_cast<uint8_t>((c >> 8) & 0xff);
-    accent[2] = static_cast<uint8_t>(c & 0xff);
-  }
+  const auto accentArr = menuAccent();
+  const uint8_t* accent = accentArr.data();
   auto imgFile = [&](const std::string& file) -> const ImageData* { return cpuImage(file, false); };
   auto drawIcon = [&](const std::string& file, float x, float y, float w, float h, uint8_t a = 255) {
     if (const ImageData* im = imgFile(file)) p.drawImage(*im, x, y, w, h, a);
@@ -6238,6 +6385,8 @@ void EngineHost::paintMenu() {
       break;
     }
     case UiScreen::Hangar: {
+      primaryLabel = "refresh";
+      primaryId = "refresh-wallet";
       const float colY = 56, colH = 664;
       const float leftX = 0, leftW = 552, rightX = 568, rightW = 552;
       const AimbotPreset* ab = currentAimbot();
@@ -6280,8 +6429,7 @@ void EngineHost::paintMenu() {
       float by = colY + 446;
       rowButton("aimbot", "Aimbot preset", ab->label, lx, by, leftW - 40, 42); by += 50;
       rowButton("/shop", "Shop", satsLabel(walletSats_), lx, by, leftW - 40, 42); by += 50;
-      rowButton("/social", "Social", "identity & messages", lx, by, leftW - 40, 42); by += 50;
-      rowButton("refresh-wallet", "Refresh Lightning wallet", "", lx, by, leftW - 40, 42);
+      rowButton("/social", "Social", "identity & messages", lx, by, leftW - 40, 42);
       // Right: ship stats.
       textMid("SHIP", rightX + 20, colY + 22 + 4, 19, 255, 255, 255, 255, 0, false, true);
       float ry = colY + 22 + 34;
@@ -6307,6 +6455,8 @@ void EngineHost::paintMenu() {
       break;
     }
     case UiScreen::Social: {
+      primaryLabel = "refresh";
+      primaryId = "refresh-social";
       const float colY = 56, colH = 664;
       const float leftX = 0, leftW = 552, rightX = 568, rightW = 552;
       auto rowButton = [&](const std::string& id, const std::string& label, const std::string& value,
@@ -6346,7 +6496,6 @@ void EngineHost::paintMenu() {
       if (walletConnected_) {
         rowButton("wallet-disconnect", "Unlink wallet", "", leftX + 20, ly, leftW - 40, 40); ly += 48;
       }
-      rowButton("refresh-social", "Refresh social / scores", "", leftX + 20, ly, leftW - 40, 40); ly += 48;
       rowButton("wallet-receive", "Create receive invoice", walletConnected_ ? "amount in sats" : "link a wallet first",
                 leftX + 20, ly, leftW - 40, 40); ly += 48;
       rowButton("relays-config", "Nostr relays", relaysCsv_.empty() ? "defaults" : relaysCsv_.substr(0, 26),
@@ -6405,6 +6554,8 @@ void EngineHost::paintMenu() {
       break;
     }
     case UiScreen::Shop: {
+      primaryLabel = "refresh";
+      primaryId = "refresh-wallet";
       const float colY = 56, colH = 664;
       const float leftX = 0, leftW = 552, rightX = 568, rightW = 552;
       auto rowButton = [&](const std::string& id, const std::string& label, const std::string& value,
@@ -6437,7 +6588,6 @@ void EngineHost::paintMenu() {
         textMid(has ? "Preset unlocked." : std::string(it.blurb), leftX + 20, ly, 12, 255, 255, 255, 153, 0, false, false);
         ly += 24;
       }
-      rowButton("refresh-wallet", "Refresh wallet", "", leftX + 20, ly, leftW - 40, 36);
       // Right: details
       textMid("DETAILS", rightX + 20, colY + 22 + 4, 19, 255, 255, 255, 255, 0, false, true);
       float ry = colY + 22 + 34;
@@ -6465,8 +6615,9 @@ void EngineHost::paintMenu() {
       for (const ShopItem& it : items) {
         float ang = 0.7f, dist = 192, assist = 0.9f;
         for (const auto& ap : kAimbotPresets) if (std::string(ap.id) == it.preset) { ang = ap.angle; dist = ap.distance; assist = ap.assist; }
-        textMid(it.preset[0] ? std::string(it.id) : it.id, rightX + 20, ry, 14, 255, 255, 255, 255, 0, false, true);
-        textMid("", rightX + 20, ry, 14, 255, 255, 255, 255, 0, false, false);
+        std::string upper = it.id;
+        for (char& ch : upper) ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
+        textMid(upper, rightX + 20, ry, 14, 255, 255, 255, 255, 0, false, true);
         ry += 22;
         char buf[64];
         textMid("Price", rightX + 20, ry, 13, 255, 255, 255, 184, 0, false, false);
@@ -6892,7 +7043,8 @@ void EngineHost::paintPause() {
   Painter p(hudImage_, 1280.0f, 720.0f, true);
   p.fillAll(4, 8, 14, 107);
   resetRegions();
-  const uint8_t accent[3] = {64, 224, 208};
+  const auto accentArr = menuAccent();
+  const uint8_t* accent = accentArr.data();
   auto textMid = [&](const std::string& str, float x, float yCenter, float size, uint8_t r, uint8_t g,
                      uint8_t b, uint8_t a, int align, bool bold) {
     return p.text(str, x, yCenter - size * 0.5f, size, r, g, b, a, align, false, bold);
@@ -6990,7 +7142,8 @@ void EngineHost::paintResult() {
   Painter p(hudImage_, 1280.0f, 720.0f, true);
   p.fillAll(4, 8, 14, 107);
   resetRegions();
-  const uint8_t accent[3] = {64, 224, 208};
+  const auto accentArr = menuAccent();
+  const uint8_t* accent = accentArr.data();
   auto textMid = [&](const std::string& str, float x, float yCenter, float size, uint8_t r, uint8_t g,
                      uint8_t b, uint8_t a, int align, bool bold) {
     return p.text(str, x, yCenter - size * 0.5f, size, r, g, b, a, align, false, bold);

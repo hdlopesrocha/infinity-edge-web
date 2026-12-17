@@ -31,6 +31,9 @@ void publishScore(const std::string& type, const std::string& save, const std::s
 void lobbyDeleteRoom(const std::string& hostPubkey, const std::string& id);
 void lobbyRefresh();
 void mpSetMaxAge(int hours);
+bool mpHostPollEvent(std::string* outJson);
+void mpHostDropMissing();
+bool mpReconnectGuest();
 std::string relaysText();
 bool setRelays(const std::string& csv);
 void pickMusicFile();

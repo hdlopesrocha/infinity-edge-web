@@ -1216,6 +1216,15 @@ object GameServices {
     }
 
     @JvmStatic
+    fun mpHostPollEvent(): String? = mpClient?.pollHostEvent()
+
+    @JvmStatic
+    fun mpHostDropMissing() { mpClient?.hostDropMissing() }
+
+    @JvmStatic
+    fun mpReconnectGuest(): Boolean = mpClient?.reconnectGuest() ?: false
+
+    @JvmStatic
     fun mpHostSettle(won: Boolean, draw: Boolean) { mpClient?.hostSettle(won, draw) }
 
     @JvmStatic

@@ -233,6 +233,10 @@ menus/HUD remain part of the engine rendering.
     match renderer; native host create room (level/max/password), room event
     publish/heartbeat, waiting-room Back keep-alive with lobby
     `Return to hosted room` (explicit DELETE closes the host session),
+    mid-match network pause when a guest link drops (frozen simulation,
+    "Waiting for <name>" overlay with a "Drop player & resume" button),
+    suspended-slot reconnect via fresh offers/auth, and drop-missing; the
+    browser guest also has a symmetric reconnect path,
     offer-comment pool, host certificate/offer signatures, NIP-04 answer/ICE
     handling, auth-ack, roster/chat/team/bot-edit/mic/bet state broadcast, PLAY
     starts the local shared `ie::Game` and streams Scene/Snapshot/Events/Hud/
@@ -252,7 +256,7 @@ menus/HUD remain part of the engine rendering.
 - Launcher icon: adaptive + legacy mipmaps generated from the shared ship
   artwork (`res/mipmap-*/ic_launcher*`, `mipmap-anydpi-v26/*.xml`,
   `@color/ic_launcher_background`); manifest sets `android:icon` and
-  `android:roundIcon`. Version 1.1.9 (versionCode 14).
+  `android:roundIcon`. Version 1.1.10 (versionCode 15).
 
 ## Current limitations / untested configurations
 
@@ -263,7 +267,10 @@ menus/HUD remain part of the engine rendering.
   sharp-ships overlay after zoom blur, and GPU timestamp instrumentation are
   future optimizations. SwiftShader multi-pass emulator FPS is ~10-14 at
   1280x640 (hardware GPU measurement pending).
-- Multiplayer: WebRTC host/guest and direct `ie-server` join work. Known
+- Multiplayer: WebRTC host/guest and direct `ie-server` join work. Mid-match
+  host pause/reconnect/drop was verified with a headless Chrome guest; the
+  native-guest reconnect path is implemented but not independently exercised
+  end-to-end. Known
   gaps: host back-to-lobby keeps the room/peers alive in-process (lobby
   `RETURN TO ROOM`, verified with a Chrome guest) but not across app restarts;
   host bot editing uses inline team/AI/remove chips rather than the Web

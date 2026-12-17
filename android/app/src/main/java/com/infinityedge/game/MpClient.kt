@@ -90,7 +90,7 @@ class MpClient(
         private val BET_AMOUNTS = intArrayOf(0, 50, 100, 200)
     }
 
-    private class HostSlot(val peerId: Long, val offerId: String) {
+    private class HostSlot(var peerId: Long, var offerId: String) {
         var offerEventId: String = ""
         var guestPubkey: String = ""
         var name: String = ""
@@ -102,6 +102,9 @@ class MpClient(
         var channelOpen: Boolean = false
         var remoteSet: Boolean = false
         var offerPublished: Boolean = false
+        /** Mid-match link drop: keep the slot/ship for reconnect. */
+        var suspended: Boolean = false
+        var reconnecting: Boolean = false
         val localCandidates = ArrayList<JsonObject>()
         val pendingRemoteCandidates = ArrayList<Pair<String, String>>()
         val pendingMessages = ArrayList<ByteArray>()
@@ -146,7 +149,7 @@ class MpClient(
 
     // Session state (executor thread only, except the volatile generation).
     @Volatile private var generation = 0
-    private var room: MpRoomInfo? = null
+    @Volatile private var room: MpRoomInfo? = null
     private var peerId = 0L
     private var key: SecretKey? = null
     private var certSpki: String = ""
@@ -177,7 +180,7 @@ class MpClient(
     private var lastOfferCheckMs = 0L
 
     // Host session state (executor thread only).
-    private var hostMode = false
+    @Volatile private var hostMode = false
     private var hostCertPrivateKey: ByteArray? = null
     private var hostSid: String = ""
     private var hostSessionStarted: Long = 0L
@@ -198,6 +201,10 @@ class MpClient(
     private val hostGuests = LinkedHashMap<String, HostSlot>()
     private val hostByPeer = HashMap<Long, HostSlot>()
     private val hostGuestFrames = ConcurrentLinkedQueue<HostGuestFrame>()
+    private val hostEvents = ConcurrentLinkedQueue<String>()
+    @Volatile private var lastPassword: String = ""
+    @Volatile private var reconnectPending = false
+    @Volatile private var guestLinkLost = false
 
     // ------------------------------------------------------------------ state
     fun isActive(): Boolean = sessionActive
@@ -308,6 +315,9 @@ class MpClient(
 
     // ---------------------------------------------------------------- join
     fun join(target: MpRoomInfo, password: String) {
+        lastPassword = password
+        reconnectPending = false
+        guestLinkLost = false
         sessionActive = true
         phaseValue = "connecting"
         statusValue = "connecting to ${target.host}\u2026"
@@ -329,6 +339,7 @@ class MpClient(
 
     private fun joinBlocking(g: Int, target: MpRoomInfo, password: String) {
         if (g != generation) return
+        lastPassword = password
         try {
             stopTransport(sendBye = false)
             room = target
@@ -438,6 +449,7 @@ class MpClient(
         hostByPeer.clear()
         hostOffers.clear()
         hostGuests.clear()
+        hostEvents.clear()
         hostHeartTask?.cancel(false); hostHeartTask = null
         hostPublishOfferCount = 0
         channelOpen = false
@@ -461,6 +473,9 @@ class MpClient(
             stopTransport(sendBye = wasActive && !wasHost)
             if (wasActive) voice.disable(); voice.clear()
             hostGuestFrames.clear()
+            hostEvents.clear()
+            guestLinkLost = false
+            reconnectPending = false
             hostMode = false
             hostCertPrivateKey = null
             hostSid = ""
@@ -888,13 +903,20 @@ class MpClient(
                 addProperty("lud16", lud16Provider())
             }
             sendRoomFrame(hello)
-            if (r.srv) {
+            if (reconnectPending) {
+                reconnectPending = false
+                guestLinkLost = false
+                phaseValue = "playing"
+                setStatus("connected")
+                log("mp reconnected in ${r.id}")
+            } else if (r.srv) {
                 phaseValue = "playing"
                 startCounterValue++
+                log("mp authenticated in ${r.id}")
             } else {
                 phaseValue = "waiting"
+                log("mp authenticated in ${r.id}")
             }
-            log("mp authenticated in ${r.id}")
             return
         }
         if (!authenticated) return
@@ -914,20 +936,61 @@ class MpClient(
     private fun onChannelClosed(g: Int) {
         if (g != generation) return
         if (!sessionActive) return
+        if (guestLinkLost || reconnectPending) return
         if (!authenticated) {
             fail(g, "connection closed")
             return
         }
         authenticated = false
         connectedValue = false
+        micOnValue = false
+        voice.disable(); voice.clear()
+        if (!hostMode && phaseValue == "playing" && room != null && !reconnectPending) {
+            // Keep the room/session alive: EngineHost asks MpClient to
+            // reconnect the RTC link and resumes from a fresh Scene.
+            guestLinkLost = true
+            errorValue = "connection closed"
+            setStatus("reconnecting\u2026")
+            cancelTasks()
+            if (signalSubId.isNotEmpty()) {
+                poolProvider()?.unsubscribe(signalSubId)
+                signalSubId = ""
+            }
+            if (peerId != 0L) {
+                try { WebRtcNative.nativeClosePeer(peerId) } catch (_: Exception) { }
+                peerId = 0L
+            }
+            channelOpen = false
+            offerAnswering = false
+            offerAnswered = false
+            remoteOfferSet = false
+            answerSent = false
+            pendingRemoteCandidates.clear()
+            localCandidates.clear()
+            log("mp: guest link lost during match")
+            return
+        }
         if (phaseValue != "error") {
             errorValue = "connection closed"
             phaseValue = if (phaseValue == "waiting") "error" else phaseValue
             setStatus("closed")
         }
         cancelTasks()
-        micOnValue = false
-        voice.disable(); voice.clear()
+    }
+
+    /** EngineHost: re-establish the match data channel after a drop. */
+    fun reconnectGuest(): Boolean {
+        val target = room ?: return false
+        if (hostMode || !sessionActive || !guestLinkLost || reconnectPending) return false
+        val pw = lastPassword
+        reconnectPending = true
+        guestLinkLost = false
+        val g = ++generation
+        phaseValue = "connecting"
+        errorValue = ""
+        setStatus("reconnecting\u2026")
+        executor.execute { joinBlocking(g, target, pw) }
+        return true
     }
 
     private fun sendBinaryFrame(bytes: ByteArray): Boolean {
@@ -1111,14 +1174,77 @@ class MpClient(
         list.add(MpPlayer(hostName.ifEmpty { nameProvider() }, hostPub, myTeam, micOnValue, true, true, lud16Provider()))
         val defaultTeam = teamsValue.firstOrNull() ?: "team1"
         for (slot in hostGuests.values) {
-            if (!slot.authed) continue
+            if (!slot.authed || slot.suspended) continue
             list.add(MpPlayer(slot.name, slot.guestPubkey, slot.team.ifEmpty { defaultTeam },
                 slot.mic, false, slot.betAccepted, slot.lud16))
         }
         return list
     }
 
-    private fun hostAuthedSlots(): List<HostSlot> = hostGuests.values.filter { it.authed }
+    private fun hostAuthedSlots(): List<HostSlot> = hostGuests.values.filter { it.authed && !it.suspended }
+
+    private fun updateHostPause() {
+        val names = hostGuests.values.filter { it.suspended }
+            .map { it.name.ifEmpty { it.guestPubkey.take(8) } }
+        pausedValue = names.isNotEmpty()
+        pausedByValue = names.joinToString(", ")
+        val payload = JsonObject().apply {
+            addProperty("t", "paused")
+            addProperty("paused", pausedValue)
+            addProperty("name", pausedByValue)
+        }
+        for (slot in hostAuthedSlots()) sendHostRoom(slot, payload)
+    }
+
+    private fun suspendHostGuest(g: Int, slot: HostSlot) {
+        if (slot.suspended) return
+        slot.suspended = true
+        slot.channelOpen = false
+        hostByPeer.remove(slot.peerId)
+        if (slot.peerId != 0L) {
+            try { WebRtcNative.nativeClosePeer(slot.peerId) } catch (_: Exception) { }
+        }
+        slot.peerId = 0L
+        val name = slot.name.ifEmpty { slot.guestPubkey.take(8) }
+        pushHostChat("", "$name disconnected \u2014 waiting for them to rejoin", true, true)
+        updateHostPause()
+        broadcastHostState()
+        ensureHostOffers(g)
+        hostEvents.add(JsonObject().apply {
+            addProperty("event", "suspended")
+            addProperty("pubkey", slot.guestPubkey)
+            addProperty("name", name)
+        }.toString())
+        log("mp host: guest ${slot.guestPubkey} disconnected (paused)")
+    }
+
+    /** EngineHost: host gives up on disconnected mid-match guests. */
+    fun hostDropMissing() {
+        if (!hostMode) return
+        val g = generation
+        executor.execute {
+            if (g != generation) return@execute
+            val gone = hostGuests.values.filter { it.suspended }.map { it.guestPubkey }
+            for (pub in gone) {
+                val slot = hostGuests.remove(pub) ?: continue
+                hostByPeer.remove(slot.peerId)
+                if (slot.peerId != 0L) {
+                    try { WebRtcNative.nativeClosePeer(slot.peerId) } catch (_: Exception) { }
+                }
+                hostEvents.add(JsonObject().apply {
+                    addProperty("event", "dropped")
+                    addProperty("pubkey", pub)
+                }.toString())
+            }
+            if (gone.isNotEmpty()) {
+                updateHostPause()
+                broadcastHostState()
+                ensureHostOffers(g)
+                buildHostRoomEvent(g)
+                log("mp host: dropped ${gone.size} missing guest(s)")
+            }
+        }
+    }
 
     private fun hostStateJson(you: Int): JsonObject {
         val players = hostPlayerList()
@@ -1149,6 +1275,8 @@ class MpClient(
         o.add("bots", ba)
         o.addProperty("bet", betAmountValue)
         o.addProperty("betError", betErrorValue)
+        o.addProperty("paused", pausedValue)
+        o.addProperty("pausedBy", pausedByValue)
         return o
     }
 
@@ -1201,8 +1329,11 @@ class MpClient(
     }
 
     private fun ensureHostOffers(g: Int) {
-        if (g != generation || !hostMode || phaseValue == "playing") return
-        val free = hostMaxPlayers - 1 - hostGuests.size
+        if (g != generation || !hostMode) return
+        // Suspended mid-match guests keep their slot; count only connected
+        // peers so a fresh offer is published for them (and new joiners).
+        val connected = hostGuests.values.count { it.authed && !it.suspended }
+        val free = hostMaxPlayers - 1 - connected
         val target = if (free <= 0) 0 else minOf(hostMaxPlayers - 1, free + 1)
         while (hostOffers.size > target) {
             val first = hostOffers.keys.firstOrNull() ?: break
@@ -1312,7 +1443,13 @@ class MpClient(
             // Peer closed from dropHostOffer; ignore.
         }
         if (slot.guestPubkey.isNotEmpty()) {
-            if (hostGuests[slot.guestPubkey] === slot) dropHostGuest(g, slot.guestPubkey, true)
+            if (hostGuests[slot.guestPubkey] === slot) {
+                if (hostMode && phaseValue == "playing" && slot.authed && !slot.suspended && !slot.reconnecting) {
+                    suspendHostGuest(g, slot)
+                } else {
+                    dropHostGuest(g, slot.guestPubkey, true)
+                }
+            }
         } else if (hostOffers.containsKey(slot.offerId)) {
             dropHostOffer(g, slot.offerId, deleteEvent = true)
             ensureHostOffers(g)
@@ -1406,22 +1543,53 @@ class MpClient(
         val r = room ?: return
         val sdp = body.get("sdp")?.takeIf { it.isJsonPrimitive }?.asString ?: return
         val offerId = msg.get("offerId")?.takeIf { it.isJsonPrimitive }?.asString ?: return
-        val slot = hostOffers[offerId] ?: return
-        if (hostGuests.containsKey(from)) return
-        if (hostGuests.size >= hostMaxPlayers - 1) return
+        val offerSlot = hostOffers[offerId] ?: return
+        val existing = hostGuests[from]
+        if (existing != null && !existing.suspended) return
+        val connected = hostGuests.values.count { it.authed && !it.suspended }
+        if (existing == null && connected >= hostMaxPlayers - 1) return
         hostOffers.remove(offerId)
-        slot.guestPubkey = from
-        slot.name = (body.get("name")?.takeIf { it.isJsonPrimitive }?.asString ?: "Pilot").take(16)
-        slot.team = teamsValue.firstOrNull() ?: "team1"
-        hostGuests[from] = slot
+        val slot: HostSlot
+        if (existing != null) {
+            // Reconnect: reuse the suspended guest's slot (roster name/team
+            // and game ship are preserved) with the new RTC peer.
+            if (existing.peerId != 0L) hostByPeer.remove(existing.peerId)
+            slot = existing
+            slot.peerId = offerSlot.peerId
+            slot.offerId = offerSlot.offerId
+            slot.offerEventId = offerSlot.offerEventId
+            slot.localCandidates.clear()
+            slot.localCandidates.addAll(offerSlot.localCandidates)
+            slot.pendingRemoteCandidates.clear()
+            slot.pendingRemoteCandidates.addAll(offerSlot.pendingRemoteCandidates)
+            slot.pendingMessages.clear()
+            slot.pendingMessages.addAll(offerSlot.pendingMessages)
+            slot.remoteSet = false
+            slot.channelOpen = false
+            slot.authed = false
+            slot.reconnecting = true
+            hostByPeer[slot.peerId] = slot
+        } else {
+            slot = offerSlot
+            slot.guestPubkey = from
+            slot.name = (body.get("name")?.takeIf { it.isJsonPrimitive }?.asString ?: "Pilot").take(16)
+            slot.team = teamsValue.firstOrNull() ?: "team1"
+            hostGuests[from] = slot
+        }
         if (slot.offerEventId.isNotEmpty()) {
             val tags = listOf(listOf("k", KIND_OFFER.toString()), listOf("e", slot.offerEventId))
             publishAsync(NostrCrypto.signEvent(KIND_DELETE, tags, "stale offer", secretKeyProvider()))
         }
         if (!WebRtcNative.nativeSetRemoteDescription(slot.peerId, "answer", sdp)) {
-            hostGuests.remove(from)
-            hostByPeer.remove(slot.peerId)
-            try { WebRtcNative.nativeClosePeer(slot.peerId) } catch (_: Exception) { }
+            if (existing != null) {
+                slot.reconnecting = false
+                slot.suspended = true
+                slot.peerId = 0L
+            } else {
+                hostGuests.remove(from)
+                hostByPeer.remove(slot.peerId)
+                try { WebRtcNative.nativeClosePeer(slot.peerId) } catch (_: Exception) { }
+            }
             ensureHostOffers(g)
             return
         }
@@ -1435,7 +1603,7 @@ class MpClient(
         broadcastHostState()
         buildHostRoomEvent(g)
         ensureHostOffers(g)
-        log("mp host answer from $from (${slot.name}) in ${r.id}")
+        log("mp host answer from $from (${slot.name}) in ${r.id}${if (existing != null) " (reconnect)" else ""}")
     }
 
     private fun handleHostGuestFrame(g: Int, slot: HostSlot, bytes: ByteArray) {
@@ -1457,13 +1625,28 @@ class MpClient(
             try {
                 WebRtcNative.nativeSend(slot.peerId, MpProtocol.encodeAuthJson(ack.toString()))
             } catch (_: Exception) { return }
+            val wasReconnect = slot.reconnecting
             slot.authed = true
-            pushHostChat("", "${slot.name} joined the room", true, true)
+            slot.reconnecting = false
+            slot.suspended = false
+            slot.channelOpen = true
+            if (wasReconnect) {
+                pushHostChat("", "${slot.name} reconnected", true, true)
+                updateHostPause()
+                hostEvents.add(JsonObject().apply {
+                    addProperty("event", "reattached")
+                    addProperty("pubkey", slot.guestPubkey)
+                }.toString())
+                log("mp host: guest ${slot.guestPubkey} reconnected")
+            } else {
+                pushHostChat("", "${slot.name} joined the room", true, true)
+            }
             broadcastHostState()
             val idx = hostAuthedSlots().indexOf(slot) + 1
             sendHostRoom(slot, hostStateJson(idx))
+            ensureHostOffers(g)
             buildHostRoomEvent(g)
-            log("mp host auth ok ${slot.guestPubkey}")
+            if (!wasReconnect) log("mp host auth ok ${slot.guestPubkey}")
             return
         }
         when (frame.type) {
@@ -1482,7 +1665,13 @@ class MpClient(
                 val msg = try { JsonParser.parseString(String(frame.payload, Charsets.UTF_8)).asJsonObject } catch (_: Exception) { return }
                 handleHostRoomMessage(g, slot, msg)
             }
-            else -> hostGuestFrames.add(HostGuestFrame(slot.guestPubkey, bytes))
+            else -> {
+                hostGuestFrames.add(HostGuestFrame(slot.guestPubkey, bytes))
+                if (frame.type == MpProtocol.MSG_LEAVE) {
+                    // Game Leave (112): intentional exit, no reconnect pause.
+                    dropHostGuest(g, slot.guestPubkey, true)
+                }
+            }
         }
     }
 
@@ -1513,8 +1702,19 @@ class MpClient(
         if (g != generation) return
         val slot = hostGuests.remove(pubkey) ?: return
         hostByPeer.remove(slot.peerId)
-        try { WebRtcNative.nativeClosePeer(slot.peerId) } catch (_: Exception) { }
-        if (notify && slot.authed) pushHostChat("", "${slot.name} left the room", true, true)
+        if (slot.peerId != 0L) {
+            try { WebRtcNative.nativeClosePeer(slot.peerId) } catch (_: Exception) { }
+        }
+        if (slot.authed && !slot.suspended) {
+            if (notify) pushHostChat("", "${slot.name} left the room", true, true)
+        }
+        if (hostMode) {
+            hostEvents.add(JsonObject().apply {
+                addProperty("event", "dropped")
+                addProperty("pubkey", pubkey)
+            }.toString())
+        }
+        updateHostPause()
         broadcastHostState()
         ensureHostOffers(g)
         buildHostRoomEvent(g)
@@ -1648,6 +1848,8 @@ class MpClient(
     }
 
     fun pollHostFrame(): HostGuestFrame? = hostGuestFrames.poll()
+
+    fun pollHostEvent(): String? = hostEvents.poll()
 
     fun hostSendRoomFrame(pubkey: String, obj: JsonObject): Boolean {
         val slot = hostGuests[pubkey] ?: return false
@@ -1790,6 +1992,10 @@ class MpClient(
                 if (max != null && max > 0) roomMaxValue = max
                 if (phase == "playing" && phaseValue != "playing") phaseValue = "playing"
                 if (phase == "waiting" && phaseValue == "connecting") phaseValue = "waiting"
+                if (msg.has("paused")) {
+                    pausedValue = msg.get("paused")?.takeIf { it.isJsonPrimitive }?.asBoolean ?: false
+                    pausedByValue = msg.get("pausedBy")?.takeIf { it.isJsonPrimitive }?.asString ?: ""
+                }
             }
             "chat" -> {
                 val text = msg.get("text")?.takeIf { it.isJsonPrimitive }?.asString ?: return
