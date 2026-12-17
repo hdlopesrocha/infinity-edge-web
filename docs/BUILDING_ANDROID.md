@@ -264,16 +264,16 @@ menus/HUD remain part of the engine rendering.
 - Launcher icon: adaptive + legacy mipmaps generated from the shared ship
   artwork (`res/mipmap-*/ic_launcher*`, `mipmap-anydpi-v26/*.xml`,
   `@color/ic_launcher_background`); manifest sets `android:icon` and
-  `android:roundIcon`. Version 1.1.18 (versionCode 23).
+  `android:roundIcon`. Version 1.1.19 (versionCode 24).
 
 ## Current limitations / untested configurations
 
 - Validated on Android 15 x86_64 emulator with SwiftShader Vulkan only; no
   physical arm64 device test was run in this environment.
 - Native post chain runs single-buffered (`kFramesInFlight=1`) to keep shared
-  offscreen targets race-free; double-buffered post targets, a separate
-  sharp-ships overlay after zoom blur, and per-pass GPU timing are future
-  optimizations. SwiftShader multi-pass emulator FPS is ~10-14 at
+  offscreen targets race-free; double-buffered post targets and a separate
+  sharp-ships overlay after zoom blur are future optimizations (whole-frame and
+  first-eye per-pass GPU timestamp queries are implemented). SwiftShader multi-pass emulator FPS is ~10-14 at
   1280x640 (hardware GPU measurement pending).
 - Multiplayer: WebRTC host/guest and direct `ie-server` join work. Mid-match
   host pause/reconnect/drop was verified in both directions (headless Chrome
@@ -306,8 +306,9 @@ menus/HUD remain part of the engine rendering.
   and persists the copy; audible playback of a picked file was not verified on
   the `-no-audio` emulator.
 - Native post chain runs single-buffered (`kFramesInFlight=1`); double-buffered
-  targets, separate sharp-ships zoom overlay and per-pass GPU timing
-  instrumentation are future work (whole-frame GPU timestamps are implemented). Model LOD selection is implemented, but
+  targets and separate sharp-ships zoom overlay are future work (whole-frame
+  and first-eye per-pass GPU timestamp queries are implemented). Model LOD
+  selection is implemented, but
   texture compression (ASTC/KTX2), mipmaps, GPU-driven culling/indirect draws,
   dynamic render-target resolution scaling and ADPF/Swappy are not yet
   implemented. The measured dynamic quality levels and Android thermal status

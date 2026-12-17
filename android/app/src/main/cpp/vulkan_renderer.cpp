@@ -372,7 +372,7 @@ bool VulkanRenderer::createDevice(std::string* err) {
   if (gpuTimestampSupported_) {
     VkQueryPoolCreateInfo qpci{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
     qpci.queryType = VK_QUERY_TYPE_TIMESTAMP;
-    qpci.queryCount = 2;
+    qpci.queryCount = 6;  // frame start/end + first-eye sky/scene/bb/post-end
     if (vkCreateQueryPool(device_, &qpci, nullptr, &gpuQueryPool_) != VK_SUCCESS) {
       gpuQueryPool_ = VK_NULL_HANDLE;
       gpuTimestampSupported_ = false;
@@ -1958,8 +1958,19 @@ void VulkanRenderer::setCamera(const RenderCamera& cam, const float skyHsb[3], f
 
 void VulkanRenderer::endActivePass() {
   if (activePass_ != ActivePass::None) {
+    const ActivePass ended = activePass_;
     vkCmdEndRenderPass(cmd());
     activePass_ = ActivePass::None;
+    if (gpuQueryPool_ != VK_NULL_HANDLE) {
+      uint32_t idx = 0;
+      if (ended == ActivePass::Sky) idx = 1;
+      else if (ended == ActivePass::Scene) idx = 2;
+      else if (ended == ActivePass::Bb) idx = 3;
+      if (idx != 0 && !(gpuPassMask_ & (1u << idx))) {
+        gpuPassMask_ |= 1u << idx;
+        vkCmdWriteTimestamp(cmd(), VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, gpuQueryPool_, idx);
+      }
+    }
   }
 }
 
@@ -2076,13 +2087,22 @@ bool VulkanRenderer::beginFrame() {
   vkWaitForFences(device_, 1, &f.fence, VK_TRUE, UINT64_MAX);
   vkResetFences(device_, 1, &f.fence);
   if (gpuQueryPool_ != VK_NULL_HANDLE && gpuQueryPending_) {
-    uint64_t ts[2] = {0, 0};
-    const VkResult qr = vkGetQueryPoolResults(device_, gpuQueryPool_, 0, 2, sizeof(ts), ts,
+    uint64_t ts[6] = {0, 0, 0, 0, 0, 0};
+    const VkResult qr = vkGetQueryPoolResults(device_, gpuQueryPool_, 0, 6, sizeof(ts), ts,
                                               sizeof(uint64_t), VK_QUERY_RESULT_64_BIT);
     gpuQueryPending_ = false;
-    if (qr == VK_SUCCESS && ts[1] >= ts[0]) {
-      const double ns = static_cast<double>(ts[1] - ts[0]) * static_cast<double>(gpuTimestampPeriodNs_);
-      stats_.gpuTimeMs = static_cast<float>(ns / 1.0e6);
+    auto msBetween = [&](uint64_t a, uint64_t b, float* out) {
+      if (b >= a) {
+        *out = static_cast<float>(
+            static_cast<double>(b - a) * static_cast<double>(gpuTimestampPeriodNs_) / 1.0e6);
+      }
+    };
+    if (qr == VK_SUCCESS && ts[5] >= ts[0]) {
+      msBetween(ts[0], ts[5], &stats_.gpuTimeMs);
+      msBetween(ts[0], ts[1], &stats_.gpuSkyMs);
+      msBetween(ts[1], ts[2], &stats_.gpuSceneMs);
+      msBetween(ts[2], ts[3], &stats_.gpuBillboardsMs);
+      msBetween(ts[3], ts[4], &stats_.gpuPostMs);
     }
   }
 
@@ -2106,8 +2126,9 @@ bool VulkanRenderer::beginFrame() {
   VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
   bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
   vkBeginCommandBuffer(f.cmd, &bi);
+  gpuPassMask_ = 0;
   if (gpuQueryPool_ != VK_NULL_HANDLE) {
-    vkCmdResetQueryPool(f.cmd, gpuQueryPool_, 0, 2);
+    vkCmdResetQueryPool(f.cmd, gpuQueryPool_, 0, 6);
     vkCmdWriteTimestamp(f.cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, gpuQueryPool_, 0);
   }
 
@@ -3046,6 +3067,10 @@ bool VulkanRenderer::finishEyeComposite(float vx, float vy, float vw, float vh, 
   }
   vkCmdEndRenderPass(f.cmd);
   activePass_ = ActivePass::None;
+  if (gpuQueryPool_ != VK_NULL_HANDLE && firstEye && !(gpuPassMask_ & (1u << 4))) {
+    gpuPassMask_ |= 1u << 4;
+    vkCmdWriteTimestamp(f.cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, gpuQueryPool_, 4);
+  }
   if (!lastEye) {
     // Keep the command buffer and swapchain image open for the next eye.
     scenePassDone_ = false;
@@ -3053,7 +3078,7 @@ bool VulkanRenderer::finishEyeComposite(float vx, float vy, float vw, float vh, 
     return true;
   }
   if (gpuQueryPool_ != VK_NULL_HANDLE) {
-    vkCmdWriteTimestamp(f.cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, gpuQueryPool_, 1);
+    vkCmdWriteTimestamp(f.cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, gpuQueryPool_, 5);
   }
 
   vkEndCommandBuffer(f.cmd);

@@ -469,7 +469,7 @@ parity now includes Web-style model LOD selection and distance fade
 (Asteroid1--4 \code{\_lod1..3}), Flag \code{Flag\_color} overlay, debris
 fragments from shared explosion events and smoke soft-depth against the copied
 scene depth. The 3 s diagnostics log reports p50/p95/p99 frame times, CPU work,
-whole-frame Vulkan GPU timestamp time (when supported), pipeline switches,
+whole-frame Vulkan GPU timestamp plus first-eye pass breakdown (sky/scene/bb/post, when supported), pipeline switches,
 visible/culled counts, LOD histogram, RSS, server RTT, dynamic quality level
 and Android thermal status; \code{debug.ie.overlay} paints a debug panel;
 measured dynamic quality (levels 0--2, hysteresis) adjusts flare/zoom

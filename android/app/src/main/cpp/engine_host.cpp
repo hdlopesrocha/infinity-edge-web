@@ -5275,9 +5275,11 @@ void EngineHost::renderIfReady(float dtSeconds) {
         }
       }
     }
-    const float gpuMs = renderer_.stats().gpuTimeMs;
-    LOGI("fps=%.1f frame=%.2fms p50=%.2fms p95=%.2fms p99=%.2fms work=%.2fms gpu=%.2fms draws=%llu tris=%llu pipes=%llu vis=%d cull=%d lod=%d/%d/%d/%d mem=%.1fMB rtt=%dms q=%d thermal=%d screen=%d",
+    const VulkanRenderer::Stats& gs = renderer_.stats();
+    const float gpuMs = gs.gpuTimeMs;
+    LOGI("fps=%.1f frame=%.2fms p50=%.2fms p95=%.2fms p99=%.2fms work=%.2fms gpu=%.2fms passes=sky:%.2f/scene:%.2f/bb:%.2f/post:%.2f draws=%llu tris=%llu pipes=%llu vis=%d cull=%d lod=%d/%d/%d/%d mem=%.1fMB rtt=%dms q=%d thermal=%d screen=%d",
          fps_, smoothedFrameMs_, p50Ms_, p95Ms_, p99Ms_, workEmaMs_, gpuMs,
+         gs.gpuSkyMs, gs.gpuSceneMs, gs.gpuBillboardsMs, gs.gpuPostMs,
          static_cast<unsigned long long>(lastDraws_),
          static_cast<unsigned long long>(lastTris_),
          static_cast<unsigned long long>(lastPipes_),
@@ -5841,8 +5843,9 @@ void EngineHost::paintHud() {
     }
   }
   if (debugOverlay_) {
-    char l1[128], l2[128], l3[128], l4[128], l5[128];
-    const float gpuMs = renderer_.stats().gpuTimeMs;
+    char l1[128], l2[128], l3[128], l4[128], l5[128], l6[160];
+    const VulkanRenderer::Stats& gs = renderer_.stats();
+    const float gpuMs = gs.gpuTimeMs;
     std::snprintf(l1, sizeof(l1), "q=%d th=%d fps=%.1f frame=%.1f work=%.1f gpu=%.1fms",
                   qualityLevel_, thermalStatus_, fps_, smoothedFrameMs_, workEmaMs_, gpuMs);
     std::snprintf(l2, sizeof(l2), "p50=%.1f p95=%.1f p99=%.1f ms", p50Ms_, p95Ms_, p99Ms_);
@@ -5854,11 +5857,13 @@ void EngineHost::paintHud() {
                   lastVisible_, lastCulled_, lodCounts_[0], lodCounts_[1], lodCounts_[2], lodCounts_[3], rssMb_);
     std::snprintf(l5, sizeof(l5), "screen=%d rtt=%dms scale=%.2f", static_cast<int>(screen_), netRttMs_,
                   profile_.renderScale > 0 ? profile_.renderScale : 1.0f);
-    const float bx = 10.0f, by = 44.0f, bw = 374.0f, bh = 92.0f;
+    std::snprintf(l6, sizeof(l6), "passes sky=%.1f scene=%.1f bb=%.1f post=%.1fms",
+                  gs.gpuSkyMs, gs.gpuSceneMs, gs.gpuBillboardsMs, gs.gpuPostMs);
+    const float bx = 10.0f, by = 30.0f, bw = 374.0f, bh = 108.0f;
     p.fillRect(bx, by, bw, bh, 0, 0, 0, 160);
     p.strokeRect(bx, by, bw, bh, accent8[0], accent8[1], accent8[2], 110);
-    const char* lines[5] = {l1, l2, l3, l4, l5};
-    for (int i = 0; i < 5; ++i) {
+    const char* lines[6] = {l1, l2, l3, l4, l5, l6};
+    for (int i = 0; i < 6; ++i) {
       p.text(lines[i], bx + 8, by + 7 + i * 16, 12, 190, 255, 220, 235, 0, false, false);
     }
   }

@@ -117,6 +117,12 @@ class VulkanRenderer {
     uint64_t frameIndex = 0;
     /** Last completed GPU frame time in ms, or < 0 when timestamps are unavailable. */
     float gpuTimeMs = -1.0f;
+    /** First-eye pass timings in ms (whole-frame total above also covers a
+     *  second stereo eye); < 0 when timestamps are unavailable. */
+    float gpuSkyMs = -1.0f;
+    float gpuSceneMs = -1.0f;
+    float gpuBillboardsMs = -1.0f;
+    float gpuPostMs = -1.0f;
   };
   const Stats& stats() const { return stats_; }
 
@@ -350,6 +356,7 @@ class VulkanRenderer {
   VkQueryPool gpuQueryPool_ = VK_NULL_HANDLE;
   bool gpuTimestampSupported_ = false;
   bool gpuQueryPending_ = false;
+  uint32_t gpuPassMask_ = 0;
   float gpuTimestampPeriodNs_ = 1.0f;
   std::vector<VkFence> pendingFences_;
 };
