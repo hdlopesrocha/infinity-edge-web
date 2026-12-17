@@ -545,7 +545,7 @@ export class SpaceShip extends SpaceObject {
     // instead of a fading sprite. It leaves from the engine (behind the hull,
     // where the plume is) rather than the hull centre, so the trail streams out
     // of the nozzles.
-    const jitter = (rc.random() - 0.5) * 0.5;
+    const jitter = (gi.map.visualRng() - 0.5) * 0.5;
     const pos = vec3.fromValues(
       this.lastPos[0] - this.dir[0] * 0.9 + this.side[0] * jitter - this.up[0] * 0.12,
       this.lastPos[1] - this.dir[1] * 0.9 + this.side[1] * jitter - this.up[1] * 0.12,
@@ -1415,7 +1415,7 @@ export interface ExplosionOpts {
 export function spawnExplosion(
   map: import('./map').GameMap, position: vec3, scale: number, opts: ExplosionOpts = {},
 ): Explosion {
-  const rnd = map.rng;
+  const rnd = map.visualRng;
   const ex = new Explosion(map, position, scale, opts.life ?? 650);
   map.explosions.push(ex);
   const smoke = opts.smoke ?? Math.max(2, Math.round(2 + scale * 2));
@@ -1526,9 +1526,10 @@ export class Fragment extends SpaceObject {
 
   constructor(map: import('./map').GameMap, launcher: SpaceObject, model: ModelData, scale: number, ttl: number) {
     super(P.FRAG, launcher.team, vec3.clone(launcher.pos), model, null, scale);
-    const r1 = Math.random() * 2 - 1;
-    const r2 = Math.random() * 2 - 1;
-    const r3 = Math.random() * 2 - 1;
+    const vr = map.visualRng;
+    const r1 = vr() * 2 - 1;
+    const r2 = vr() * 2 - 1;
+    const r3 = vr() * 2 - 1;
     const l = Math.hypot(r1, r2, r3) || 1;
     vec3.set(this.dir, r1 / l, r2 / l, r3 / l);
     vec3.set(this.vel, (r1 / l) * 30, (r2 / l) * 30, (r3 / l) * 30);

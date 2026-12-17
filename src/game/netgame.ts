@@ -632,9 +632,9 @@ export class NetGame extends GameInstance {
         const team = this.teams.get('ambient') ?? this.teamsByIndex[0] ?? null;
         const launcher = e.debris > 0 && model && team ? new SpaceObject(P.EMPTY, team, pos, model, null, 1) : null;
         // The event carries its own seed: the burst looks the same on every
-        // client and never disturbs the session's shared RNG.
-        const old = this.map.rng;
-        this.map.rng = lcg(e.seed);
+        // client and never disturbs the session's simulation RNG.
+        const oldVisual = this.map.visualRng;
+        this.map.visualRng = lcg(e.seed);
         try {
           spawnExplosion(this.map, pos, e.scale, {
             smoke: e.smoke,
@@ -643,7 +643,7 @@ export class NetGame extends GameInstance {
             life: e.life,
           });
         } finally {
-          this.map.rng = old;
+          this.map.visualRng = oldVisual;
         }
       }
     }

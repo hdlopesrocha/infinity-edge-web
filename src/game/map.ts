@@ -40,6 +40,9 @@ export interface OutsideTimer {
 
 export class GameMap {
   rng: () => number = Math.random;
+  /** Visual-only RNG (smoke, explosions, star/cloud scenery): separate from the
+   *  simulation RNG so Web and the shared C++ sim stay bit-comparable. */
+  visualRng: () => number;
   octree: OctNode;
   size: number;
   skyName: string;
@@ -71,6 +74,11 @@ export class GameMap {
     this.skyName = skyName;
     this.size = size;
     this.octree = new OctNode(size);
+    let vseed = 0x51ed270b;
+    this.visualRng = () => {
+      vseed = (vseed * 1664525 + 1013904223) >>> 0;
+      return vseed / 4294967296;
+    };
   }
 
   insertObject(obj: Abstract3D): void {
@@ -122,10 +130,10 @@ export class GameMap {
     }
   }
 
-  randomPosition(): vec3 {
+  randomPosition(rng: () => number = this.rng): vec3 {
     const border = 20;
     const h = this.size / 2 - border;
-    const c = () => Math.floor(this.rng() * (h * 2 + 1)) - h;
+    const c = () => Math.floor(rng() * (h * 2 + 1)) - h;
     return vec3.fromValues(c(), c(), c());
   }
 
@@ -152,21 +160,22 @@ export class GameMap {
     }
   }
 
-  parsePosition(str: string | null | undefined, team: Team): vec3 {
+  parsePosition(str: string | null | undefined, team: Team, rng: () => number = this.rng): vec3 {
     if (str == null || str === '') return vec3.create();
-    if (str === 'random') return this.randomPosition();
-    if (str === 'around') return team.base ? team.base.randomAround(this.rng) : vec3.create();
+    if (str === 'random') return this.randomPosition(rng);
+    if (str === 'around') return team.base ? team.base.randomAround(rng) : vec3.create();
     return stringToVec3(str);
   }
 
   buildObject(def: LevelObjectDef, gi: GameInstance): SpaceObject | null {
     const team = gi.teams.get(def.team);
     if (!team) return null;
-    const pos = this.parsePosition(def.position, team);
+    const t = def.type;
+    const visualOnly = t === 'miniStar' || t === 'cloud';
+    const pos = this.parsePosition(def.position, team, visualOnly ? this.visualRng : this.rng);
     const life = stringToLife(def.life ?? null);
     const modelOf = (n: string) => gi.rc.model(n);
     let obj: SpaceObject | null = null;
-    const t = def.type;
     if (t === 'sun') {
       // King of the System landmark: a glowing sphere at the arena centre.
       this.sun = { pos: vec3.clone(pos), radius: def.amount ?? 60 };
@@ -220,7 +229,7 @@ export class GameMap {
         const tex = gi.rc.tex('flare1');
         for (let i = 0; i < qtt; i++) {
           new Billboard(
-            this, team, this.parsePosition(def.position, team), tex, 2, 1, MINI_STAR_MAX_ANGULAR,
+            this, team, this.parsePosition(def.position, team, this.visualRng), tex, 2, 1, MINI_STAR_MAX_ANGULAR,
           );
         }
       }
@@ -228,14 +237,14 @@ export class GameMap {
     } else if (t === 'cloud') {
       // The holoSmoke bitmap clouds were removed with their textures; rebuild
       // the same additive cloud layer from runtime Perlin sprites. Pick one
-      // variant per cloud definition (consuming one rc.random(), exactly like
-      // the old holoSmoke1..7 choice) and keep the original size/alpha.
+      // variant per cloud definition (consuming one visual RNG value, exactly
+      // like the old holoSmoke1..7 choice) and keep the original size/alpha.
       if (gi.rc.options.billboards) {
         const qtt = def.amount ?? 1;
         const clouds = gi.rc.cloudTextures();
-        const tex = clouds[Math.floor(gi.rc.random() * clouds.length)];
+        const tex = clouds[Math.floor(this.visualRng() * clouds.length)];
         for (let i = 0; i < qtt; i++) {
-          new Billboard(this, team, this.parsePosition(def.position, team), tex, 100, 0.2);
+          new Billboard(this, team, this.parsePosition(def.position, team, this.visualRng), tex, 100, 0.2);
         }
       }
       obj = null;

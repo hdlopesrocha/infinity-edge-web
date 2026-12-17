@@ -568,7 +568,36 @@ bool Game::create(const Level& def) {
   if (def.camaraName == "LookAtObject") {
     selected = dynamic_cast<SpaceShip*>(object(def.camaraValue));
   }
-  for (const LevelAction& a : def.actions) applyAction(*this, a.name, a.from, a.to);
+  // Match Web GameInstance.create's roster-driven target selection:
+  // AIBodyGuard follows its own team base, AISpawnKiller targets the first
+  // enemy base in level order; other level actions keep their authored `to`.
+  auto targetFor = [&](const std::string& ai, const std::string& from) -> std::string {
+    auto* ship = dynamic_cast<SpaceObject*>(object(from));
+    Team* tm = ship ? ship->team : nullptr;
+    if (!tm) return "";
+    if (ai == "AIBodyGuard") {
+      for (const auto& kv : objects) {
+        if (kv.second == tm->base) return kv.first;
+      }
+      return "";
+    }
+    if (ai == "AISpawnKiller") {
+      for (const LevelObject& o : def.objects) {
+        if (o.type != "base" || o.team == tm->name) continue;
+        auto* base = dynamic_cast<Base*>(object(o.name));
+        if (base && base->team != tm) return o.name;
+      }
+      return "";
+    }
+    return "";
+  };
+  for (const LevelAction& a : def.actions) {
+    std::string to = a.to;
+    if (a.name == "AIBodyGuard" || a.name == "AISpawnKiller") to = targetFor(a.name, a.from);
+    applyAction(*this, a.name, a.from, to);
+    auto* ship = dynamic_cast<SpaceShip*>(object(a.from));
+    if (ship && !ship->intelligence) applyAction(*this, "AIGoRandomOffensive", a.from, "");
+  }
   // Time trials and the menu backdrop keep their single base/ship at the
   // computed centre; combat levels get the radial base circle + Fibonacci
   // spawn shells (the same layout as the browser host).

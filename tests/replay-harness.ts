@@ -26,6 +26,15 @@ export interface ReplayScenario {
   countdownMs: number;
   input: ReplayInput;
   checkpoints: number[];
+  /** Optional named objects (AI ships, etc.) captured in each snapshot. */
+  probes?: string[];
+  /** Optional per-scenario tolerance overrides. */
+  tolerances?: Partial<{ pos: number; vel: number; rot: number; teamTimeMs: number }>;
+}
+
+export interface ReplayProbeSnapshot {
+  pos: [number, number, number];
+  rot: [number, number, number, number];
 }
 
 export interface ReplaySnapshot {
@@ -36,6 +45,7 @@ export interface ReplaySnapshot {
   teamTimeMs: number;
   pathRemaining: number;
   objects: number;
+  probes?: Record<string, ReplayProbeSnapshot>;
 }
 
 export interface ReplayFixture {
@@ -71,7 +81,9 @@ function fakeModels(root: string): Map<string, ModelData> {
   return models;
 }
 
-export async function runTsReplay(scenario: ReplayScenario, root = process.cwd()): Promise<ReplaySnapshot[]> {
+export async function createTsGame(scenario: ReplayScenario, root = process.cwd()): Promise<{
+  gi: GameInstance; rc: any; renderer: any;
+}> {
   const models = fakeModels(root);
   const opts = {
     ...defaultOptions(),
@@ -101,6 +113,11 @@ export async function runTsReplay(scenario: ReplayScenario, root = process.cwd()
   level.key = scenario.level;
   const gi = await GameInstance.create(renderer, rc, level, '');
   gi.startCountdownMs = scenario.countdownMs;
+  return { gi, rc, renderer };
+}
+
+export async function runTsReplay(scenario: ReplayScenario, root = process.cwd()): Promise<ReplaySnapshot[]> {
+  const { gi } = await createTsGame(scenario, root);
   // Fixed input: bypass Control's touch/keyboard smoothing and inject values.
   gi.control.update = () => {};
   gi.control.analogStick.value = { x: scenario.input.stickX, y: scenario.input.stickY };
@@ -115,7 +132,7 @@ export async function runTsReplay(scenario: ReplayScenario, root = process.cwd()
     if (want.has(i)) {
       const s = gi.selectedObject!;
       const t1 = gi.teams.get('team1');
-      out.push({
+      const snap: ReplaySnapshot = {
         tick: i,
         pos: [s.pos[0], s.pos[1], s.pos[2]],
         vel: [s.vel[0], s.vel[1], s.vel[2]],
@@ -123,7 +140,18 @@ export async function runTsReplay(scenario: ReplayScenario, root = process.cwd()
         teamTimeMs: t1 ? t1.timeMs : 0,
         pathRemaining: gi.map.path.length,
         objects: gi.objects.size,
-      });
+      };
+      if (scenario.probes && scenario.probes.length > 0) {
+        snap.probes = {};
+        for (const name of scenario.probes) {
+          const o = gi.objects.get(name) as any;
+          snap.probes[name] = {
+            pos: [o.pos[0], o.pos[1], o.pos[2]],
+            rot: [o.rot[0], o.rot[1], o.rot[2], o.rot[3]],
+          };
+        }
+      }
+      out.push(snap);
     }
   }
   return out;

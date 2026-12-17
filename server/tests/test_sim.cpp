@@ -313,6 +313,34 @@ void testReplayParity(const std::string& root) {
       near("team1.timeMs", t1 ? t1->timeMs : 0.0, cp["teamTimeMs"].asNumber(), tolTeamTime);
       CHECK(static_cast<int>(g.map.path.size()) == cp["pathRemaining"].asInt(-1));
       CHECK(static_cast<int>(g.objects.size()) == cp["objects"].asInt(-1));
+      if (cp.has("probes")) {
+        const Json* stols = sc.has("tolerances") ? &sc["tolerances"] : &tols;
+        const double pTol = stols->has("pos") ? stols->operator[]("pos").asNumber(tolPos) : tolPos;
+        const double rTol = stols->has("rot") ? stols->operator[]("rot").asNumber(tolRot) : tolRot;
+        for (const auto& kv : cp["probes"].fields()) {
+          auto* o = dynamic_cast<SpaceObject*>(g.object(kv.first));
+          if (!o) {
+            std::printf("FAIL replay %s@%d probe %s missing\n", name.c_str(), i, kv.first.c_str());
+            g_failures++;
+            continue;
+          }
+          const auto& pp = kv.second["pos"].items();
+          const auto& pr = kv.second["rot"].items();
+          if (pp.size() < 3 || pr.size() < 4) {
+            std::printf("FAIL replay %s@%d probe %s malformed\n", name.c_str(), i, kv.first.c_str());
+            g_failures++;
+            continue;
+          }
+          char label[128];
+          std::snprintf(label, sizeof(label), "%s.pos.x", kv.first.c_str()); near(label, o->pos.x, pp[0].asNumber(), pTol);
+          std::snprintf(label, sizeof(label), "%s.pos.y", kv.first.c_str()); near(label, o->pos.y, pp[1].asNumber(), pTol);
+          std::snprintf(label, sizeof(label), "%s.pos.z", kv.first.c_str()); near(label, o->pos.z, pp[2].asNumber(), pTol);
+          std::snprintf(label, sizeof(label), "%s.rot.x", kv.first.c_str()); near(label, o->rot.x, pr[0].asNumber(), rTol);
+          std::snprintf(label, sizeof(label), "%s.rot.y", kv.first.c_str()); near(label, o->rot.y, pr[1].asNumber(), rTol);
+          std::snprintf(label, sizeof(label), "%s.rot.z", kv.first.c_str()); near(label, o->rot.z, pr[2].asNumber(), rTol);
+          std::snprintf(label, sizeof(label), "%s.rot.w", kv.first.c_str()); near(label, o->rot.w, pr[3].asNumber(), rTol);
+        }
+      }
     }
     CHECK(si == snaps.size());
   }

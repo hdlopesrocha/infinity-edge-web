@@ -70,7 +70,13 @@ Vec3 previewDirection(const Vec3& fromPos, const Vec3& fromDir, const Vec3& targ
 
 static Vec3 randomTumble(const std::function<float()>& r) {
   auto c = [&]() { return (std::floor(r() * 3000) / 1000) * 3.14159265358979323846f / 180.0f; };
-  return v3(c(), c(), c());
+  // Evaluate in explicit statements: C++ function argument order is
+  // unspecified (GCC evaluates v3(c(),c(),c()) right-to-left), which swapped
+  // x/z against JS's left-to-right RNG consumption.
+  const float x = c();
+  const float y = c();
+  const float z = c();
+  return v3(x, y, z);
 }
 
 static bool teamIn(const std::vector<Team*>& list, const Team* t) {
@@ -657,12 +663,17 @@ void GameMap::refreshObject(Abstract3D* obj) {
   if (SpaceObject* so = dynamic_cast<SpaceObject*>(obj)) refreshSpaceObject(*this, so);
 }
 
-Vec3 GameMap::randomPosition() {
+Vec3 GameMap::randomPositionWith(const std::function<float()>& r) {
   const float border = 20;
   const float h = size / 2 - border;
-  auto c = [&]() { return std::floor(rng() * (h * 2 + 1)) - h; };
-  return v3(c(), c(), c());
+  auto c = [&]() { return std::floor(r() * (h * 2 + 1)) - h; };
+  const float x = c();
+  const float y = c();
+  const float z = c();
+  return v3(x, y, z);
 }
+
+Vec3 GameMap::randomPosition() { return randomPositionWith(rng); }
 
 bool GameMap::positionInside(const Vec3& p) const {
   const float h = size / 2;
@@ -699,18 +710,24 @@ static Vec3 parseVec3String(const std::string& s) {
   return out;
 }
 
-Vec3 GameMap::parsePosition(const std::string& str, Team* team) {
+Vec3 GameMap::parsePositionWith(const std::string& str, Team* team, const std::function<float()>& r) {
   if (str.empty()) return Vec3{};
-  if (str == "random") return randomPosition();
-  if (str == "around") return team->base ? team->base->randomAround(rng) : Vec3{};
+  if (str == "random") return randomPositionWith(r);
+  if (str == "around") return team->base ? team->base->randomAround(r) : Vec3{};
   return parseVec3String(str);
+}
+
+Vec3 GameMap::parsePosition(const std::string& str, Team* team) {
+  return parsePositionWith(str, team, rng);
 }
 
 SpaceObject* GameMap::buildObject(const LevelObject& def, Game& gi) {
   Team* team = gi.team(def.team);
   if (!team) return nullptr;
-  const Vec3 pos = parsePosition(def.position, team);
   const std::string& t = def.type;
+  const bool visualOnly = (t == "miniStar" || t == "cloud");
+  const Vec3 pos = visualOnly ? parsePositionWith(def.position, team, visualRng)
+                              : parsePosition(def.position, team);
   const int amount = def.hasAmount ? def.amount : 0;
   SpaceObject* obj = nullptr;
   if (t == "sun") {
@@ -779,8 +796,15 @@ SpaceObject* GameMap::buildObject(const LevelObject& def, Game& gi) {
   } else if (t == "miniStar") {
     const int qtt = def.hasAmount ? amount : 1;
     for (int i = 0; i < qtt; i++) {
-      gi.own(new Decor(parsePosition(def.position, team), 2));
+      gi.own(new Decor(parsePositionWith(def.position, team, visualRng), 2));
     }
+    obj = nullptr;
+  } else if (t == "cloud") {
+    // Client-only scenery: consume the same visual-RNG values as Web default
+    // billboards (variant choice + positions) without touching simulation rng.
+    const int qtt = def.hasAmount ? amount : 1;
+    (void)visualRng();
+    for (int i = 0; i < qtt; i++) (void)parsePositionWith(def.position, team, visualRng);
     obj = nullptr;
   }
   // 'cloud': client-only scenery; the web renderer regenerates the deleted

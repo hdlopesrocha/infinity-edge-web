@@ -475,9 +475,18 @@ struct OutsideTimer {
 class GameMap {
  public:
   GameMap(std::string skyName, float size)
-      : octree(new OctNode(size)), size(size), skyName(std::move(skyName)) {}
+      : octree(new OctNode(size)), size(size), skyName(std::move(skyName)) {
+    uint32_t s = 0x51ed270bu;
+    visualRng = [s]() mutable {
+      s = s * 1664525u + 1013904223u;
+      return static_cast<float>(static_cast<double>(s) / 4294967296.0);
+    };
+  }
 
   std::function<float()> rng = [] { return 0.5f; };
+  /** Visual-only RNG matching Web GameMap.visualRng (decor/cloud placement;
+   *  never the simulation rng). */
+  std::function<float()> visualRng;
   std::unique_ptr<OctNode> octree;
   float size;
   std::string skyName;
@@ -502,9 +511,11 @@ class GameMap {
   void removeObject(Abstract3D* obj);
   void refreshObject(Abstract3D* obj);
   Vec3 randomPosition();
+  Vec3 randomPositionWith(const std::function<float()>& r);
   bool positionInside(const Vec3& p) const;
   void setRotationPath();
   Vec3 parsePosition(const std::string& str, Team* team);
+  Vec3 parsePositionWith(const std::string& str, Team* team, const std::function<float()>& r);
   SpaceObject* buildObject(const class LevelObject& def, Game& gi);
   void update(Game& gi, float dtMs);
   /** Live objects of a kind (server stand-in for the drawn list). */
