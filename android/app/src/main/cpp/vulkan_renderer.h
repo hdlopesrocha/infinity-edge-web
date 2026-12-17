@@ -90,13 +90,23 @@ class VulkanRenderer {
   void setTime(float seconds) { timeSeconds_ = seconds; }
 
   bool beginFrame();
-  bool endFrame();
+  /** Hook invoked after the final composite pass (and HUD/UI overlay) with the
+   *  eye viewport, while the command buffer is still recording: used for the
+   *  Web-style sharp-ships overlay after zoom blur. Begin/end the overlay pass
+   *  from the hook via beginSharpOverlay()/endSharpOverlay(). */
+  using OverlayHook = std::function<void(float vx, float vy, float vw, float vh)>;
+  bool endFrame(const OverlayHook& overlay = {});
   /** Stereo split-view (gyro VR fallback): after beginFrame/renderScene and
    *  endStereoEye(0,false), beginStereoEye starts the second eye's sky pass in
    *  the same command buffer; endStereoEye(1,true) composites the right half
-   *  and submits/presents once. */
+   *  and submits/presents once. The overlay hook runs once per eye. */
   bool beginStereoEye();
-  bool endStereoEye(int eye, bool lastEye);
+  bool endStereoEye(int eye, bool lastEye, const OverlayHook& overlay = {});
+  /** Begin/end the sharp overlay render pass on the current swapchain image:
+   *  loads the composited colour, clears depth, and draws models/glows/plumes
+   *  with their *_overlay pipelines (Web drawShipsSharp after zoom blur). */
+  bool beginSharpOverlay(float vx, float vy, float vw, float vh);
+  void endSharpOverlay();
   void drawSky(const std::string& modelName);
   void drawModel(const std::string& modelName, const DrawModelParams& params);
   void drawUnlitModel(const std::string& modelName, const std::string& texPath,
@@ -268,7 +278,8 @@ class VulkanRenderer {
   void recordDrawArrays(PipelineInfo* pipe, VkDescriptorSet set, const Buffer& vb, VkDeviceSize offset,
                         uint32_t count);
   bool beginSkyPass();
-  bool finishEyeComposite(float x, float y, float w, float h, bool firstEye, bool lastEye);
+  bool finishEyeComposite(float x, float y, float w, float h, bool firstEye, bool lastEye,
+                          const OverlayHook& overlay);
   void endActivePass();
   void ensureScenePass();
   void ensureBbPass();
@@ -350,7 +361,7 @@ class VulkanRenderer {
   bool frameActive_ = false;
   bool swapchainDirty_ = false;
   bool deviceLost_ = false;
-  enum class ActivePass { None, Sky, Scene, Bb };
+  enum class ActivePass { None, Sky, Scene, Bb, Overlay };
   ActivePass activePass_ = ActivePass::None;
   bool scenePassDone_ = false;
   bool bbPassDone_ = false;

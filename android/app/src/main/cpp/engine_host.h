@@ -216,6 +216,8 @@ class EngineHost {
                   float size0, float size1, float life, float alpha, float turbulence);
   void consumeGameEvents();
   void renderScene();
+  void drawShipsOverlay();
+  void drawShipAlpha(ie::SpaceShip* ship, const float camDir[3]);
   void renderMenusScene();
   void paintHud();
   void paintMenu();
@@ -345,6 +347,7 @@ class EngineHost {
   int netRttMs_ = -1;
   double netPingSentAt_ = -1.0;
   bool debugOverlay_ = false;
+  bool sharpOverlayLogged_ = false;
   double hudTimer_ = 0.0;
   double logTimer_ = 0.0;
   ImageData hudImage_;

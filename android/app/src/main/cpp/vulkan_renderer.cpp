@@ -1158,6 +1158,18 @@ bool VulkanRenderer::createPipelines(std::string* err) {
                       VK_CULL_MODE_NONE, VertexLayout::Pos2, renderPassLoad_, err)) return false;
   if (!createPipeline("ui_quad_load", "ui_quad", blendOn, false, false, VK_CULL_MODE_NONE,
                       VertexLayout::Pos2, renderPassLoad_, err)) return false;
+  // Sharp-ships overlay pass after zoom blur (Web GameInstance.drawShipsSharp).
+  // Bound to renderPassLoad_ (colour LOAD + depth CLEAR) on the swapchain.
+  if (!createPipeline("lit_opaque_overlay", "lit", blendOff, true, true, VK_CULL_MODE_BACK_BIT,
+                      VertexLayout::Model, renderPassLoad_, err)) return false;
+  if (!createPipeline("lit_blend_overlay", "lit", blendOn, true, false, VK_CULL_MODE_BACK_BIT,
+                      VertexLayout::Model, renderPassLoad_, err)) return false;
+  if (!createPipeline("lit_blend_nocull_overlay", "lit", blendOn, true, false, VK_CULL_MODE_NONE,
+                      VertexLayout::Model, renderPassLoad_, err)) return false;
+  if (!createPipeline("glow_overlay", "glow", additive, true, false, VK_CULL_MODE_NONE,
+                      VertexLayout::Model, renderPassLoad_, err)) return false;
+  if (!createPipeline("plume_overlay", "plume", additive, true, false, VK_CULL_MODE_NONE,
+                      VertexLayout::Model, renderPassLoad_, err)) return false;
   return true;
 }
 
@@ -2490,8 +2502,11 @@ void VulkanRenderer::drawSky(const std::string& modelName) {
 
 void VulkanRenderer::drawModel(const std::string& modelName, const DrawModelParams& params) {
   if (!frameActive_ || activePass_ == ActivePass::Bb) return;
-  ensureScenePass();
-  if (activePass_ != ActivePass::Scene) return;
+  const bool overlay = activePass_ == ActivePass::Overlay;
+  if (!overlay) {
+    ensureScenePass();
+    if (activePass_ != ActivePass::Scene) return;
+  }
   auto mit = models_.find(modelName);
   if (mit == models_.end()) {
     if (!loadModel(modelName, nullptr)) return;
@@ -2499,8 +2514,12 @@ void VulkanRenderer::drawModel(const std::string& modelName, const DrawModelPara
     if (mit == models_.end()) return;
   }
   Model* model = mit->second.get();
-  const char* key = params.mode == 2 ? "lit_blend_nocull"
-                                      : (params.mode == 1 || params.alpha < 0.999f) ? "lit_blend" : "lit_opaque";
+  const char* key = !overlay
+      ? (params.mode == 2 ? "lit_blend_nocull"
+                          : (params.mode == 1 || params.alpha < 0.999f) ? "lit_blend" : "lit_opaque")
+      : (params.mode == 2 ? "lit_blend_nocull_overlay"
+                          : (params.mode == 1 || params.alpha < 0.999f) ? "lit_blend_overlay"
+                                                                       : "lit_opaque_overlay");
   auto pit = pipelines_.find(key);
   if (pit == pipelines_.end()) return;
   PipelineInfo* pipe = &pit->second;
@@ -2720,9 +2739,12 @@ void VulkanRenderer::drawWallQuad(const float corners[4][3], float tiling, const
 void VulkanRenderer::drawGlow(const float world[16], const float color[3], float intensity, float softness) {
   if (!frameActive_ || intensity <= 0.002f || !glowMesh_.vertex.buffer) return;
   if (activePass_ == ActivePass::Bb) return;
-  ensureScenePass();
-  if (activePass_ != ActivePass::Scene) return;
-  auto pit = pipelines_.find("glow");
+  const bool overlay = activePass_ == ActivePass::Overlay;
+  if (!overlay) {
+    ensureScenePass();
+    if (activePass_ != ActivePass::Scene) return;
+  }
+  auto pit = pipelines_.find(overlay ? "glow_overlay" : "glow");
   if (pit == pipelines_.end()) return;
   PipelineInfo* pipe = &pit->second;
   uint8_t* block = nullptr;
@@ -2751,9 +2773,12 @@ void VulkanRenderer::drawGlow(const float world[16], const float color[3], float
 void VulkanRenderer::drawPlume(const float world[16], const float color[3], float intensity) {
   if (!frameActive_ || intensity <= 0.002f || !plumeMesh_.vertex.buffer) return;
   if (activePass_ == ActivePass::Bb) return;
-  ensureScenePass();
-  if (activePass_ != ActivePass::Scene) return;
-  auto pit = pipelines_.find("plume");
+  const bool overlay = activePass_ == ActivePass::Overlay;
+  if (!overlay) {
+    ensureScenePass();
+    if (activePass_ != ActivePass::Scene) return;
+  }
+  auto pit = pipelines_.find(overlay ? "plume_overlay" : "plume");
   if (pit == pipelines_.end()) return;
   PipelineInfo* pipe = &pit->second;
   uint8_t* block = nullptr;
@@ -2948,9 +2973,10 @@ void VulkanRenderer::drawUiQuadRect(const std::string& textureKey, float x, floa
   vkCmdSetScissor(cmd(), 0, 1, &fullSc);
 }
 
-bool VulkanRenderer::endFrame() {
+bool VulkanRenderer::endFrame(const OverlayHook& overlay) {
   if (!frameActive_) return false;
-  return finishEyeComposite(0.0f, 0.0f, static_cast<float>(extent_.width), static_cast<float>(extent_.height), true, true);
+  return finishEyeComposite(0.0f, 0.0f, static_cast<float>(extent_.width), static_cast<float>(extent_.height), true, true,
+                            overlay);
 }
 
 bool VulkanRenderer::beginStereoEye() {
@@ -2959,16 +2985,55 @@ bool VulkanRenderer::beginStereoEye() {
   return beginSkyPass();
 }
 
-bool VulkanRenderer::endStereoEye(int eye, bool lastEye) {
+bool VulkanRenderer::endStereoEye(int eye, bool lastEye, const OverlayHook& overlay) {
   if (!frameActive_) return false;
   const float fullW = static_cast<float>(extent_.width);
   const float halfW = static_cast<float>((extent_.width + 1) / 2);
   const float x = eye == 0 ? 0.0f : halfW;
   const float w = eye == 0 ? halfW : fullW - halfW;
-  return finishEyeComposite(x, 0.0f, w, static_cast<float>(extent_.height), eye == 0, lastEye);
+  return finishEyeComposite(x, 0.0f, w, static_cast<float>(extent_.height), eye == 0, lastEye, overlay);
 }
 
-bool VulkanRenderer::finishEyeComposite(float vx, float vy, float vw, float vh, bool firstEye, bool lastEye) {
+bool VulkanRenderer::beginSharpOverlay(float vx, float vy, float vw, float vh) {
+  if (!frameActive_ || activePass_ != ActivePass::None || !window_ || imageIndex_ >= swapImages_.size()) return false;
+  if (!renderPassLoad_ || imageIndex_ >= framebuffersLoad_.size() ||
+      framebuffersLoad_[imageIndex_] == VK_NULL_HANDLE) return false;
+  VkImageMemoryBarrier bar{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+  bar.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+  bar.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+  bar.oldLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+  bar.newLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+  bar.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+  bar.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+  bar.image = swapImages_[imageIndex_];
+  bar.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+  vkCmdPipelineBarrier(cmd(), VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                       VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, 0, 0, nullptr, 0, nullptr, 1, &bar);
+  VkClearValue clears[2]{};
+  clears[0].color = {{0.0f, 0.0f, 0.0f, 0.0f}};
+  clears[1].depthStencil = {1.0f, 0};
+  VkRenderPassBeginInfo rp{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
+  rp.renderPass = renderPassLoad_;
+  rp.framebuffer = framebuffersLoad_[imageIndex_];
+  rp.renderArea = {{0, 0}, extent_};
+  rp.clearValueCount = 2;
+  rp.pClearValues = clears;
+  vkCmdBeginRenderPass(cmd(), &rp, VK_SUBPASS_CONTENTS_INLINE);
+  VkViewport vp{vx, vy, vw, vh, 0.0f, 1.0f};
+  VkRect2D sc{{static_cast<int32_t>(vx), static_cast<int32_t>(vy)},
+              {static_cast<uint32_t>(vw), static_cast<uint32_t>(vh)}};
+  vkCmdSetViewport(cmd(), 0, 1, &vp);
+  vkCmdSetScissor(cmd(), 0, 1, &sc);
+  activePass_ = ActivePass::Overlay;
+  return true;
+}
+
+void VulkanRenderer::endSharpOverlay() {
+  if (activePass_ == ActivePass::Overlay) endActivePass();
+}
+
+bool VulkanRenderer::finishEyeComposite(float vx, float vy, float vw, float vh, bool firstEye, bool lastEye,
+                                        const OverlayHook& overlay) {
   if (!frameActive_) return false;
   if (activePass_ == ActivePass::Sky || activePass_ == ActivePass::Scene || activePass_ == ActivePass::None) {
     ensureBbPass();
@@ -3156,6 +3221,7 @@ bool VulkanRenderer::finishEyeComposite(float vx, float vy, float vw, float vh, 
   }
   vkCmdEndRenderPass(f.cmd);
   activePass_ = ActivePass::None;
+  if (overlay) overlay(vx, vy, vw, vh);
   if (gpuQueryPool_ != VK_NULL_HANDLE && firstEye && !(gpuPassMask_ & (1u << 4))) {
     gpuPassMask_ |= 1u << 4;
     vkCmdWriteTimestamp(f.cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, gpuQueryPool_, 4);

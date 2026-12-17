@@ -421,6 +421,10 @@ pass while menus use the Web UI FBO response. Offscreen targets are
 single-buffered (\code{kFramesInFlight=1}) with per-slot HUD texture versioning to
 eliminate flicker; offscreen targets scale dynamically (0.85/0.70 at dynamic
 quality levels 1/2) while the swapchain and HUD stay full resolution.
+When zoom blur is active in a live match, a post-composite sharp-ships overlay
+render pass (colour LOAD, depth CLEAR, lit/glow/plume \code{\_overlay}
+pipelines on the swapchain) redraws visible ships, shields, plumes and team
+glows sharp over the blurred frame, matching Web \code{GameInstance.drawShipsSharp}.
 \code{VK\_ERROR\_DEVICE\_LOST} from fence wait, query readback, acquire, submit
 or present triggers a full renderer teardown/rebuild on the same window while
 preserving the shared C++ simulation and restoring models, HUD and render

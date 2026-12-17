@@ -96,7 +96,12 @@ and frame pacing from measured p95 frame time vs the profile target FPS with
 2-window downshift / 6-window upshift hysteresis; Android thermal status
 (API 29+) feeds the controller and severe thermal states force level 2 and
 30 FPS pacing. The HUD shows score/clock/life/speed/aim/markers/countdown/touch
-controls/chrome and the optional frame time (`showMs`). Menus, HUD and the software painter use the
+controls/chrome and the optional frame time (`showMs`). When zoom blur is
+active in a live match, an extra swapchain overlay pass (colour LOAD, depth
+CLEAR, `_overlay` lit/glow/plume pipelines) redraws visible ships, shields,
+engine plumes and team glows sharp over the blurred composite, matching Web
+`GameInstance.drawShipsSharp`; the emulator log reports
+`sharp ship overlay active: N ships (zoom blur)`. Menus, HUD and the software painter use the
 bundled shared assets fonts (DejaVu Sans for menus, Noto Sans for the HUD) via
 `stb_truetype`; the overlay is a 1024x512 RGBA texture uploaded through the
 shared `ui_quad` shader inside the frame command buffer.
@@ -274,16 +279,17 @@ menus/HUD remain part of the engine rendering.
 - Launcher icon: adaptive + legacy mipmaps generated from the shared ship
   artwork (`res/mipmap-*/ic_launcher*`, `mipmap-anydpi-v26/*.xml`,
   `@color/ic_launcher_background`); manifest sets `android:icon` and
-  `android:roundIcon`. Version 1.1.22 (versionCode 27).
+  `android:roundIcon`. Version 1.1.23 (versionCode 28).
 
 ## Current limitations / untested configurations
 
 - Validated on Android 15 x86_64 emulator with SwiftShader Vulkan only; no
   physical arm64 device test was run in this environment.
 - Native post chain runs single-buffered (`kFramesInFlight=1`) to keep shared
-  offscreen targets race-free; double-buffered post targets and a separate
-  sharp-ships overlay after zoom blur are future optimizations (whole-frame and
-  first-eye per-pass GPU timestamp queries are implemented). Memory-pressure
+  offscreen targets race-free; double-buffered post targets remain future work
+  (whole-frame and first-eye per-pass GPU timestamp queries, dynamic offscreen
+  render scaling 0.85/0.70 and the sharp-ships overlay after zoom blur are
+  implemented). Memory-pressure
   `onTrimMemory`/`onLowMemory` trims CPU image/glyph caches on the render thread
   (verified with `am send-trim-memory`); GPU device-loss recovery rebuilds the
   renderer/pipelines/models on the same surface preserving CPU state and is
@@ -322,12 +328,13 @@ menus/HUD remain part of the engine rendering.
   and persists the copy; audible playback of a picked file was not verified on
   the `-no-audio` emulator.
 - Native post chain runs single-buffered (`kFramesInFlight=1`); double-buffered
-  targets and separate sharp-ships zoom overlay are future work (whole-frame
-  and first-eye per-pass GPU timestamp queries are implemented; dynamic
-  offscreen render scaling 0.85/0.70 at quality levels 1/2 is implemented).
-  Model LOD selection is implemented, but texture compression (ASTC/KTX2),
-  mipmaps, GPU-driven culling/indirect draws and ADPF/Swappy are not yet
-  implemented. The measured dynamic quality levels and Android thermal status
+  targets are future work (whole-frame and first-eye per-pass GPU timestamp
+  queries, dynamic offscreen render scaling 0.85/0.70 at quality levels 1/2
+  and the sharp-ships overlay after zoom blur are implemented). The sharp
+  overlay costs ~8-15 ms post on SwiftShader when active (hardware GPU
+  unmeasured). Model LOD selection is implemented, but texture compression
+  (ASTC/KTX2), mipmaps, GPU-driven culling/indirect draws and ADPF/Swappy are
+  not yet implemented. The measured dynamic quality levels and Android thermal status
   listener are wired; real thermal throttling transitions still need a
   physical-device test.
 - `SettingsActivity` is exported for diagnostics; restrict or gate behind debug

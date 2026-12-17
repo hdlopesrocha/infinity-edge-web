@@ -4765,6 +4765,147 @@ void EngineHost::computeCamera(RenderCamera* cam, uint32_t w, uint32_t h) {
   cam->pos[0] = pos[0]; cam->pos[1] = pos[1]; cam->pos[2] = pos[2];
 }
 
+void EngineHost::drawShipAlpha(ie::SpaceShip* ship, const float camDir[3]) {
+  if (!ship) return;
+  if (ship->shield > 0 && ship->pos.x == ship->pos.x) {
+    const float dist = ie::vlen(ie::vsub(ship->pos, ie::v3(lastCam_.pos[0], lastCam_.pos[1], lastCam_.pos[2])));
+    const float fade = clampf((renderDistance_ - dist) / 32.0f, 0.0f, 1.0f);
+    const float a = clampf(ship->shield / 10.0f, 0.0f, 1.0f) * fade;
+    if (a > 0.01f) {
+      DrawModelParams p{};
+      mat4Compose(p.world, ship->pos, ship->rot, 0.12f);
+      if (ship->team) {
+        p.emissive[0] = ship->team->color.x; p.emissive[1] = ship->team->color.y; p.emissive[2] = ship->team->color.z;
+      }
+      p.alpha = a; p.light = true; p.mode = 2;
+      renderer_.drawModel("Base", p);
+    }
+  }
+  if (ship->model && billboards_) {
+    const std::string& mname = ship->model->name;
+    auto fit = flares_.find(mname);
+    const float r = ship->model->radius > 0 ? ship->model->radius : ship->sradius;
+    const float accelFrac = clampf(ie::vlen(ship->accel) / std::max(1.0f, ship->physics->accelMax), 0.0f, 1.0f);
+    const float facing = camDir[0] * ship->dir.x + camDir[1] * ship->dir.y + camDir[2] * ship->dir.z;
+    const float thrust = clampf(facing * accelFrac, 0.0f, 1.0f);
+    const float level = accelFrac;
+    const float teamColor[3] = {ship->team ? ship->team->color.x : 0.25f,
+                                ship->team ? ship->team->color.y : 0.88f,
+                                ship->team ? ship->team->color.z : 0.82f};
+    if (fit != flares_.end()) {
+      float shipRot[16], rotX[16];
+      mat4FromQuat(shipRot, ship->rot);
+      mat4RotX(rotX, -kPi * 0.5f);
+      for (size_t i = 0; i < fit->second.engine.size(); ++i) {
+        const ie::Vec3 vr = ie::vtransformQuat(fit->second.engine[i], ship->rot);
+        const float nx = ship->pos.x + r * vr.x;
+        const float ny = ship->pos.y + r * vr.y;
+        const float nz = ship->pos.z + r * vr.z;
+        const float length = 0.7f + 1.5f * (0.3f + 0.7f * level);
+        const float radius = 0.16f;
+        float T[16], S[16], tmp1[16], tmp2[16];
+        mat4Translate(T, nx, ny, nz);
+        mat4Scale(S, radius, length, radius);
+        mat4Mul(tmp1, T, shipRot);
+        mat4Mul(tmp2, tmp1, rotX);
+        float local[16]; mat4Mul(local, tmp2, S);
+        const float plumeColor[3] = {1.0f, 0.62f, 0.2f};
+        renderer_.drawPlume(local, plumeColor, 0.8f * thrust + 0.1f * level);
+        const float core = 0.09f + 0.04f * level;
+        float gm[16], gs[16];
+        mat4Translate(gm, nx, ny, nz);
+        mat4Scale(gs, core, core, core);
+        float gw[16]; mat4Mul(gw, gm, gs);
+        const float coreCol[3] = {0.75f, 0.88f, 1.0f};
+        renderer_.drawGlow(gw, coreCol, 0.3f + 0.3f * thrust, 2.2f);
+        const float halo = core * 2.2f;
+        mat4Scale(gs, halo, halo, halo);
+        mat4Mul(gw, gm, gs);
+        renderer_.drawGlow(gw, teamColor, 0.15f + 0.25f * thrust, 2.2f);
+      }
+      for (size_t i = 0; i < fit->second.color.size(); ++i) {
+        const ie::Vec3 vr = ie::vtransformQuat(fit->second.color[i], ship->rot);
+        const float px = ship->pos.x + r * vr.x;
+        const float py = ship->pos.y + r * vr.y;
+        const float pz = ship->pos.z + r * vr.z;
+        const float pulse = (1.0f + std::sin(gameTime_ * 6.0f + static_cast<float>(i) * 1.7f)) * 0.5f;
+        const float s = 0.28f + 0.1f * pulse;
+        float m[16], sc[16];
+        mat4Translate(m, px, py, pz);
+        mat4Scale(sc, s, s, s);
+        float w[16]; mat4Mul(w, m, sc);
+        renderer_.drawGlow(w, teamColor, 0.65f + 0.35f * pulse, 2.2f);
+      }
+    }
+    if (ship->glow > 0) {
+      const float percent = std::sin(kPi * ship->glow);
+      const float s = 1.5f + 0.6f * (1.0f - ship->glow);
+      float m[16], sc[16];
+      mat4Translate(m, ship->pos.x, ship->pos.y, ship->pos.z);
+      mat4Scale(sc, s, s, s);
+      float w[16]; mat4Mul(w, m, sc);
+      const float c[3] = {ship->glowColor.x, ship->glowColor.y, ship->glowColor.z};
+      renderer_.drawGlow(w, c, std::max(0.0f, percent), 2.2f);
+    }
+  }
+}
+
+void EngineHost::drawShipsOverlay() {
+  if (!game_ || !renderer_.hasWindow()) return;
+  Frustum fr{};
+  float vp[16];
+  mat4Mul(vp, lastCam_.proj, lastCam_.view);
+  extractFrustum(vp, &fr);
+  std::vector<ie::SpaceShip*> ships;
+  ships.reserve(16);
+  for (ie::Abstract3D* obj : game_->map.live) {
+    if (!obj || !obj->active || obj->destroyed) continue;
+    auto* ship = dynamic_cast<ie::SpaceShip*>(obj);
+    if (!ship) continue;
+    if (!sphereVisible(fr, ship->sx, ship->sy, ship->sz, ship->sradius)) continue;
+    ships.push_back(ship);
+  }
+  if (ships.empty()) return;
+  if (!sharpOverlayLogged_) {
+    sharpOverlayLogged_ = true;
+    LOGI("sharp ship overlay active: %zu ships (zoom blur)", ships.size());
+  }
+  const float camX = lastCam_.pos[0], camY = lastCam_.pos[1], camZ = lastCam_.pos[2];
+  auto distTo = [&](const ie::Vec3& p) {
+    const float dx = p.x - camX, dy = p.y - camY, dz = p.z - camZ;
+    return std::sqrt(dx * dx + dy * dy + dz * dz);
+  };
+  // Web GameInstance.drawShipsSharp: solidDraw then alphaDraw for every ship,
+  // into a cleared-depth overlay so ships stay sharp over the zoom-blurred
+  // world/composite (no world depth test).
+  for (ie::SpaceShip* ship : ships) {
+    if (!ship->model) continue;
+    const float dist = distTo(ship->pos);
+    const float fade = distanceFade(dist);
+    if (fade <= 0.001f) continue;
+    const std::string name = solidModelName(ship->model, dist);
+    if (!renderer_.hasModel(name)) continue;
+    DrawModelParams p{};
+    mat4Compose(p.world, ship->pos, ship->rot, ship->scale);
+    p.emissive[0] = ship->color.x; p.emissive[1] = ship->color.y; p.emissive[2] = ship->color.z;
+    if ((ship->isPlayer || ship == game_->selected) && partyActive_ && ship->team) {
+      const float k = std::min(1.0f, 0.62f + 0.18f * partyEnergy_ + 0.16f * partyBassPulse_);
+      const float tc[3] = {ship->team->color.x, ship->team->color.y, ship->team->color.z};
+      p.tint[0] = 1.0f + (tc[0] - 1.0f) * k;
+      p.tint[1] = 1.0f + (tc[1] - 1.0f) * k;
+      p.tint[2] = 1.0f + (tc[2] - 1.0f) * k;
+    }
+    p.alpha = ship->alpha * fade;
+    p.light = true;
+    p.mode = p.alpha < 0.999f ? 1 : 0;
+    renderer_.drawModel(name, p);
+  }
+  float camDir[3] = {-lastCam_.view[2], -lastCam_.view[6], -lastCam_.view[10]};
+  const float cdl = std::sqrt(camDir[0] * camDir[0] + camDir[1] * camDir[1] + camDir[2] * camDir[2]) + 1e-8f;
+  camDir[0] /= cdl; camDir[1] /= cdl; camDir[2] /= cdl;
+  for (ie::SpaceShip* ship : ships) drawShipAlpha(ship, camDir);
+}
+
 void EngineHost::renderScene() {
   if (!game_) return;
   renderer_.drawSky("Sky1");
@@ -4918,87 +5059,7 @@ void EngineHost::renderScene() {
         }
       }
     } else if (auto* ship = dynamic_cast<ie::SpaceShip*>(obj)) {
-      if (ship->shield > 0 && ship->pos.x == ship->pos.x) {
-        const float dist = ie::vlen(ie::vsub(ship->pos, ie::v3(lastCam_.pos[0], lastCam_.pos[1], lastCam_.pos[2])));
-        const float fade = clampf((renderDistance_ - dist) / 32.0f, 0.0f, 1.0f);
-        const float a = clampf(ship->shield / 10.0f, 0.0f, 1.0f) * fade;
-        if (a > 0.01f) {
-          DrawModelParams p{};
-          mat4Compose(p.world, ship->pos, ship->rot, 0.12f);
-          if (ship->team) {
-            p.emissive[0] = ship->team->color.x; p.emissive[1] = ship->team->color.y; p.emissive[2] = ship->team->color.z;
-          }
-          p.alpha = a; p.light = true; p.mode = 2;
-          renderer_.drawModel("Base", p);
-        }
-      }
-      if (ship->model && billboards_) {
-        const std::string& mname = ship->model->name;
-        auto fit = flares_.find(mname);
-        const float r = ship->model->radius > 0 ? ship->model->radius : ship->sradius;
-        const float accelFrac = clampf(ie::vlen(ship->accel) / std::max(1.0f, ship->physics->accelMax), 0.0f, 1.0f);
-        const float facing = camDir[0] * ship->dir.x + camDir[1] * ship->dir.y + camDir[2] * ship->dir.z;
-        const float thrust = clampf(facing * accelFrac, 0.0f, 1.0f);
-        const float level = accelFrac;
-        const float teamColor[3] = {ship->team ? ship->team->color.x : 0.25f,
-                                    ship->team ? ship->team->color.y : 0.88f,
-                                    ship->team ? ship->team->color.z : 0.82f};
-        if (fit != flares_.end()) {
-          float shipRot[16], rotX[16];
-          mat4FromQuat(shipRot, ship->rot);
-          mat4RotX(rotX, -kPi * 0.5f);
-          for (size_t i = 0; i < fit->second.engine.size(); ++i) {
-            const ie::Vec3 vr = ie::vtransformQuat(fit->second.engine[i], ship->rot);
-            const float nx = ship->pos.x + r * vr.x;
-            const float ny = ship->pos.y + r * vr.y;
-            const float nz = ship->pos.z + r * vr.z;
-            const float length = 0.7f + 1.5f * (0.3f + 0.7f * level);
-            const float radius = 0.16f;
-            float T[16], S[16], tmp1[16], tmp2[16];
-            mat4Translate(T, nx, ny, nz);
-            mat4Scale(S, radius, length, radius);
-            mat4Mul(tmp1, T, shipRot);
-            mat4Mul(tmp2, tmp1, rotX);
-            float local[16]; mat4Mul(local, tmp2, S);
-            const float plumeColor[3] = {1.0f, 0.62f, 0.2f};
-            renderer_.drawPlume(local, plumeColor, 0.8f * thrust + 0.1f * level);
-            const float core = 0.09f + 0.04f * level;
-            float gm[16], gs[16];
-            mat4Translate(gm, nx, ny, nz);
-            mat4Scale(gs, core, core, core);
-            float gw[16]; mat4Mul(gw, gm, gs);
-            const float coreCol[3] = {0.75f, 0.88f, 1.0f};
-            renderer_.drawGlow(gw, coreCol, 0.3f + 0.3f * thrust, 2.2f);
-            const float halo = core * 2.2f;
-            mat4Scale(gs, halo, halo, halo);
-            mat4Mul(gw, gm, gs);
-            renderer_.drawGlow(gw, teamColor, 0.15f + 0.25f * thrust, 2.2f);
-          }
-          for (size_t i = 0; i < fit->second.color.size(); ++i) {
-            const ie::Vec3 vr = ie::vtransformQuat(fit->second.color[i], ship->rot);
-            const float px = ship->pos.x + r * vr.x;
-            const float py = ship->pos.y + r * vr.y;
-            const float pz = ship->pos.z + r * vr.z;
-            const float pulse = (1.0f + std::sin(gameTime_ * 6.0f + static_cast<float>(i) * 1.7f)) * 0.5f;
-            const float s = 0.28f + 0.1f * pulse;
-            float m[16], sc[16];
-            mat4Translate(m, px, py, pz);
-            mat4Scale(sc, s, s, s);
-            float w[16]; mat4Mul(w, m, sc);
-            renderer_.drawGlow(w, teamColor, 0.65f + 0.35f * pulse, 2.2f);
-          }
-        }
-        if (ship->glow > 0) {
-          const float percent = std::sin(kPi * ship->glow);
-          const float s = 1.5f + 0.6f * (1.0f - ship->glow);
-          float m[16], sc[16];
-          mat4Translate(m, ship->pos.x, ship->pos.y, ship->pos.z);
-          mat4Scale(sc, s, s, s);
-          float w[16]; mat4Mul(w, m, sc);
-          const float c[3] = {ship->glowColor.x, ship->glowColor.y, ship->glowColor.z};
-          renderer_.drawGlow(w, c, std::max(0.0f, percent), 2.2f);
-        }
-      }
+      drawShipAlpha(ship, camDir);
     } else if (auto* missile = dynamic_cast<ie::HomingMissile*>(o)) {
       if (billboards_) {
         const float r = missile->model->radius > 0 ? missile->model->radius : 1.0f;
@@ -5263,6 +5324,8 @@ void EngineHost::render() {
     recoverDeviceLost();
     return;
   }
+  const bool sharpOverlay = screen_ == UiScreen::Game && ps.zoom > 0.0f;
+  if (!sharpOverlay) sharpOverlayLogged_ = false;
   renderer_.setPostSettings(ps);
   renderer_.setUiOverlayMode(screen_ != UiScreen::Game);
   {
@@ -5301,14 +5364,24 @@ void EngineHost::render() {
       renderer_.setTime(gameTime_);
       renderScene();
       renderer_.flushEffects();
-      renderer_.endStereoEye(eye, eye == 1);
+      renderer_.endStereoEye(eye, eye == 1, [this, sharpOverlay](float vx, float vy, float vw, float vh) {
+        if (!sharpOverlay) return;
+        if (!renderer_.beginSharpOverlay(vx, vy, vw, vh)) return;
+        drawShipsOverlay();
+        renderer_.endSharpOverlay();
+      });
     }
     ++frameCount_;
     return;
   }
   renderScene();
   renderer_.flushEffects();
-  renderer_.endFrame();
+  renderer_.endFrame([this, sharpOverlay](float vx, float vy, float vw, float vh) {
+    if (!sharpOverlay) return;
+    if (!renderer_.beginSharpOverlay(vx, vy, vw, vh)) return;
+    drawShipsOverlay();
+    renderer_.endSharpOverlay();
+  });
   ++frameCount_;
 }
 
