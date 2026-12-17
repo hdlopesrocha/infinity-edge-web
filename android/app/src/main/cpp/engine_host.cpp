@@ -4243,7 +4243,7 @@ void EngineHost::updateNet(float dtSeconds) {
     // Engine smoke trails for the synthetic ships (client-side, same as local).
     netSmokeTimer_ += dtSeconds;
     const float netSmokeStep = qualityLevel_ <= 0 ? 0.055f : (qualityLevel_ == 1 ? 0.085f : 0.12f);
-    if (netSmokeTimer_ >= netSmokeStep && screen_ == UiScreen::Game) {
+    if (billboards_ && netSmokeTimer_ >= netSmokeStep && screen_ == UiScreen::Game) {
       netSmokeTimer_ = 0.0;
       for (ie::Abstract3D* obj : game_->map.live) {
         auto* ship = dynamic_cast<ie::SpaceShip*>(obj);
@@ -4417,7 +4417,7 @@ void EngineHost::tick(float dtSeconds) {
     shipSmokeAccum_ += dtSeconds;
     missileSmokeAccum_ += dtSeconds;
     const float smokeStep = qualityLevel_ <= 0 ? 0.055f : (qualityLevel_ == 1 ? 0.085f : 0.12f);
-    if (shipSmokeAccum_ >= smokeStep) {
+    if (billboards_ && shipSmokeAccum_ >= smokeStep) {
       shipSmokeAccum_ = 0.0f;
       Frustum fr{};
       float vp[16];
@@ -4444,7 +4444,7 @@ void EngineHost::tick(float dtSeconds) {
         }
       }
     }
-    if (missileSmokeAccum_ >= smokeStep) {
+    if (billboards_ && missileSmokeAccum_ >= smokeStep) {
       missileSmokeAccum_ = 0.0f;
       for (ie::Abstract3D* obj : game_->map.live) {
         auto* m = dynamic_cast<ie::HomingMissile*>(obj);
@@ -5887,7 +5887,10 @@ void EngineHost::paintMenu() {
       crumbs.push_back("BRIEFING");
       break;
     }
-    case UiScreen::Settings: crumbs = {"MAIN MENU", "SETTINGS"}; break;
+    case UiScreen::Settings:
+      if (settingsReturn_ == UiScreen::Paused) crumbs = {"PAUSED", "SETTINGS"};
+      else crumbs = {"MAIN MENU", "SETTINGS"};
+      break;
     case UiScreen::About: crumbs = {"MAIN MENU", "ABOUT"}; break;
     case UiScreen::Message: crumbs = {"MAIN MENU", messageTitle_}; break;
     case UiScreen::Hangar: crumbs = {"MAIN MENU", "HANGAR"}; break;

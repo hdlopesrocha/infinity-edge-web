@@ -256,7 +256,7 @@ menus/HUD remain part of the engine rendering.
 - Launcher icon: adaptive + legacy mipmaps generated from the shared ship
   artwork (`res/mipmap-*/ic_launcher*`, `mipmap-anydpi-v26/*.xml`,
   `@color/ic_launcher_background`); manifest sets `android:icon` and
-  `android:roundIcon`. Version 1.1.11 (versionCode 16).
+  `android:roundIcon`. Version 1.1.12 (versionCode 17).
 
 ## Current limitations / untested configurations
 
