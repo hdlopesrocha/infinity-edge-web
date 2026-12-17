@@ -857,6 +857,7 @@ void EngineHost::loadSettings() {
     else if (key == "distance") { distance_ = std::max(128.0f, std::min(512.0f, std::strtof(val.c_str(), nullptr))); renderDistance_ = distance_; }
     else if (key == "detail") detailLevel_ = std::max(0, std::min(4, std::atoi(val.c_str())));
     else if (key == "musicVolume") { musicVolume_ = std::max(0.0f, std::min(1.0f, std::strtof(val.c_str(), nullptr))); }
+    else if (key == "dwellTime") { dwellTime_ = std::max(0.5f, std::min(5.0f, std::strtof(val.c_str(), nullptr))); }
     else if (key == "partyMode") partyMode_ = val == "1";
     else if (key == "axisX") axisX_ = val == "1";
     else if (key == "axisY") axisY_ = val == "1";
@@ -883,6 +884,7 @@ void EngineHost::saveSettings() {
   std::fprintf(f, "distance=%.0f\n", distance_);
   std::fprintf(f, "detail=%d\n", detailLevel_);
   std::fprintf(f, "musicVolume=%.2f\n", musicVolume_);
+  std::fprintf(f, "dwellTime=%.1f\n", dwellTime_);
   std::fprintf(f, "partyMode=%d\n", partyMode_ ? 1 : 0);
   std::fprintf(f, "axisX=%d\n", axisX_ ? 1 : 0);
   std::fprintf(f, "axisY=%d\n", axisY_ ? 1 : 0);
@@ -1107,6 +1109,7 @@ void EngineHost::enterScreen(UiScreen screen) {
     bkDistance_ = distance_;
     bkDetailLevel_ = detailLevel_;
     bkMusicVolume_ = musicVolume_;
+    bkDwellTime_ = dwellTime_;
     bkPartyMode_ = partyMode_;
     bkAxisX_ = axisX_;
     bkAxisY_ = axisY_;
@@ -1116,6 +1119,7 @@ void EngineHost::enterScreen(UiScreen screen) {
     for (int i = 0; i < 4; ++i) bkTeamColors_[i] = teamColors_[i];
   }
   screen_ = screen;
+  activeSlider_.clear();
   pressedRegion_.clear();
   statusMessage_.clear();
   statusTimer_ = 0.0;
@@ -1258,7 +1262,7 @@ bool EngineHost::activateRegion(const std::string& id) {
     username_ = "Infinity Fan";
     distance_ = 192; renderDistance_ = 192;
     detailLevel_ = 2; detail_ = 2;
-    musicVolume_ = 0.5f; partyMode_ = false;
+    musicVolume_ = 0.5f; dwellTime_ = 1.0f; partyMode_ = false;
     ieAudioSetMusicVolume(musicVolume_);
     axisX_ = axisY_ = false;
     showMs_ = true; billboards_ = true; zoomBlur_ = true;
@@ -1451,7 +1455,7 @@ void EngineHost::goBackScreen() {
         username_ = bkUsername_;
         distance_ = bkDistance_; renderDistance_ = bkDistance_;
         detailLevel_ = bkDetailLevel_; detail_ = bkDetailLevel_;
-        musicVolume_ = bkMusicVolume_; partyMode_ = bkPartyMode_;
+        musicVolume_ = bkMusicVolume_; dwellTime_ = bkDwellTime_; partyMode_ = bkPartyMode_;
         axisX_ = bkAxisX_; axisY_ = bkAxisY_;
         showMs_ = bkShowMs_; billboards_ = bkBillboards_; zoomBlur_ = bkZoomBlur_;
         for (int i = 0; i < 4; ++i) teamColors_[i] = bkTeamColors_[i];
@@ -1468,6 +1472,7 @@ void EngineHost::goBackScreen() {
       detailLevel_ = bkDetailLevel_;
       detail_ = bkDetailLevel_;
       musicVolume_ = bkMusicVolume_;
+      dwellTime_ = bkDwellTime_;
       partyMode_ = bkPartyMode_;
       axisX_ = bkAxisX_;
       axisY_ = bkAxisY_;
@@ -1628,9 +1633,21 @@ bool EngineHost::onPointerEvent(float x, float y, int phase) {
     pressedRegion_ = hit();
     pointerDragged_ = false;
     pointerStartScroll_ = briefingScroll_;
+    if (screen_ == UiScreen::Settings && colorPickerIndex_ < 0 &&
+        (pressedRegion_ == "row:distance" || pressedRegion_ == "row:detail" ||
+         pressedRegion_ == "row:musicVolume" || pressedRegion_ == "row:dwellTime")) {
+      activeSlider_ = pressedRegion_;
+      updateSliderFromX(activeSlider_, dx);
+      return true;
+    }
+    activeSlider_.clear();
     return true;
   }
   if (phase == 1) {
+    if (!activeSlider_.empty()) {
+      updateSliderFromX(activeSlider_, dx);
+      return true;
+    }
     if (screen_ == UiScreen::Briefing && dx < 552.0f && dy > 100.0f) {
       const float dyTotal = pointerDownY_ - dy;
       if (std::fabs(dyTotal) > 10.0f) {
@@ -1649,6 +1666,12 @@ bool EngineHost::onPointerEvent(float x, float y, int phase) {
     return true;
   }
   if (phase == 2) {
+    if (!activeSlider_.empty()) {
+      activeSlider_.clear();
+      pressedRegion_.clear();
+      pointerDragged_ = false;
+      return true;
+    }
     if (pointerDragged_) {
       pointerDragged_ = false;
       pressedRegion_.clear();
@@ -1715,6 +1738,31 @@ void EngineHost::cycleAimbot() {
   aimbotId_ = avail[(cur + 1) % avail.size()]->id;
   applyAimbotToGame();
   saveSettings();
+}
+
+void EngineHost::updateSliderFromX(const std::string& id, float lx) {
+  if (id.empty()) return;
+  // Settings left panel slider track: tx = valueRight(532) - 240 - 74 = 218,
+  // width 240 logical (matches drawSliderRow).
+  const float tx = 218.0f, tw = 240.0f;
+  const float frac = clampf((lx - tx) / tw, 0.0f, 1.0f);
+  if (id == "row:distance") {
+    const float v = std::round(128.0f + frac * (512.0f - 128.0f));
+    distance_ = clampf(v, 128.0f, 512.0f);
+    renderDistance_ = distance_;
+  } else if (id == "row:detail") {
+    detailLevel_ = std::max(0, std::min(4, static_cast<int>(std::lround(frac * 4.0f))));
+    detail_ = detailLevel_;
+  } else if (id == "row:musicVolume") {
+    musicVolume_ = clampf(std::round(frac * 20.0f) / 20.0f, 0.0f, 1.0f);
+    ieAudioSetMusicVolume(musicVolume_);
+  } else if (id == "row:dwellTime") {
+    dwellTime_ = clampf(std::round((0.5f + frac * 4.5f) * 10.0f) / 10.0f, 0.5f, 5.0f);
+  } else {
+    return;
+  }
+  paintMenu();
+  renderer_.setHudImage(hudImage_);
 }
 
 void EngineHost::loadScores() {
@@ -4548,8 +4596,8 @@ void EngineHost::paintMenu() {
         const float fs = std::max(14.0f, std::min(18.0f, rowH * 0.31f));
         const float labelX = leftX + 20, valueRight = leftX + leftW - 20;
         float y = colY + 22 + 34;
-        // VR Dwell Time slider (0.5..5 s, static 1.0 s default display).
-        drawSliderRow(labelX, y, valueRight, leftW, "VR Dwell Time", 1.0f, 0.5f, 5.0f, "1.0 s", "row:dwellTime", fs);
+        // VR Dwell Time slider (0.5..5 s, persisted like Web Options.dwellTime).
+        drawSliderRow(labelX, y, valueRight, leftW, "VR Dwell Time", dwellTime_, 0.5f, 5.0f, oneDecimal(dwellTime_), "row:dwellTime", fs);
         y += rowH;
         drawCheckRow(labelX, y, valueRight, "Invert X axis", axisX_, "row:axisX", fs,
                      std::max(18.0f, std::min(24.0f, rowH * 0.42f)));

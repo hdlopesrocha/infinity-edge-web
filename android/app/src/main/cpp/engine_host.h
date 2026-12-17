@@ -177,6 +177,7 @@ class EngineHost {
   void beginPrompt(const std::string& action, const std::string& title, const std::string& initial, int maxLen);
   void startPromptForRegion(const std::string& id);
   void cycleAimbot();
+  void updateSliderFromX(const std::string& id, float lx);
   const AimbotPreset* currentAimbot() const;
   bool aimbotOwned(const std::string& id) const;
   void applyAimbotToGame();
@@ -247,6 +248,9 @@ class EngineHost {
   // Settings screen state (mirrors the Web Options model).
   int settingsTab_ = 0;
   int colorPickerIndex_ = -1;
+  float dwellTime_ = 1.0f;
+  float bkDwellTime_ = 1.0f;
+  std::string activeSlider_;
   std::string username_ = "Infinity Fan";
   float distance_ = 192.0f;
   int detailLevel_ = 2;
