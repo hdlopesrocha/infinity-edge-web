@@ -334,7 +334,7 @@ simulation (it fails if the guest's HUD speed does not rise). Screenshots of
 the lobby and of the guest's match are written to `/tmp/opencode/shots`
 (override with `MP_E2E_SHOTS`).
 
-### Native Android parity (1.1.10)
+### Native Android parity (1.1.13)
 
 The Android app implements the same browser-room protocol natively with
 `MpClient.kt` + `MpCrypto.kt` + `MpProtocol.kt` and libdatachannel + mbedTLS
@@ -342,7 +342,8 @@ The Android app implements the same browser-room protocol natively with
 with `tools/prepare-android-webrtc.mjs`). It supports host-node joining of
 open and password-protected browser rooms (offer comment, NIP-04 answer/ICE,
 P-256 certificate + BIP-340 channel auth, PBKDF2/AES-GCM sealing), the waiting
-room (roster, teams, bots, chat, mic, bets), following PLAY into the shared
+room (roster with team filter chips and anchored picker dropdowns for
+player/bot teams and bot AI brains, teams, bots, chat, mic, bets), following PLAY into the shared
 `NetGame` renderer, dedicated-server rooms, and native hosting (create room,
 heartbeat, offer pool, waiting-room state/chat/bot edits/teams/mic/bets, PLAY
 streaming the shared C++ `ie::Game` through `MatchStream`, per-guest HILocal
@@ -363,9 +364,8 @@ Verified on the Android emulator with a headless Chrome guest (transport close
 → `mp host: guest … reconnected as ship 1`; drop button → `dropped 1 missing
 guest(s)` and resume). The native-guest reconnect path (`reconnectGuest` +
 `updateNet` rejoin) is implemented symmetrically but was not independently
-exercised end-to-end. Known differences: host bot editing uses inline
-team/AI/remove chips rather than the Web dropdown overlay; the local emulator
-host→browser validation used a coturn relay via the `iceServers` preference
+exercised end-to-end. Known differences: the local emulator host→browser
+validation used a coturn relay via the `iceServers` preference
 because of emulator NAT; audible voice and live bet payouts were not verified.
 
 `tools/room-e2e.mjs` focuses on the waiting room and uses **real input** only

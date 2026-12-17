@@ -1471,7 +1471,7 @@ bool EngineHost::loadRosterForLevel(const std::string& levelKey) {
   briefingRoster_.clear();
   briefingSave_.clear();
   briefingScoreType_.clear();
-  briefingFilter_ = 0;
+  briefingFilterTeam_.clear();
   std::string text;
   if (assets_.readText("assets/levels/" + level->file, &text)) {
     try {
@@ -1548,7 +1548,7 @@ void EngineHost::openBriefing(const std::string& levelKey) {
     startLevel("background", true);
   }
   if (!loadRosterForLevel(levelKey)) return;
-  briefingFilter_ = 1;
+  briefingFilterTeam_ = "team1";
   briefingScroll_ = 0;
   enterScreen(UiScreen::Briefing);
 }
@@ -1605,6 +1605,11 @@ void EngineHost::enterScreen(UiScreen screen) {
     bkBillboards_ = billboards_;
     bkZoomBlur_ = zoomBlur_;
     for (int i = 0; i < 4; ++i) bkTeamColors_[i] = teamColors_[i];
+  }
+  if (screen == UiScreen::Room && screen_ != UiScreen::Room) {
+    mpRosterFilter_ = "team1";
+    roomPickKind_ = 0;
+    roomPickIndex_ = 0;
   }
   screen_ = screen;
   activeSlider_.clear();
@@ -1849,14 +1854,9 @@ bool EngineHost::activateRegion(const std::string& id) {
     paintMenu(); renderer_.setHudImage(hudImage_);
     return true;
   }
-  if (id.rfind("briefing-filter:", 0) == 0) {
-    briefingFilter_ = std::atoi(id.c_str() + 16);
-    paintMenu(); renderer_.setHudImage(hudImage_);
-    return true;
-  }
   if (id.rfind("roster-filter:", 0) == 0) {
     const std::string f = id.substr(14);
-    briefingFilter_ = f == "team1" ? 1 : f == "team2" ? 2 : 0;
+    briefingFilterTeam_ = f == "all" ? std::string() : f;
     briefingScroll_ = 0;
     paintMenu(); renderer_.setHudImage(hudImage_);
     return true;
@@ -1965,16 +1965,69 @@ bool EngineHost::activateRegion(const std::string& id) {
   if (id.rfind("room-team:", 0) == 0) {
     const int idx = std::atoi(id.substr(10).c_str());
     if ((mpHost_ || idx == mpMeIndex_) && idx >= 0 && idx < static_cast<int>(mpPlayers_.size())) {
-      const std::string cur = mpPlayers_[static_cast<size_t>(idx)].team;
-      std::vector<std::string> opts;
-      opts.push_back("");
-      for (const auto& t : mpTeams_) opts.push_back(t);
-      int at = 0;
-      for (size_t i = 0; i < opts.size(); ++i) if (opts[i] == cur) at = static_cast<int>(i);
-      const std::string next = opts[(at + 1) % opts.size()];
-      if (mpHost_) ieandroid::mpHostSetTeam(idx, next);
-      else ieandroid::mpSetTeam(next);
+      roomPickKind_ = 1;
+      roomPickIndex_ = idx;
+      paintMenu();
+      renderer_.setHudImage(hudImage_);
     }
+    return true;
+  }
+  if (id == "room-pick-cancel") {
+    roomPickKind_ = 0;
+    roomPickIndex_ = 0;
+    paintMenu();
+    renderer_.setHudImage(hudImage_);
+    return true;
+  }
+  if (id == "room-filter:all" || id.rfind("room-filter:", 0) == 0) {
+    mpRosterFilter_ = id == "room-filter:all" ? std::string() : id.substr(12);
+    paintMenu();
+    renderer_.setHudImage(hudImage_);
+    return true;
+  }
+  if (id.rfind("room-opt:", 0) == 0) {
+    // room-opt:<kind>:<botOrPlayerIndex>:<optionIndex>
+    const int kind = std::atoi(id.c_str() + 9);
+    const size_t c1 = id.find(':', 9);
+    const size_t c2 = c1 == std::string::npos ? std::string::npos : id.find(':', c1 + 1);
+    if (c1 != std::string::npos && c2 != std::string::npos) {
+      const int idx = std::atoi(id.substr(9, c1 - 9).c_str());
+      const int opt = std::atoi(id.substr(c2 + 1).c_str());
+      if (kind == 1 && idx >= 0 && idx < static_cast<int>(mpPlayers_.size())) {
+        std::string value;
+        if (opt > 0 && opt - 1 < static_cast<int>(mpTeams_.size())) value = mpTeams_[static_cast<size_t>(opt - 1)];
+        if (mpHost_) ieandroid::mpHostSetTeam(idx, value);
+        else ieandroid::mpSetTeam(value);
+      } else if (kind == 2) {
+        int cur = 0;
+        for (auto& e : briefingRoster_) {
+          if (e.you) continue;
+          if (cur++ == idx) {
+            if (opt >= 0 && opt < static_cast<int>(mpTeams_.size())) e.team = mpTeams_[static_cast<size_t>(opt)];
+            break;
+          }
+        }
+        syncHostBots();
+      } else if (kind == 3) {
+        int cur = 0;
+        for (auto& e : briefingRoster_) {
+          if (e.you) continue;
+          if (cur++ == idx) {
+            if (opt >= 0 && opt < kBotAiCount) {
+              e.aiAction = kBotAiIds[opt];
+              e.aiLabel = kBotAiLabels[opt];
+            }
+            break;
+          }
+        }
+        syncHostBots();
+      }
+    }
+    roomPickKind_ = 0;
+    roomPickIndex_ = 0;
+    refreshServiceState();
+    paintMenu();
+    renderer_.setHudImage(hudImage_);
     return true;
   }
   if (id.rfind("room-kick:", 0) == 0) {
@@ -2002,36 +2055,17 @@ bool EngineHost::activateRegion(const std::string& id) {
     return true;
   }
   if (id.rfind("room-bot-team:", 0) == 0 && mpHost_) {
-    const int idx = std::atoi(id.substr(14).c_str());
-    int curIdx = 0;
-    for (auto& e : briefingRoster_) {
-      if (e.you) continue;
-      if (curIdx++ == idx) {
-        std::string cur = e.team;
-        int at = 0;
-        for (size_t i = 0; i < mpTeams_.size(); ++i) if (mpTeams_[i] == cur) at = static_cast<int>(i);
-        e.team = mpTeams_.empty() ? "team1" : mpTeams_[(at + 1) % mpTeams_.size()];
-        break;
-      }
-    }
-    syncHostBots(); paintMenu(); renderer_.setHudImage(hudImage_);
+    roomPickKind_ = 2;
+    roomPickIndex_ = std::atoi(id.substr(14).c_str());
+    paintMenu();
+    renderer_.setHudImage(hudImage_);
     return true;
   }
   if (id.rfind("room-bot-ai:", 0) == 0 && mpHost_) {
-    const int idx = std::atoi(id.substr(12).c_str());
-    int curIdx = 0;
-    for (auto& e : briefingRoster_) {
-      if (e.you) continue;
-      if (curIdx++ == idx) {
-        int cur = 0;
-        for (int i = 0; i < kBotAiCount; ++i) if (e.aiAction == kBotAiIds[i]) cur = i;
-        const int next = (cur + 1) % kBotAiCount;
-        e.aiAction = kBotAiIds[next];
-        e.aiLabel = kBotAiLabels[next];
-        break;
-      }
-    }
-    syncHostBots(); paintMenu(); renderer_.setHudImage(hudImage_);
+    roomPickKind_ = 3;
+    roomPickIndex_ = std::atoi(id.substr(12).c_str());
+    paintMenu();
+    renderer_.setHudImage(hudImage_);
     return true;
   }
   if (id.rfind("room-bot-remove:", 0) == 0 && mpHost_) {
@@ -2269,6 +2303,13 @@ void EngineHost::goBackScreen() {
 }
 
 bool EngineHost::handleBack() {
+  if (screen_ == UiScreen::Room && roomPickKind_ != 0) {
+    roomPickKind_ = 0;
+    roomPickIndex_ = 0;
+    paintMenu();
+    renderer_.setHudImage(hudImage_);
+    return true;
+  }
   if (colorPickerIndex_ >= 0) {
     colorPickerIndex_ = -1;
     paintMenu();
@@ -5798,10 +5839,14 @@ void EngineHost::paintMenu() {
     return p.text(str, x, yCenter - size * 0.5f, size, r, g, b, a, align, shadow, bold);
   };
   auto teamColorOf = [&](const std::string& team) -> std::array<uint8_t, 3> {
-    if (team == "team2") return {255, 0, 0};
-    if (team == "team3") return {77, 217, 255};
-    if (team == "team4") return {255, 140, 230};
-    return {64, 224, 208};
+    int idx = 0;
+    if (team == "team2") idx = 1;
+    else if (team == "team3") idx = 2;
+    else if (team == "team4") idx = 3;
+    const uint32_t c = teamColors_[idx];
+    return {static_cast<uint8_t>((c >> 16) & 0xff),
+            static_cast<uint8_t>((c >> 8) & 0xff),
+            static_cast<uint8_t>(c & 0xff)};
   };
   auto teamNameOf = [](const std::string& team) -> std::string {
     if (team.rfind("team", 0) == 0 && team.size() > 4) return "Team " + team.substr(4);
@@ -6070,9 +6115,15 @@ void EngineHost::paintMenu() {
       for (int i = 0; i < totalEntries; ++i) {
         const auto& e = briefingRoster_[static_cast<size_t>(i)];
         if (std::find(teams.begin(), teams.end(), e.team) == teams.end()) teams.push_back(e.team);
-        const bool show = briefingFilter_ == 0 || (briefingFilter_ == 1 && e.team == "team1") ||
-                          (briefingFilter_ == 2 && e.team == "team2");
-        if (show) visibleIdx.push_back(i);
+      }
+      std::sort(teams.begin(), teams.end());
+      if (!briefingFilterTeam_.empty() &&
+          std::find(teams.begin(), teams.end(), briefingFilterTeam_) == teams.end()) {
+        briefingFilterTeam_.clear();
+      }
+      for (int i = 0; i < totalEntries; ++i) {
+        const auto& e = briefingRoster_[static_cast<size_t>(i)];
+        if (briefingFilterTeam_.empty() || e.team == briefingFilterTeam_) visibleIdx.push_back(i);
       }
       textMid("ROSTER \xE2\x80\xA2 " + std::to_string(visibleIdx.size()) + "/" + std::to_string(totalEntries),
               leftX + 20, colY + 22 + 4, 19, 255, 255, 255, 255, 0, false, true);
@@ -6091,11 +6142,10 @@ void EngineHost::paintMenu() {
           addRegion(id, fx, fy, w, 20);
           fx += w + 6;
         };
-        chip("roster-filter:all", "ALL", {accent[0], accent[1], accent[2]}, briefingFilter_ == 0);
-        for (size_t i = 0; i < teams.size() && i < 2; ++i) {
-          const auto c = teamColorOf(teams[i]);
-          chip("roster-filter:" + teams[i], teamNameOf(teams[i]), c,
-               briefingFilter_ == static_cast<int>(i) + 1);
+        chip("roster-filter:all", "ALL", {accent[0], accent[1], accent[2]}, briefingFilterTeam_.empty());
+        for (const auto& t : teams) {
+          const auto c = teamColorOf(t);
+          chip("roster-filter:" + t, teamNameOf(t), c, briefingFilterTeam_ == t);
         }
       }
       const int rowCount = std::max(1, static_cast<int>(visibleIdx.size()) + 1);
@@ -6806,14 +6856,55 @@ void EngineHost::paintMenu() {
       p.strokeRect(leftX, colY + 58, leftW, 360, accent[0], accent[1], accent[2], 55);
       textMid("PLAYERS  " + std::to_string(mpPlayers_.size()) + "/" + std::to_string(mpMaxPlayers_),
               leftX + 14, colY + 78, 13, 255, 255, 255, 220, 0, false, true);
+      std::vector<std::string> roomTeamsPresent;
+      for (const auto& pl : mpPlayers_) {
+        const std::string t = pl.team.empty() ? "team1" : pl.team;
+        if (std::find(roomTeamsPresent.begin(), roomTeamsPresent.end(), t) == roomTeamsPresent.end())
+          roomTeamsPresent.push_back(t);
+      }
+      for (const auto& b : mpBots_) {
+        const std::string t = b.team.empty() ? "team1" : b.team;
+        if (std::find(roomTeamsPresent.begin(), roomTeamsPresent.end(), t) == roomTeamsPresent.end())
+          roomTeamsPresent.push_back(t);
+      }
+      std::sort(roomTeamsPresent.begin(), roomTeamsPresent.end());
+      if (!mpRosterFilter_.empty() &&
+          std::find(roomTeamsPresent.begin(), roomTeamsPresent.end(), mpRosterFilter_) == roomTeamsPresent.end()) {
+        mpRosterFilter_.clear();
+      }
+      {
+        float fx = leftX + 116;
+        const float fy = colY + 68;
+        auto chip = [&](const std::string& id, const std::string& label,
+                        const std::array<uint8_t, 3>& c, bool active) {
+          const float w = p.measureText(label, 10) + 14;
+          if (fx + w > leftX + leftW - 8) return;
+          p.fillRect(fx, fy, w, 18, active ? c[0] : 10, active ? c[1] : 14, active ? c[2] : 22,
+                     active ? 80 : 170);
+          p.strokeRect(fx, fy, w, 18, c[0], c[1], c[2], active ? 220 : 80);
+          textMid(label, fx + w / 2, fy + 9 + 1, 10, active ? c[0] : 255, active ? c[1] : 255,
+                  active ? c[2] : 255, active ? 255 : 170, 1, false, true);
+          addRegion(id, fx, fy, w, 18);
+          fx += w + 4;
+        };
+        chip("room-filter:all", "ALL", {accent[0], accent[1], accent[2]}, mpRosterFilter_.empty());
+        for (const auto& t : roomTeamsPresent) {
+          const auto c = teamColorOf(t);
+          chip("room-filter:" + t, teamNameOf(t), c, mpRosterFilter_ == t);
+        }
+      }
       float py = colY + 98;
       if (mpPlayers_.empty()) {
         textMid(mpError_.empty() ? "connecting to room\xE2\x80\xA6" : "no roster",
                 leftX + 14, py + 6, 13, 255, 255, 255, 150, 0, false, false);
         py += 24;
       }
-      for (size_t i = 0; i < mpPlayers_.size() && i < 8; ++i) {
+      int shownPlayers = 0;
+      for (size_t i = 0; i < mpPlayers_.size(); ++i) {
         const auto& pl = mpPlayers_[i];
+        const std::string pteam = pl.team.empty() ? "team1" : pl.team;
+        if (!mpRosterFilter_.empty() && pteam != mpRosterFilter_) continue;
+        if (shownPlayers++ >= 8) break;
         const bool me = static_cast<int>(i) == mpMeIndex_;
         if (me) {
           p.fillRect(leftX + 6, py - 14, leftW - 12, 34, accent[0], accent[1], accent[2], 26);
@@ -6844,8 +6935,17 @@ void EngineHost::paintMenu() {
         }
         py += 38;
       }
+      if (shownPlayers == 0 && !mpPlayers_.empty()) {
+        textMid("no pilots on this team", leftX + 16, py, 12, 255, 255, 255, 130, 0, false, false);
+        py += 22;
+      }
       // Bots list (host edits the same roster the match applies on PLAY).
-      if (!mpBots_.empty() || mpHost_) {
+      bool anyBotMatch = false;
+      for (const auto& b : mpBots_) {
+        const std::string bt = b.team.empty() ? "team1" : b.team;
+        if (mpRosterFilter_.empty() || bt == mpRosterFilter_) { anyBotMatch = true; break; }
+      }
+      if ((!mpBots_.empty() && anyBotMatch) || mpHost_) {
         py += 2;
         textMid("BOTS", leftX + 14, py + 4, 11, 255, 255, 255, 150, 0, false, true);
         if (mpHost_) {
@@ -6855,8 +6955,12 @@ void EngineHost::paintMenu() {
           addRegion("room-bot-add", leftX + leftW - 104, py - 7, 90, 22);
         }
         py += 18;
-        for (size_t i = 0; i < mpBots_.size() && py < colY + 398 && i < 7; ++i) {
+        int shownBots = 0;
+        for (size_t i = 0; i < mpBots_.size() && py < colY + 398; ++i) {
           const auto& bot = mpBots_[i];
+          const std::string bteam = bot.team.empty() ? "team1" : bot.team;
+          if (!mpRosterFilter_.empty() && bteam != mpRosterFilter_) continue;
+          if (shownBots++ >= 7) break;
           const std::string aiLabel = botAiLabelFor(bot.ai.c_str());
           textMid(bot.name.substr(0, 12), leftX + 18, py, 11, 255, 255, 255, 190, 0, false, true);
           if (mpHost_) {
@@ -7008,6 +7112,61 @@ void EngineHost::paintMenu() {
     default: break;
   }
   paintChrome(primaryLabel, primaryId);
+
+  // Room roster picker dropdown (Web RoomUi.paintPickDropdown): floats over
+  // the room content and lets the host/guest pick a player team, bot team or
+  // bot AI brain directly instead of cycling.
+  if (screen_ == UiScreen::Room && roomPickKind_ != 0) {
+    std::vector<std::string> optVals, optLabels;
+    if (roomPickKind_ == 1) {
+      optVals.push_back("");
+      optLabels.push_back("auto");
+      for (const auto& t : mpTeams_) { optVals.push_back(t); optLabels.push_back(teamNameOf(t)); }
+    } else if (roomPickKind_ == 2) {
+      for (const auto& t : mpTeams_) { optVals.push_back(t); optLabels.push_back(teamNameOf(t)); }
+    } else if (roomPickKind_ == 3) {
+      for (int i = 0; i < kBotAiCount; ++i) { optVals.push_back(kBotAiIds[i]); optLabels.push_back(kBotAiLabels[i]); }
+    }
+    if (!optVals.empty()) {
+      const std::string anchorId = roomPickKind_ == 1
+          ? "room-team:" + std::to_string(roomPickIndex_)
+          : roomPickKind_ == 2 ? "room-bot-team:" + std::to_string(roomPickIndex_)
+                               : "room-bot-ai:" + std::to_string(roomPickIndex_);
+      UiRegion anchor{};
+      bool haveAnchor = false;
+      for (const auto& r : regions_) if (r.id == anchorId) { anchor = r; haveAnchor = true; break; }
+      const float rowH = 26.0f;
+      float w = 180.0f;
+      for (const auto& lab : optLabels) w = std::max(w, p.measureText(lab, 13) + 36.0f);
+      const float h = static_cast<float>(optVals.size()) * rowH + 8.0f;
+      float x = haveAnchor ? anchor.x : 200.0f;
+      float y = haveAnchor ? anchor.y + anchor.h + 2.0f : 220.0f;
+      if (x + w > 1120.0f) x = 1120.0f - w;
+      if (x < 4.0f) x = 4.0f;
+      if (y + h > 712.0f) y = std::max(4.0f, (haveAnchor ? anchor.y : 220.0f) - h - 2.0f);
+      p.fillRect(0, 0, 1280, 720, 0, 0, 0, 70);
+      addRegion("room-pick-cancel", 0, 0, 1280, 720);
+      p.fillRect(x, y, w, h, 7, 13, 21, 248);
+      p.strokeRect(x, y, w, h, accent[0], accent[1], accent[2], 170);
+      std::string cur;
+      if (roomPickKind_ == 1 && roomPickIndex_ >= 0 && roomPickIndex_ < static_cast<int>(mpPlayers_.size()))
+        cur = mpPlayers_[static_cast<size_t>(roomPickIndex_)].team;
+      else if (roomPickKind_ == 2 && roomPickIndex_ >= 0 && roomPickIndex_ < static_cast<int>(mpBots_.size()))
+        cur = mpBots_[static_cast<size_t>(roomPickIndex_)].team;
+      else if (roomPickKind_ == 3 && roomPickIndex_ >= 0 && roomPickIndex_ < static_cast<int>(mpBots_.size()))
+        cur = mpBots_[static_cast<size_t>(roomPickIndex_)].ai;
+      for (size_t i = 0; i < optVals.size(); ++i) {
+        const float ry = y + 4.0f + static_cast<float>(i) * rowH;
+        const bool selected = optVals[i] == cur;
+        if (selected) p.fillRect(x + 4, ry, w - 8, rowH, accent[0], accent[1], accent[2], 40);
+        textMid(optLabels[i], x + 14, ry + rowH * 0.5f + 1, 13,
+                selected ? accent[0] : 255, selected ? accent[1] : 255, selected ? accent[2] : 255,
+                selected ? 255 : 220, 0, false, selected);
+        addRegion("room-opt:" + std::to_string(roomPickKind_) + ":" + std::to_string(roomPickIndex_) +
+                      ":" + std::to_string(i), x, ry, w, rowH);
+      }
+    }
+  }
 
   // Team colour palette modal (Web MenuUi.paintColorPicker).
   if (colorPickerIndex_ >= 0 && colorPickerIndex_ < 4) {

@@ -236,7 +236,8 @@ menus/HUD remain part of the engine rendering.
     mid-match network pause when a guest link drops (frozen simulation,
     "Waiting for <name>" overlay with a "Drop player & resume" button),
     suspended-slot reconnect via fresh offers/auth, and drop-missing; the
-    browser guest also has a symmetric reconnect path,
+    browser guest also has a symmetric reconnect path; roster team filter chips
+    and anchored picker dropdowns for player/bot teams and bot AI brains,
     offer-comment pool, host certificate/offer signatures, NIP-04 answer/ICE
     handling, auth-ack, roster/chat/team/bot-edit/mic/bet state broadcast, PLAY
     starts the local shared `ie::Game` and streams Scene/Snapshot/Events/Hud/
@@ -256,7 +257,7 @@ menus/HUD remain part of the engine rendering.
 - Launcher icon: adaptive + legacy mipmaps generated from the shared ship
   artwork (`res/mipmap-*/ic_launcher*`, `mipmap-anydpi-v26/*.xml`,
   `@color/ic_launcher_background`); manifest sets `android:icon` and
-  `android:roundIcon`. Version 1.1.12 (versionCode 17).
+  `android:roundIcon`. Version 1.1.13 (versionCode 18).
 
 ## Current limitations / untested configurations
 
@@ -273,8 +274,7 @@ menus/HUD remain part of the engine rendering.
   end-to-end. Known
   gaps: host back-to-lobby keeps the room/peers alive in-process (lobby
   `RETURN TO ROOM`, verified with a Chrome guest) but not across app restarts;
-  host bot editing uses inline team/AI/remove chips rather than the Web
-  dropdown overlay; audible voice playback/capture and physical-device LAN
+  audible voice playback/capture and physical-device LAN
   WebRTC without TURN were not verified (`-no-audio` emulator; mic
   permission/state and frame path tested); live Lightning bet payouts need a
   linked NWC wallet/LNURL and were not exercised. The Web app's WebXR/OpenXR

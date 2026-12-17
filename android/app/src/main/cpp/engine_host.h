@@ -386,7 +386,7 @@ class EngineHost {
   std::string briefingText_;
   std::string briefingSave_, briefingScoreType_;
   std::vector<BriefingEntry> briefingRoster_;
-  int briefingFilter_ = 0;  // 0 = all, 1 = team1, 2 = team2
+  std::string briefingFilterTeam_ = "";  // empty = all, else team id
   int briefingScroll_ = 0;
   int briefingMaxScroll_ = 0;
   int pointerStartScroll_ = 0;
@@ -466,6 +466,9 @@ class EngineHost {
   std::string mpRoomId_, mpHostPubkey_;
   std::string mpBetError_, mpPausedBy_, mpSettlement_;
   std::vector<std::string> mpTeams_;
+  std::string mpRosterFilter_ = "team1";
+  int roomPickKind_ = 0;  // 1 player-team, 2 bot-team, 3 bot-ai
+  int roomPickIndex_ = 0;
   std::vector<ServiceRoomPlayer> mpPlayers_;
   std::vector<ServiceRoomBot> mpBots_;
   std::vector<ServiceRoomChat> mpChat_;
