@@ -63,6 +63,7 @@ class VulkanRenderer {
     float zoomCenterX = 0.5f;
     float zoomCenterY = 0.5f;
     bool hasFocus = false;
+    int zoomSamples = 16;
     float focusRect[4] = {0.0f, 0.0f, 1.0f, 1.0f};  // top-left normalized
     float focusTint[3] = {64 / 255.0f, 224 / 255.0f, 208 / 255.0f};
     float focusFeather = 0.16f;
@@ -112,6 +113,7 @@ class VulkanRenderer {
   struct Stats {
     uint64_t draws = 0;
     uint64_t triangles = 0;
+    uint64_t pipelineSwitches = 0;
     uint64_t frameIndex = 0;
   };
   const Stats& stats() const { return stats_; }
@@ -342,5 +344,6 @@ class VulkanRenderer {
   float skyHsb_[3] = {0, 1, 1};
   float skyContrast_ = 1.0f;
   Stats stats_;
+  VkPipeline lastPipeline_ = VK_NULL_HANDLE;
   std::vector<VkFence> pendingFences_;
 };

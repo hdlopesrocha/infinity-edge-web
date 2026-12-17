@@ -82,9 +82,10 @@ billboards/plumes/glows/smoke → UI quad) with shared SPIR-V shaders and a
 |---|---:|---:|---:|---|
 | Main menu backdrop (post chain) | 36 | 27,435 | ~10-14 FPS | Full 6-stage post chain; software-painted menu at 4 Hz |
 | TT `tt-easy-01` countdown (post chain) | 37 | 7,877 | ~11-14 FPS | Sky/scene/bb + 4 half-res blur + 3 quarter-res flare + composite + straight HUD |
-| CTF `ctf-easy` countdown/combat (post chain) | 35-48 | 14,320-31,048 | ~10-13 FPS | Depth copy, smoke, flare, zoom blur under SwiftShader |
+| CTF `ctf-easy` countdown/combat (post chain, pre-LOD baseline) | 35-48 | 14,320-31,048 | ~10-13 FPS | Depth copy, smoke, flare, zoom blur under SwiftShader |
 | Native multiplayer `ctf-easy` (local `ie-server`, full post chain) | 42 | 38,327 | ~10-11 FPS | Synthetic remote scene from Scene/Snapshot frames, HUD from Hud frames (SPD 0-64, 10 teams) |
 | Stereo split-view VR `tt-easy-01` (two eyes, full post chain each) | 106 | 17,622 | ~10 FPS | Per-eye camera offset ±0.25 units, two composites into the swapchain (clear + LOAD pass), per-eye HUD; ~2x scene/post cost under SwiftShader |
+| CTF `ctf-easy` after LOD selection + fade + dynamic quality (1.1.9) | 34-83 | 2,385-6,687 | ~10 FPS | Default detail 2 selects asteroid LODs (`lod=1/0/0/1` observed); SwiftShader fill-bound so FPS unchanged; dynamic q downshifts 0→2 in ~9 s |
 
 Pre-post-chain baseline on the same emulator (single forward pass + UI quad,
 no offscreen targets, saved only for comparison) was 31-51 FPS for idle
@@ -111,10 +112,30 @@ pixel fill (4x pixels) rather than game logic. Verified lifecycle test:
 KEYCODE_HOME triggers `APP_CMD_TERM_WINDOW`, re-entering triggers
 `APP_CMD_INIT_WINDOW`; process keeps running and frame counter continues.
 
-Native instrumentation currently logs every 3 s:
-`fps=... cpu=...ms draws=... tris=... frame=... screen=...` (the `cpu` field is
-the smoothed frame interval, not a CPU-only breakdown). GPU timestamps,
-frame-time percentiles and per-pass timing are not implemented yet.
+Native instrumentation logs every 3 s:
+`fps=... frame=...ms p50=... p95=... p99=... work=...ms draws=... tris=...
+pipes=... vis=... cull=... lod=0/1/2/3 mem=...MB rtt=...ms q=... thermal=...
+screen=...`. `work` measures CPU time around tick + HUD/menu paint + Vulkan
+command submission; `pipes` counts pipeline bindings that actually switch
+pipelines in the frame; `vis`/`cull` come from the frustum pass; `lod` is the
+histogram of solid-model LOD draws; `mem` is `/proc/self/status` VmRSS; `rtt`
+is decoded from server `Pong` frames. `debug.ie.overlay` paints the same
+metrics over the live HUD. Frame-time percentiles are over the last 128
+frames. GPU timestamp queries and per-pass GPU timing are not implemented.
+
+Dynamic quality (1.1.9) evaluates each 3 s window against the selected
+profile's `targetFps` with hysteresis: slow p95 (> 1.5x budget) or thermal
+status >= MODERATE increments level after 2 windows; sustained headroom
+(< 1.1x budget) for 6 windows decrements; thermal >= SEVERE forces level 2
+and 30 FPS frame pacing. Level 0 = flare 0.45 + 16 zoom samples + 420 smoke
+particles; level 1 = flare 0.30 + 10 zoom samples + 300 particles; level 2 =
+no flare pass + 6 zoom samples + 180 particles + slower trail emission.
+Emulator validation (SwiftShader, 1280x640): log recorded
+`dynamic quality downshift -> level 1` after two slow 3 s windows then `level 2` after two more (~12 s of metrics after launch) with
+`p50/p95/p99=100.00ms`, `q=2`, `thermal=0`; overlay screenshot confirmed all
+fields render. SwiftShader remained ~10 FPS (fill-bound), so the quality
+steps are confirmed functionally, not as a speedup. Physical thermal
+throttling was not available on the emulator.
 
 Known native rendering approximations (measured visually, no numeric speed
 claim):
@@ -137,8 +158,9 @@ claim):
   obvious optimization candidate (e.g. cached glyph bitmaps / baked shadow
   atlas).
 - Clouds are generated from the shared Perlin noise port into seven 128x128
-  sprites; smoke uses a dummy 1x1 depth texture for its soft-particle fade
-  (no scene depth copy yet).
+  sprites; smoke soft-fades against the copied opaque scene depth target
+  (the Web `post.blitDepth` equivalent), and explosion debris/LOD/fade plus
+  Flag `Flag_color` overlay are implemented.
 
 ## Known renderer cost structure (from source audit)
 
@@ -168,3 +190,4 @@ DONT_CARE loads/stores, transient attachments, reduced-res effects).
 | 2026-12-17 | Native baseline recorded (emulator, 1280x640, SwiftShader) | menu / TT / CTF | — | 31-51 FPS idle scenes; 12-27 FPS CTF combat | Correctness baseline only; no hardware GPU claim |
 | 2026-12-17 | UI texture upload moved into frame command buffer; 8 MiB mapped dynamic vertex arena for effects; single UBO ring shifted 256 B per draw | all scenes | — | — | Structural optimization; no before/after device timing yet |
 | 2026-12-17 | Full shared post chain ported; HUD straight overlay; per-slot HUD version + single frame in flight; hidden-RGB alpha-0 cleanup in texture loader | all native scenes | idle scenes 31-51 FPS (pre post) | 10-14 FPS (post, SwiftShader 1280x640) | Correctness/flicker fix; software fill cost increased, hardware GPU unmeasured |
+| 2026-12-17 | Native model LOD selection/fade, Flag color overlay, debris fragments, metrics overlay, measured dynamic quality with thermal input (1.1.9) | CTF `ctf-easy` emulator | 14,320-31,048 tris counted, ~10-13 FPS | 2,385-6,687 tris counted, ~10 FPS; q=2 after two 3 s windows per level | Triangle count down at default detail 2; FPS unchanged under SwiftShader fill (no speedup claim); overlay/downshift verified |

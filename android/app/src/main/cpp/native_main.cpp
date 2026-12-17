@@ -1006,6 +1006,11 @@ Java_com_infinityedge_game_MainActivity_nativeSetOrientation(JNIEnv*, jobject,
   if (gHost) gHost->setOrientation(yaw, pitch, roll, tracking != JNI_FALSE);
 }
 
+extern "C" JNIEXPORT void JNICALL
+Java_com_infinityedge_game_MainActivity_nativeSetThermalStatus(JNIEnv*, jobject, jint status) {
+  if (gHost) gHost->setThermalStatus(static_cast<int>(status));
+}
+
 extern "C" void android_main(struct android_app* app) {
   app->onAppCmd = onAppCmd;
   gHost = std::make_unique<EngineHost>();
@@ -1023,7 +1028,6 @@ extern "C" void android_main(struct android_app* app) {
 
   double last = nowSeconds();
   double nextFrame = last;
-  const double targetFrame = 1.0 / 60.0;
   while (!app->destroyRequested) {
     int events = 0;
     android_poll_source* source = nullptr;
@@ -1048,7 +1052,7 @@ extern "C" void android_main(struct android_app* app) {
         last = now;
         if (dt > 0.1f) dt = 0.1f;
         gHost->renderIfReady(dt);
-        nextFrame = now + targetFrame;
+        nextFrame = now + (gHost ? gHost->targetFrameInterval() : (1.0 / 60.0));
       } else {
         usleep(1000);
       }

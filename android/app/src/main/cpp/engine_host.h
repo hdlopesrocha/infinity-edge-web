@@ -67,6 +67,11 @@ class EngineHost {
 
   VulkanRenderer& renderer() { return renderer_; }
   const VulkanRenderer& renderer() const { return renderer_; }
+  /** Android PowerManager thermal status (0 none .. 6 shutdown). */
+  void setThermalStatus(int status) { thermalStatus_ = std::max(0, std::min(6, status)); }
+  /** Frame pacing interval driven by thermal state (1/60 or 1/30). */
+  double targetFrameInterval() const { return thermalStatus_ >= 3 ? (1.0 / 30.0) : (1.0 / 60.0); }
+  int thermalStatus() const { return thermalStatus_; }
 
   // Text/diagnostics for the Compose settings Activity / debug overlay.
   std::string summary() const;
@@ -157,6 +162,14 @@ class EngineHost {
     float life = 650.0f;
     float elapsed = 0.0f;
   };
+  struct FragmentFx {
+    ie::Vec3 pos;
+    ie::Vec3 vel;
+    const ie::ModelData* model = nullptr;
+    float scale = 1.0f;
+    float life = 500.0f;
+    float elapsed = 0.0f;
+  };
   struct MenuIcon {
     std::string id;
     std::string label;
@@ -220,6 +233,13 @@ class EngineHost {
   void updateParty(float dtMs);
   void applyTeamColorsToGame();
   void partyPlayerColor(float out[3]) const;
+  int modelLodIndex(const ie::ModelData* md, float dist) const;
+  std::string solidModelName(const ie::ModelData* md, float dist) const;
+  std::string colorModelName(const ie::ModelData* md) const;
+  float distanceFade(float dist) const;
+  int smokeLimit() const;
+  void updateDynamicQuality();
+  void computeFramePercentiles();
   bool startNetGame();
   void stopNetGame(bool sendLeave);
   void netApplyScene(const std::vector<uint8_t>& payload);
@@ -274,6 +294,9 @@ class EngineHost {
   std::map<std::string, std::array<float, 3>> skyHsbTable_;
   float skyHsb_[3] = {0.0f, 1.0f, 1.0f};
   std::map<std::string, FlareCfg> flares_;
+  std::map<std::string, int> modelDetailCfg_;
+  std::map<std::string, int> modelLodCount_;
+  std::map<std::string, std::string> modelColorVariant_;
   std::map<std::string, std::string> voiceFiles_;
   std::map<std::string, std::string> voiceTexts_;
   float renderDistance_ = 192.0f;
@@ -287,6 +310,19 @@ class EngineHost {
   uint64_t frameCount_ = 0;
   float fps_ = 0.0f;
   float smoothedFrameMs_ = 16.67f;
+  std::vector<float> frameSamplesMs_;
+  float p50Ms_ = 0.0f, p95Ms_ = 0.0f, p99Ms_ = 0.0f;
+  float workEmaMs_ = 0.0f;
+  uint64_t lastDraws_ = 0, lastTris_ = 0, lastPipes_ = 0;
+  int lastVisible_ = 0, lastCulled_ = 0;
+  std::array<int, 4> lodCounts_{0, 0, 0, 0};
+  int thermalStatus_ = 0;
+  int qualityLevel_ = 0;
+  int slowWindows_ = 0, fastWindows_ = 0;
+  float rssMb_ = 0.0f;
+  int netRttMs_ = -1;
+  double netPingSentAt_ = -1.0;
+  bool debugOverlay_ = false;
   double hudTimer_ = 0.0;
   double logTimer_ = 0.0;
   ImageData hudImage_;
@@ -494,6 +530,7 @@ class EngineHost {
   std::vector<CloudBillboard> clouds_;
   std::vector<SmokeParticle> smoke_;
   std::vector<ExplosionFx> explosions_;
+  std::vector<FragmentFx> fragments_;
   uint32_t fxSeed_ = 0x13579bdfu;
   float gameTime_ = 0.0f;
   float shipSmokeAccum_ = 0.0f;

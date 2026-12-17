@@ -453,7 +453,16 @@ verified. Host back-to-lobby keeps the room and peer links alive for
 \code{RETURN TO ROOM} until explicit deletion or app restart. Party mode is a
 C++ port of \code{party.ts} fed by an Android \code{Visualizer} FFT bridge
 (with synthetic fallback) and team colours apply live to match teams; Settings
-Clear All wipes options, scores, ghosts and the custom soundtrack. Audible
+Clear All wipes options, scores, ghosts and the custom soundtrack. Rendering
+parity now includes Web-style model LOD selection and distance fade
+(Asteroid1--4 \code{\_lod1..3}), Flag \code{Flag\_color} overlay, debris
+fragments from shared explosion events and smoke soft-depth against the copied
+scene depth. The 3 s diagnostics log reports p50/p95/p99 frame times, CPU work,
+pipeline switches, visible/culled counts, LOD histogram, RSS, server RTT,
+dynamic quality level and Android thermal status; \code{debug.ie.overlay}
+paints a debug panel; measured dynamic quality (levels 0--2, hysteresis)
+adjusts flare/zoom samples/smoke budget/frame pacing and reacts to API 29+
+thermal status (GPU timestamps/ADPF remain future work). Audible
 voice and physical-device LAN WebRTC without TURN are untested, VR has a gyro
 stereo split-view path with per-eye HUD and touch mapping (no WebXR/OpenXR
 headset session), and live wallet/shop/payout payments and physical-device/audio

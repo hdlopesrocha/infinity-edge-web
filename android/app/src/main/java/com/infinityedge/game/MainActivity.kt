@@ -1,12 +1,15 @@
 package com.infinityedge.game
 
+import android.annotation.TargetApi
 import android.content.Context
 import android.content.Intent
 import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
+import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
 import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
@@ -32,6 +35,7 @@ class MainActivity : GameActivity(), SensorEventListener {
     private external fun nativeSetGamepad(lx: Float, ly: Float, rx: Float, ry: Float,
                                           rt: Float, buttons: Int, hatX: Float, hatY: Float)
     private external fun nativeSetOrientation(yaw: Float, pitch: Float, roll: Float, tracking: Boolean)
+    private external fun nativeSetThermalStatus(status: Int)
 
     private var sensorManager: SensorManager? = null
     private var rotationSensor: Sensor? = null
@@ -45,6 +49,7 @@ class MainActivity : GameActivity(), SensorEventListener {
     private var padRt = 0f
     private var padHatX = 0f
     private var padHatY = 0f
+    private var thermalListener: Any? = null
 
     init {
         System.loadLibrary("infinityedge")
@@ -72,11 +77,35 @@ class MainActivity : GameActivity(), SensorEventListener {
         GameServices.attachActivity(this)
         rotationSensor?.let { sensorManager?.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME) }
         pushGamepad()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) startThermalMonitoringQ()
     }
 
     override fun onPause() {
         sensorManager?.unregisterListener(this)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) stopThermalMonitoringQ()
         super.onPause()
+    }
+
+    private fun pushThermalStatus(status: Int) {
+        runCatching { nativeSetThermalStatus(status) }
+    }
+
+    @TargetApi(Build.VERSION_CODES.Q)
+    private fun startThermalMonitoringQ() {
+        val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return
+        stopThermalMonitoringQ()
+        val listener = PowerManager.OnThermalStatusChangedListener { status -> pushThermalStatus(status) }
+        thermalListener = listener
+        pm.addThermalStatusListener(listener)
+        pushThermalStatus(pm.currentThermalStatus)
+    }
+
+    @TargetApi(Build.VERSION_CODES.Q)
+    private fun stopThermalMonitoringQ() {
+        val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return
+        val listener = thermalListener as? PowerManager.OnThermalStatusChangedListener ?: return
+        pm.removeThermalStatusListener(listener)
+        thermalListener = null
     }
 
     @Deprecated("Deprecated in Java")

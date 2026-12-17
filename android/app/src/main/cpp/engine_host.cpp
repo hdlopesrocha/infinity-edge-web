@@ -921,6 +921,89 @@ void EngineHost::applyTeamColorsToGame() {
   }
 }
 
+int EngineHost::modelLodIndex(const ie::ModelData* md, float dist) const {
+  if (!md) return 0;
+  auto it = modelLodCount_.find(md->name);
+  const int n = it == modelLodCount_.end() ? 1 : std::max(1, it->second);
+  const float view = std::max(1.0f, renderDistance_);
+  int j = static_cast<int>(std::floor((3.0f * dist) / view + static_cast<float>(detail_)));
+  return std::max(0, std::min(n - 1, j));
+}
+
+std::string EngineHost::solidModelName(const ie::ModelData* md, float dist) const {
+  if (!md) return std::string();
+  const int j = modelLodIndex(md, dist);
+  if (j == 0) return md->name;
+  return md->name + "_lod" + std::to_string(j);
+}
+
+std::string EngineHost::colorModelName(const ie::ModelData* md) const {
+  if (!md) return std::string();
+  auto it = modelColorVariant_.find(md->name);
+  return it == modelColorVariant_.end() ? md->name : it->second;
+}
+
+float EngineHost::distanceFade(float dist) const {
+  return clampf((renderDistance_ - dist) / 32.0f, 0.0f, 1.0f);
+}
+
+int EngineHost::smokeLimit() const {
+  return qualityLevel_ <= 0 ? 420 : (qualityLevel_ == 1 ? 300 : 180);
+}
+
+void EngineHost::computeFramePercentiles() {
+  if (frameSamplesMs_.empty()) {
+    p50Ms_ = p95Ms_ = p99Ms_ = 0.0f;
+    return;
+  }
+  std::vector<float> sorted = frameSamplesMs_;
+  std::sort(sorted.begin(), sorted.end());
+  auto pick = [&](float q) {
+    const size_t idx = static_cast<size_t>(std::min<double>(sorted.size() - 1,
+        std::max<double>(0, std::round(q * (sorted.size() - 1)))));
+    return sorted[idx];
+  };
+  p50Ms_ = pick(0.50f);
+  p95Ms_ = pick(0.95f);
+  p99Ms_ = pick(0.99f);
+}
+
+void EngineHost::updateDynamicQuality() {
+  if (frameSamplesMs_.empty()) return;
+  const float targetFps = static_cast<float>(std::max(15, profile_.targetFps > 0 ? profile_.targetFps : 60));
+  const float budget = 1000.0f / targetFps;
+  if (thermalStatus_ >= 3) {
+    if (qualityLevel_ < 2) {
+      qualityLevel_ = 2;
+      slowWindows_ = fastWindows_ = 0;
+      LOGI("dynamic quality downshift -> level 2 (thermal=%d p95=%.1fms)", thermalStatus_, p95Ms_);
+    }
+    return;
+  }
+  const bool pressure = p95Ms_ > budget * 1.5f || thermalStatus_ >= 2;
+  const bool headroom = p95Ms_ > 0.0f && p95Ms_ < budget * 1.1f && thermalStatus_ <= 1;
+  if (pressure) {
+    ++slowWindows_;
+    fastWindows_ = 0;
+  } else if (headroom) {
+    ++fastWindows_;
+    slowWindows_ = 0;
+  } else {
+    slowWindows_ = fastWindows_ = 0;
+  }
+  if (slowWindows_ >= 2 && qualityLevel_ < 2) {
+    ++qualityLevel_;
+    slowWindows_ = fastWindows_ = 0;
+    LOGI("dynamic quality downshift -> level %d (p50=%.1f p95=%.1f p99=%.1f thermal=%d target=%d)",
+         qualityLevel_, p50Ms_, p95Ms_, p99Ms_, thermalStatus_, static_cast<int>(targetFps));
+  } else if (fastWindows_ >= 6 && qualityLevel_ > 0) {
+    --qualityLevel_;
+    slowWindows_ = fastWindows_ = 0;
+    LOGI("dynamic quality upshift -> level %d (p50=%.1f p95=%.1f p99=%.1f thermal=%d target=%d)",
+         qualityLevel_, p50Ms_, p95Ms_, p99Ms_, thermalStatus_, static_cast<int>(targetFps));
+  }
+}
+
 EngineHost::~EngineHost() { shutdown(); }
 
 bool EngineHost::init(AAssetManager* mgr, ANativeWindow* window, std::string* err) {
@@ -966,7 +1049,14 @@ bool EngineHost::init(AAssetManager* mgr, ANativeWindow* window, std::string* er
         };
         readFlares(m["engineFlares"], &cfg.engine);
         readFlares(m["colorFlares"], &cfg.color);
-        flares_[m["name"].asString()] = cfg;
+        const std::string mname = m["name"].asString();
+        flares_[mname] = cfg;
+        const int det = std::max(1, std::min(4, m["detail"].asInt(1)));
+        modelDetailCfg_[mname] = det;
+        const std::string dir = m["directory"].asString();
+        const size_t slash = dir.find_last_of('/');
+        const std::string base = slash == std::string::npos ? dir : dir.substr(slash + 1);
+        if (!base.empty()) modelDetailCfg_[base] = det;
       }
       for (const ie::Json& v : g["voices"].items()) {
         const std::string field = v["field"].asString();
@@ -1016,6 +1106,41 @@ bool EngineHost::init(AAssetManager* mgr, ANativeWindow* window, std::string* er
     }
   }
   if (!renderer_.hasModel("Sky1")) renderer_.preloadModel("Sky1", nullptr);
+  {
+    // Web RC loads each model's solid LODs (detail count from gameplay.json)
+    // and its optional _color variant. Models are separate JSON files here:
+    // <base>_lodN.json for solid LODs, <base>_color.json for the color pass.
+    std::set<std::string> bases;
+    for (const std::string& alias : models_.aliases()) {
+      const ie::ModelData* md = models_.get(alias);
+      if (md) bases.insert(md->name);
+    }
+    for (const std::string& base : bases) {
+      const bool hasBaseFile = assets_.exists("assets/models/" + base + ".json");
+      const bool hasColorFile = assets_.exists("assets/models/" + base + "_color.json");
+      int want = 1;
+      auto dit = modelDetailCfg_.find(base);
+      if (dit != modelDetailCfg_.end()) want = dit->second;
+      int count = 0;
+      if (hasBaseFile) {
+        for (int i = 0; i < want; ++i) {
+          const std::string name = i == 0 ? base : base + "_lod" + std::to_string(i);
+          if (i > 0 && !assets_.exists("assets/models/" + name + ".json")) break;
+          if (!renderer_.hasModel(name)) renderer_.preloadModel(name, nullptr);
+          if (renderer_.hasModel(name)) ++count;
+        }
+        if (hasColorFile) {
+          const std::string cname = base + "_color";
+          if (!renderer_.hasModel(cname)) renderer_.preloadModel(cname, nullptr);
+          if (renderer_.hasModel(cname)) modelColorVariant_[base] = cname;
+        }
+      } else if (renderer_.hasModel(base)) {
+        // Base has only Base_color.json, which loadModel("Base") resolves to.
+        count = 1;
+      }
+      modelLodCount_[base] = std::max(1, count);
+    }
+  }
   renderer_.preloadTexture("assets/textures/_hexagon.png");
   renderer_.preloadTexture("assets/textures/_flare1.png");
   renderer_.preloadTexture("assets/textures/_flare2.png");
@@ -1024,6 +1149,11 @@ bool EngineHost::init(AAssetManager* mgr, ANativeWindow* window, std::string* er
   hudImage_.height = 512;
   hudImage_.rgba.assign(static_cast<size_t>(hudImage_.width) * hudImage_.height * 4, 0);
 
+  // Optional performance overlay (debug builds / adb system property).
+  {
+    const std::string ov = systemProp("debug.ie.overlay");
+    debugOverlay_ = !ov.empty() && ov != "0" && ov != "off" && ov != "false" && ov != "none";
+  }
   // Optional direct-launch for testing/automation.
   const std::string prop = systemProp("debug.ie.level");
   if (!prop.empty() && levels_.get(prop)) {
@@ -1288,6 +1418,7 @@ void EngineHost::startLevel(const std::string& key, bool menuBackground) {
   clouds_.clear();
   smoke_.clear();
   explosions_.clear();
+  fragments_.clear();
   loadLevelDecor(key);
   accumulator_ = 0.0;
   gameFrozen_ = false;
@@ -2498,13 +2629,19 @@ void EngineHost::drawGhost() {
   if (ghostCursor_ >= bestGhostRecords_.size()) return;
   const GhostRecord& gr = bestGhostRecords_[ghostCursor_];
   if (gr.timeMs > time + 1500.0f) return;
+  const float dx = gr.pos.x - lastCam_.pos[0], dy = gr.pos.y - lastCam_.pos[1],
+              dz = gr.pos.z - lastCam_.pos[2];
+  const float dist = std::sqrt(dx * dx + dy * dy + dz * dz);
+  const float fade = distanceFade(dist);
+  if (fade <= 0.001f) return;
   DrawModelParams p{};
   mat4Compose(p.world, gr.pos, gr.rot, sel->scale);
   p.emissive[0] = 0.2f; p.emissive[1] = 0.2f; p.emissive[2] = 0.2f;
-  p.alpha = 0.5f;
+  p.alpha = 0.5f * fade;
   p.light = true;
   p.mode = 1;
-  if (renderer_.hasModel(sel->model->name)) renderer_.drawModel(sel->model->name, p);
+  const std::string lodName = solidModelName(sel->model, dist);
+  if (renderer_.hasModel(lodName)) renderer_.drawModel(lodName, p);
 }
 
 void EngineHost::refreshServiceState() {
@@ -3339,6 +3476,8 @@ void EngineHost::handleMpRoomTick() {
   netResultShown_ = false;
   netError_.clear();
   netStatus_ = "joining\xE2\x80\xA6";
+  netRttMs_ = -1;
+  netPingSentAt_ = -1.0;
   netJoinTimer_ = 0.0;
   netInputTimer_ = 0.0;
   netPingTimer_ = 0.0;
@@ -3414,6 +3553,8 @@ bool EngineHost::startNetGame() {
   netFinished_ = false;
   netError_.clear();
   netStatus_ = "connecting\xE2\x80\xA6";
+  netRttMs_ = -1;
+  netPingSentAt_ = -1.0;
   netJoinTimer_ = 0.0;
   netInputTimer_ = 0.0;
   netPingTimer_ = 0.0;
@@ -3531,6 +3672,7 @@ void EngineHost::netApplyScene(const std::vector<uint8_t>& payload) {
   clouds_.clear();
   smoke_.clear();
   explosions_.clear();
+  fragments_.clear();
   netSmokeTimer_ = 0.0;
   netInputTimer_ = 0.0;
   netPingTimer_ = 0.0;
@@ -3852,6 +3994,16 @@ void EngineHost::updateNet(float dtSeconds) {
         case ie::proto::Snapshot: if (netActive_) netApplySnapshot(df.payload); break;
         case ie::proto::Events: if (netActive_) netApplyEvents(df.payload); break;
         case ie::proto::Hud: if (netActive_) netApplyHud(df.payload); break;
+        case ie::proto::Pong: {
+          ie::proto::Reader pr(df.payload.data(), df.payload.size());
+          (void)pr.u32(); (void)pr.u32();
+          if (netPingSentAt_ > 0.0) {
+            const double rtt = (nowSeconds() - netPingSentAt_) * 1000.0;
+            netRttMs_ = static_cast<int>(std::max(0.0, std::min(9999.0, rtt)));
+            netPingSentAt_ = -1.0;
+          }
+          break;
+        }
         case ie::proto::Result: netApplyResult(df.payload); return;
         case ie::proto::Error: {
           ie::proto::Reader er(df.payload.data(), df.payload.size());
@@ -3928,7 +4080,8 @@ void EngineHost::updateNet(float dtSeconds) {
     if (game_->notificationTime > 0) game_->notificationTime -= dtSeconds * 1000.0f;
     // Engine smoke trails for the synthetic ships (client-side, same as local).
     netSmokeTimer_ += dtSeconds;
-    if (netSmokeTimer_ >= 0.055 && screen_ == UiScreen::Game) {
+    const float netSmokeStep = qualityLevel_ <= 0 ? 0.055f : (qualityLevel_ == 1 ? 0.085f : 0.12f);
+    if (netSmokeTimer_ >= netSmokeStep && screen_ == UiScreen::Game) {
       netSmokeTimer_ = 0.0;
       for (ie::Abstract3D* obj : game_->map.live) {
         auto* ship = dynamic_cast<ie::SpaceShip*>(obj);
@@ -3957,6 +4110,7 @@ void EngineHost::updateNet(float dtSeconds) {
       netPingTimer_ = 0.0;
       ie::proto::Writer w; w.u32(netPingId_++);
       const auto f = ie::proto::encodeFrame(ie::proto::Ping, w.data().data(), w.size(), false);
+      netPingSentAt_ = nowSeconds();
       ieandroid::netSend(f);
     }
   }
@@ -4093,7 +4247,8 @@ void EngineHost::tick(float dtSeconds) {
     // Ship engine smoke trails.
     shipSmokeAccum_ += dtSeconds;
     missileSmokeAccum_ += dtSeconds;
-    if (shipSmokeAccum_ >= 0.055f) {
+    const float smokeStep = qualityLevel_ <= 0 ? 0.055f : (qualityLevel_ == 1 ? 0.085f : 0.12f);
+    if (shipSmokeAccum_ >= smokeStep) {
       shipSmokeAccum_ = 0.0f;
       Frustum fr{};
       float vp[16];
@@ -4120,7 +4275,7 @@ void EngineHost::tick(float dtSeconds) {
         }
       }
     }
-    if (missileSmokeAccum_ >= 0.055f) {
+    if (missileSmokeAccum_ >= smokeStep) {
       missileSmokeAccum_ = 0.0f;
       for (ie::Abstract3D* obj : game_->map.live) {
         auto* m = dynamic_cast<ie::HomingMissile*>(obj);
@@ -4143,6 +4298,7 @@ float EngineHost::nextFxRandom() {
 
 void EngineHost::spawnSmoke(float x, float y, float z, float vx, float vy, float vz,
                             float size0, float size1, float life, float alpha, float turbulence) {
+  if (static_cast<int>(smoke_.size()) >= smokeLimit()) return;
   SmokeParticle p;
   p.pos = ie::v3(x, y, z);
   p.vel = ie::v3(vx, vy, vz);
@@ -4163,6 +4319,23 @@ void EngineHost::consumeGameEvents() {
     fx.scale = ev.scale;
     fx.life = ev.life > 0 ? ev.life : 650.0f;
     explosions_.push_back(fx);
+    if (ev.debris > 0 && ev.debrisModel) {
+      const int n = std::min(ev.debris, 16);
+      for (int i = 0; i < n && fragments_.size() < 128; ++i) {
+        const float r1 = nextFxRandom() * 2.0f - 1.0f;
+        const float r2 = nextFxRandom() * 2.0f - 1.0f;
+        const float r3 = nextFxRandom() * 2.0f - 1.0f;
+        const float l = std::sqrt(r1 * r1 + r2 * r2 + r3 * r3) + 1e-6f;
+        FragmentFx ff;
+        ff.pos = ev.pos;
+        const float speed = ev.scale * (6.0f + nextFxRandom() * 8.0f);
+        ff.vel = ie::v3((r1 / l) * speed, (r2 / l) * speed, (r3 / l) * speed);
+        ff.model = ev.debrisModel;
+        ff.scale = ev.scale * (0.18f + nextFxRandom() * 0.22f);
+        ff.life = 700.0f + nextFxRandom() * 500.0f;
+        fragments_.push_back(ff);
+      }
+    }
     int count = ev.smoke > 0 ? ev.smoke : std::max(2, static_cast<int>(std::lround(2 + ev.scale * 2)));
     count = std::min(count, 24);
     for (int i = 0; i < count && smoke_.size() < 420; ++i) {
@@ -4213,6 +4386,19 @@ void EngineHost::updateEffects(float dtMs) {
   explosions_.erase(std::remove_if(explosions_.begin(), explosions_.end(),
                                    [](const ExplosionFx& fx) { return fx.elapsed >= fx.life; }),
                     explosions_.end());
+  // Debris fragments: Web Fragment uses P.FRAG (velMax 30, model friction 1)
+  // with a random linear velocity and no rotation.
+  for (FragmentFx& f : fragments_) {
+    f.elapsed += dtMs;
+    f.vel = ie::vscale(f.vel, std::max(0.0f, 1.0f - dt));
+    const float vmax = 30.0f;
+    const float vl = ie::vlen(f.vel);
+    if (vl > vmax) f.vel = ie::vscale(f.vel, vmax / vl);
+    f.pos = ie::vadd(f.pos, ie::vscale(f.vel, dt));
+  }
+  fragments_.erase(std::remove_if(fragments_.begin(), fragments_.end(),
+                                  [](const FragmentFx& f) { return f.elapsed >= f.life; }),
+                   fragments_.end());
 }
 
 void EngineHost::computeCamera(RenderCamera* cam, uint32_t w, uint32_t h) {
@@ -4265,6 +4451,12 @@ void EngineHost::renderScene() {
   mat4Mul(vp, lastCam_.proj, lastCam_.view);
   extractFrustum(vp, &fr);
 
+  const float camX = lastCam_.pos[0], camY = lastCam_.pos[1], camZ = lastCam_.pos[2];
+  auto distTo = [&](const ie::Vec3& p) {
+    const float dx = p.x - camX, dy = p.y - camY, dz = p.z - camZ;
+    return std::sqrt(dx * dx + dy * dy + dz * dz);
+  };
+
   std::vector<ie::Abstract3D*> visible;
   visible.reserve(256);
   for (ie::Abstract3D* obj : game_->map.live) {
@@ -4278,6 +4470,10 @@ void EngineHost::renderScene() {
     return db < da;  // far-to-near from origin (Web ObjectDistanceComparer)
   });
 
+  lastVisible_ = static_cast<int>(visible.size());
+  lastCulled_ = std::max(0, static_cast<int>(game_->map.live.size()) - lastVisible_);
+  lodCounts_ = {0, 0, 0, 0};
+
   // Opaque pass.
   for (ie::Abstract3D* obj : visible) {
     if (dynamic_cast<ie::Decor*>(obj) || dynamic_cast<ie::Base*>(obj)) continue;
@@ -4286,7 +4482,12 @@ void EngineHost::renderScene() {
     }
     auto* o = dynamic_cast<ie::Object3D*>(obj);
     if (!o || !o->model) continue;
-    const std::string& name = o->model->name;
+    const float dist = distTo(o->pos);
+    const float fade = distanceFade(dist);
+    if (fade <= 0.001f) continue;
+    const int lodIdx = modelLodIndex(o->model, dist);
+    if (lodIdx >= 0 && lodIdx < 4) ++lodCounts_[static_cast<size_t>(lodIdx)];
+    const std::string name = solidModelName(o->model, dist);
     if (!renderer_.hasModel(name)) continue;
     DrawModelParams p{};
     mat4Compose(p.world, o->pos, o->rot, o->scale);
@@ -4312,9 +4513,9 @@ void EngineHost::renderScene() {
     } else if (dynamic_cast<ie::Asteroid*>(o) && partyActive_) {
       p.hue = partyShownHue_ * 360.0f;
     }
-    p.alpha = o->alpha;
+    p.alpha = o->alpha * fade;
     p.light = true;
-    p.mode = o->alpha < 0.999f ? 1 : 0;
+    p.mode = p.alpha < 0.999f ? 1 : 0;
     renderer_.drawModel(name, p);
   }
 
@@ -4326,12 +4527,14 @@ void EngineHost::renderScene() {
   for (ie::Abstract3D* obj : visible) {
     if (auto* base = dynamic_cast<ie::Base*>(obj)) {
       if (!base->model) continue;
+      const float fade = distanceFade(distTo(base->pos));
+      if (fade <= 0.001f) continue;
       DrawModelParams p{};
       mat4Compose(p.world, base->pos, base->rot, base->scale);
       if (base->team) {
         p.emissive[0] = base->team->color.x; p.emissive[1] = base->team->color.y; p.emissive[2] = base->team->color.z;
       }
-      p.alpha = base->alpha;
+      p.alpha = base->alpha * fade;
       p.light = true;
       p.mode = 2;
       renderer_.drawModel("Base", p);
@@ -4339,13 +4542,17 @@ void EngineHost::renderScene() {
     }
     if (auto* ark = dynamic_cast<ie::Ark*>(obj)) {
       if (ark->alpha < 0.999f && ark->model) {
+        const float dist = distTo(ark->pos);
+        const float fade = distanceFade(dist);
+        if (fade <= 0.001f) continue;
         DrawModelParams p{};
         mat4Compose(p.world, ark->pos, ark->rot, ark->scale);
         p.emissive[0] = ark->color.x; p.emissive[1] = ark->color.y; p.emissive[2] = ark->color.z;
-        p.alpha = ark->alpha;
+        p.alpha = ark->alpha * fade;
         p.light = true;
         p.mode = 1;
-        renderer_.drawModel("Ark", p);
+        const std::string name = solidModelName(ark->model, dist);
+        if (renderer_.hasModel(name)) renderer_.drawModel(name, p);
       }
       continue;
     }
@@ -4361,13 +4568,32 @@ void EngineHost::renderScene() {
         renderer_.drawGlow(w, c, 0.75f, 2.2f);
       }
     } else if (auto* flag = dynamic_cast<ie::Flag*>(obj)) {
-      if (flag->team && billboards_) {
-        float m[16], s[16];
-        const float sc = flag->sradius * 0.8f;
-        mat4Translate(m, flag->pos.x, flag->pos.y, flag->pos.z);
-        mat4Scale(s, sc, sc, sc);
-        float w[16]; mat4Mul(w, m, s);
-        renderer_.drawGlow(w, kWhite, 0.85f, 2.2f);
+      if (flag->model) {
+        const float fade = distanceFade(distTo(flag->pos));
+        const std::string cname = colorModelName(flag->model);
+        if (fade > 0.001f && cname != flag->model->name && renderer_.hasModel(cname)) {
+          DrawModelParams p{};
+          mat4Compose(p.world, flag->pos, flag->rot, flag->scale);
+          if (flag->team) {
+            p.emissive[0] = flag->team->color.x;
+            p.emissive[1] = flag->team->color.y;
+            p.emissive[2] = flag->team->color.z;
+          }
+          // Web draws Flag_color at alpha 0.2 twice (front then back culling);
+          // the double-sided lit_blend_nocull pipeline approximates that pass.
+          p.alpha = 0.2f * fade;
+          p.light = true;
+          p.mode = 2;
+          renderer_.drawModel(cname, p);
+        }
+        if (flag->team && billboards_ && fade > 0.001f) {
+          float m[16], s[16];
+          const float sc = flag->sradius * 0.8f;
+          mat4Translate(m, flag->pos.x, flag->pos.y, flag->pos.z);
+          mat4Scale(s, sc, sc, sc);
+          float w[16]; mat4Mul(w, m, s);
+          renderer_.drawGlow(w, kWhite, 0.85f * fade, 2.2f);
+        }
       }
     } else if (auto* ship = dynamic_cast<ie::SpaceShip*>(obj)) {
       if (ship->shield > 0 && ship->pos.x == ship->pos.x) {
@@ -4475,6 +4701,36 @@ void EngineHost::renderScene() {
         const float c[3] = {bc.r, bc.g, bc.b};
         renderer_.drawGlow(w, c, 0.85f, 2.2f);
       }
+    }
+  }
+
+  // Explosion debris fragments (Web Fragment.alphaDraw: solid + color LOD
+  // with 1 -> 0 alpha over the fragment lifetime, linear velocity).
+  for (const FragmentFx& f : fragments_) {
+    if (!f.model) continue;
+    const float dist = distTo(f.pos);
+    const float fade = distanceFade(dist);
+    const float a = (1.0f - clampf(f.elapsed / std::max(1.0f, f.life), 0.0f, 1.0f)) * fade;
+    if (a <= 0.001f) continue;
+    const std::string solidName = solidModelName(f.model, dist);
+    if (renderer_.hasModel(solidName)) {
+      DrawModelParams p{};
+      mat4Compose(p.world, f.pos, ie::Quat{}, f.scale);
+      p.emissive[0] = 0.2f; p.emissive[1] = 0.2f; p.emissive[2] = 0.2f;
+      p.alpha = a;
+      p.light = true;
+      p.mode = 1;
+      renderer_.drawModel(solidName, p);
+    }
+    const std::string cname = colorModelName(f.model);
+    if (cname != f.model->name && renderer_.hasModel(cname)) {
+      DrawModelParams p{};
+      mat4Compose(p.world, f.pos, ie::Quat{}, f.scale);
+      p.emissive[0] = 0.2f; p.emissive[1] = 0.2f; p.emissive[2] = 0.2f;
+      p.alpha = a;
+      p.light = true;
+      p.mode = 1;
+      renderer_.drawModel(cname, p);
     }
   }
 
@@ -4649,14 +4905,15 @@ void EngineHost::render() {
   // Web post-chain present options (lens flare + speed zoom blur; flat focus
   // veil is disabled in Web's renderer, so focusStrength stays 0).
   VulkanRenderer::PostSettings ps{};
-  ps.flare = billboards_ ? 0.45f : 0.0f;
+  ps.flare = billboards_ && qualityLevel_ < 2 ? (qualityLevel_ == 1 ? 0.30f : 0.45f) : 0.0f;
+  ps.zoomSamples = qualityLevel_ <= 0 ? 16 : (qualityLevel_ == 1 ? 10 : 6);
   if (game_ && screen_ == UiScreen::Game && zoomBlur_ && game_->selected && game_->selected->active) {
     const ie::SpaceObject* sel = game_->selected;
     const float speed = ie::vlen(sel->vel);
     const float cap = std::max(1e-3f, sel->physics && sel->physics->velMax > 0 ? sel->physics->velMax : 1.0f);
     const float f = std::min(1.2f, speed / cap);
     if (f > 0.02f && speed > 1e-3f) {
-      ps.zoom = f * 0.10f;
+      ps.zoom = f * 0.10f * (qualityLevel_ >= 2 ? 0.65f : 1.0f);
       const ie::Vec3 farPoint = ie::v3(lastCam_.pos[0] + (sel->vel.x / speed) * 1000.0f,
                                        lastCam_.pos[1] + (sel->vel.y / speed) * 1000.0f,
                                        lastCam_.pos[2] + (sel->vel.z / speed) * 1000.0f);
@@ -4707,9 +4964,13 @@ void EngineHost::render() {
 }
 
 void EngineHost::renderIfReady(float dtSeconds) {
+  const double workStart = nowSeconds();
   tick(dtSeconds);
   if (dtSeconds > 0) {
-    smoothedFrameMs_ = smoothedFrameMs_ * 0.9f + std::min(200.0f, dtSeconds * 1000.0f) * 0.1f;
+    const float frameMs = std::min(200.0f, dtSeconds * 1000.0f);
+    smoothedFrameMs_ = smoothedFrameMs_ * 0.9f + frameMs * 0.1f;
+    frameSamplesMs_.push_back(frameMs);
+    if (frameSamplesMs_.size() > 128) frameSamplesMs_.erase(frameSamplesMs_.begin());
     const float inst = 1.0f / dtSeconds;
     fps_ = fps_ <= 0 ? inst : fps_ * 0.9f + inst * 0.1f;
   }
@@ -4731,12 +4992,42 @@ void EngineHost::renderIfReady(float dtSeconds) {
   }
   if (logTimer_ >= 3.0) {
     logTimer_ = 0.0;
-    LOGI("fps=%.1f cpu=%.2fms draws=%llu tris=%llu frame=%llu screen=%d", fps_, smoothedFrameMs_,
-         static_cast<unsigned long long>(renderer_.stats().draws),
-         static_cast<unsigned long long>(renderer_.stats().triangles),
-         static_cast<unsigned long long>(frameCount_), static_cast<int>(screen_));
+    computeFramePercentiles();
+    updateDynamicQuality();
+    const std::string ov = systemProp("debug.ie.overlay");
+    debugOverlay_ = !ov.empty() && ov != "0" && ov != "off" && ov != "false" && ov != "none";
+    // Process RSS (MB) from /proc/self/status for the debug metrics line.
+    rssMb_ = 0.0f;
+    {
+      std::ifstream st("/proc/self/status");
+      std::string line;
+      while (std::getline(st, line)) {
+        if (line.rfind("VmRSS:", 0) == 0) {
+          char unit[16] = {0};
+          long kb = 0;
+          if (std::sscanf(line.c_str(), "VmRSS: %ld %15s", &kb, unit) >= 1) {
+            rssMb_ = static_cast<float>(kb) / 1024.0f;
+          }
+          break;
+        }
+      }
+    }
+    LOGI("fps=%.1f frame=%.2fms p50=%.2fms p95=%.2fms p99=%.2fms work=%.2fms draws=%llu tris=%llu pipes=%llu vis=%d cull=%d lod=%d/%d/%d/%d mem=%.1fMB rtt=%dms q=%d thermal=%d screen=%d",
+         fps_, smoothedFrameMs_, p50Ms_, p95Ms_, p99Ms_, workEmaMs_,
+         static_cast<unsigned long long>(lastDraws_),
+         static_cast<unsigned long long>(lastTris_),
+         static_cast<unsigned long long>(lastPipes_),
+         lastVisible_, lastCulled_,
+         lodCounts_[0], lodCounts_[1], lodCounts_[2], lodCounts_[3],
+         rssMb_, netRttMs_, qualityLevel_, thermalStatus_, static_cast<int>(screen_));
   }
   render();
+  lastDraws_ = renderer_.stats().draws;
+  lastTris_ = renderer_.stats().triangles;
+  lastPipes_ = renderer_.stats().pipelineSwitches;
+  const double workMs = (nowSeconds() - workStart) * 1000.0;
+  workEmaMs_ = workEmaMs_ <= 0.0f ? static_cast<float>(workMs)
+                                  : workEmaMs_ * 0.9f + static_cast<float>(workMs) * 0.1f;
 }
 
 // ============================================================================
@@ -5255,6 +5546,27 @@ void EngineHost::paintHud() {
     char buf[32];
     std::snprintf(buf, sizeof(buf), "%.1f ms", smoothedFrameMs_);
     p.text(buf, W / 2, H - padY - 20, 16, 255, 255, 255, 153, 1, true, false);
+  }
+  if (debugOverlay_) {
+    char l1[128], l2[128], l3[128], l4[128], l5[128];
+    std::snprintf(l1, sizeof(l1), "q=%d th=%d fps=%.1f frame=%.1f work=%.1fms",
+                  qualityLevel_, thermalStatus_, fps_, smoothedFrameMs_, workEmaMs_);
+    std::snprintf(l2, sizeof(l2), "p50=%.1f p95=%.1f p99=%.1f ms", p50Ms_, p95Ms_, p99Ms_);
+    std::snprintf(l3, sizeof(l3), "draws=%llu tris=%llu pipes=%llu",
+                  static_cast<unsigned long long>(lastDraws_),
+                  static_cast<unsigned long long>(lastTris_),
+                  static_cast<unsigned long long>(lastPipes_));
+    std::snprintf(l4, sizeof(l4), "vis=%d cull=%d lod=%d/%d/%d/%d mem=%.0fMB",
+                  lastVisible_, lastCulled_, lodCounts_[0], lodCounts_[1], lodCounts_[2], lodCounts_[3], rssMb_);
+    std::snprintf(l5, sizeof(l5), "screen=%d rtt=%dms scale=%.2f", static_cast<int>(screen_), netRttMs_,
+                  profile_.renderScale > 0 ? profile_.renderScale : 1.0f);
+    const float bx = 10.0f, by = 44.0f, bw = 374.0f, bh = 92.0f;
+    p.fillRect(bx, by, bw, bh, 0, 0, 0, 160);
+    p.strokeRect(bx, by, bw, bh, accent8[0], accent8[1], accent8[2], 110);
+    const char* lines[5] = {l1, l2, l3, l4, l5};
+    for (int i = 0; i < 5; ++i) {
+      p.text(lines[i], bx + 8, by + 7 + i * 16, 12, 190, 255, 220, 235, 0, false, false);
+    }
   }
   lastLockOn_ = hudLockOn;
 }
@@ -6770,11 +7082,15 @@ std::string EngineHost::summary() const {
   std::string s;
   s += "Level: " + levelKey_ + " (" + levelTitle_ + ")\n";
   s += "Simulation: shared C++17 ie::Game\n";
-  s += "Quality profile: " + (profile_.name.empty() ? std::string("default") : profile_.name) + "\n";
+  s += "Quality profile: " + (profile_.name.empty() ? std::string("default") : profile_.name) +
+       "  dynamic level: " + std::to_string(qualityLevel_) +
+       "  thermal: " + std::to_string(thermalStatus_) + "\n";
   s += "Device: " + deviceInfo + "\n";
   s += "Frames: " + std::to_string(frameCount_) + "  FPS: " + std::to_string(static_cast<int>(fps_)) +
-       "  cpu ms: " + std::to_string(smoothedFrameMs_) + "\n";
-  s += "Draws last frame: " + std::to_string(renderer_.stats().draws) +
-       "  triangles: " + std::to_string(renderer_.stats().triangles);
+       "  frame ms: " + std::to_string(smoothedFrameMs_) +
+       "  p50/p95/p99: " + std::to_string(p50Ms_) + "/" + std::to_string(p95Ms_) + "/" + std::to_string(p99Ms_) + "\n";
+  s += "Draws last frame: " + std::to_string(lastDraws_) +
+       "  triangles: " + std::to_string(lastTris_) +
+       "  pipeline switches: " + std::to_string(lastPipes_) + "  RSS MB: " + std::to_string(rssMb_) + "\n";
   return s;
 }

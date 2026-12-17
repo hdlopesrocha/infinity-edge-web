@@ -79,14 +79,23 @@ before launching (the menu is used if the property is empty/unknown):
 adb shell setprop debug.ie.level tt-easy-01
 adb shell setprop debug.ie.level ctf-easy
 adb shell setprop debug.ie.result off   # or: victory | gold | silver | bronze | draw | defeat
+adb shell setprop debug.ie.overlay 1    # debug metrics panel over the live HUD (0/off hides it)
 ```
 
 Runtime logging (`InfinityEdge` tag) reports Vulkan device/capabilities, the
 selected quality profile, engine/audio init (`AudioEngine ready: ... cues`,
 `music started`), and periodic
-`fps=... cpu=...ms draws=... tris=... frame=... screen=...` metrics. The HUD
-shows score/clock/life/speed/aim/markers/countdown/touch controls/chrome and
-the optional frame time (`showMs`). Menus, HUD and the software painter use the
+`fps=... frame=...ms p50=... p95=... p99=... work=...ms draws=... tris=...
+pipes=... vis=... cull=... lod=0/1/2/3 mem=...MB rtt=...ms q=... thermal=...
+screen=...` metrics every 3 s (frame-time percentiles, measured CPU work,
+pipeline switches, visible/culled counts, LOD draw histogram, RSS and server
+Pong RTT). `debug.ie.overlay` paints the same metrics over the live HUD.
+Dynamic quality levels 0-2 adapt lens flare, zoom-blur samples, smoke budget
+and frame pacing from measured p95 frame time vs the profile target FPS with
+2-window downshift / 6-window upshift hysteresis; Android thermal status
+(API 29+) feeds the controller and severe thermal states force level 2 and
+30 FPS pacing. The HUD shows score/clock/life/speed/aim/markers/countdown/touch
+controls/chrome and the optional frame time (`showMs`). Menus, HUD and the software painter use the
 bundled shared assets fonts (DejaVu Sans for menus, Noto Sans for the HUD) via
 `stb_truetype`; the overlay is a 1024x512 RGBA texture uploaded through the
 shared `ui_quad` shader inside the frame command buffer.
@@ -182,7 +191,10 @@ menus/HUD remain part of the engine rendering.
   format (`<importGhost>` in the app files dir) and draw at 50% alpha.
 - Vulkan renderer uses shared SPIR-V shaders for sky/lit models (opaque,
   alpha cull-back, double-sided, additive), unlit walls/sun/region, additive
-  billboard batches, 3D Perlin smoke, plume, glow and `ui_quad`; generated
+  billboard batches, 3D Perlin smoke, plume, glow and `ui_quad`; model LOD
+  selection and distance fade match Web (Asteroid1-4 `_lod1..3` preloaded),
+  Flag draws its `Flag_color` overlay, explosion events spawn debris fragments
+  and smoke soft-fades against copied scene depth; generated
   3D noise/cloud sprites; dynamic mapped vertex arena; software-painted HUD and
   menus using bundled DejaVu Sans/Noto Sans fonts.
 - AudioEngine (Kotlin, JNI from C++) loads 25 SoundPool cues and loops the
@@ -240,7 +252,7 @@ menus/HUD remain part of the engine rendering.
 - Launcher icon: adaptive + legacy mipmaps generated from the shared ship
   artwork (`res/mipmap-*/ic_launcher*`, `mipmap-anydpi-v26/*.xml`,
   `@color/ic_launcher_background`); manifest sets `android:icon` and
-  `android:roundIcon`. Version 1.1.8 (versionCode 13).
+  `android:roundIcon`. Version 1.1.9 (versionCode 14).
 
 ## Current limitations / untested configurations
 
@@ -280,10 +292,13 @@ menus/HUD remain part of the engine rendering.
   and persists the copy; audible playback of a picked file was not verified on
   the `-no-audio` emulator.
 - Native post chain runs single-buffered (`kFramesInFlight=1`); double-buffered
-  targets, separate sharp-ships zoom overlay and GPU timestamp instrumentation
-  are future work. Model LOD selection, texture compression (ASTC/KTX2),
-  mipmaps, GPU-driven culling/indirect draws, dynamic resolution,
-  ADPF/Swappy and thermal adaptation are not yet implemented.
+  targets, separate sharp-ships zoom overlay and GPU timestamp/per-pass timing
+  instrumentation are future work. Model LOD selection is implemented, but
+  texture compression (ASTC/KTX2), mipmaps, GPU-driven culling/indirect draws,
+  dynamic render-target resolution scaling and ADPF/Swappy are not yet
+  implemented. The measured dynamic quality levels and Android thermal status
+  listener are wired; real thermal throttling transitions still need a
+  physical-device test.
 - `SettingsActivity` is exported for diagnostics; restrict or gate behind debug
   builds before production release.
 - If a tool is missing, builds stop with an explicit error (no silent

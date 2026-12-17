@@ -1669,6 +1669,7 @@ void VulkanRenderer::recordDrawArrays(PipelineInfo* pipe, VkDescriptorSet /*set*
   if (!frameActive_ || !pipe) return;
   VkCommandBuffer c = cmd();
   vkCmdBindPipeline(c, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe->pipeline);
+  if (pipe->pipeline != lastPipeline_) { lastPipeline_ = pipe->pipeline; stats_.pipelineSwitches++; }
   vkCmdBindDescriptorSets(c, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe->layout, 0,
                           pendingSetCount_, pendingSets_, 0, nullptr);
   vkCmdBindVertexBuffers(c, 0, 1, &vb.buffer, &offset);
@@ -2145,6 +2146,8 @@ bool VulkanRenderer::beginFrame() {
   frameActive_ = true;
   stats_.draws = 0;
   stats_.triangles = 0;
+  stats_.pipelineSwitches = 0;
+  lastPipeline_ = VK_NULL_HANDLE;
 
   // Stage 1: sky target (colour only, never blurred).
   return beginSkyPass();
@@ -2269,6 +2272,7 @@ void VulkanRenderer::recordDraw(PipelineInfo* pipe, VkDescriptorSet /*set*/, con
   if (!frameActive_ || !pipe) return;
   VkCommandBuffer c = cmd();
   vkCmdBindPipeline(c, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe->pipeline);
+  if (pipe->pipeline != lastPipeline_) { lastPipeline_ = pipe->pipeline; stats_.pipelineSwitches++; }
   vkCmdBindDescriptorSets(c, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe->layout, 0,
                           pendingSetCount_, pendingSets_, 0, nullptr);
   if (indexed && mesh) {
@@ -2960,7 +2964,7 @@ bool VulkanRenderer::finishEyeComposite(float vx, float vy, float vw, float vh, 
   wf("uExposureKnee", 0.55f);
   wv2("uZoomCenter", post_.zoomCenterX, post_.zoomCenterY);
   wf("uZoom", std::max(0.0f, post_.zoom));
-  wi("uZoomSamples", 16);
+  wi("uZoomSamples", std::max(2, std::min(16, post_.zoomSamples)));
 
   VkDescriptorSet compSet = VK_NULL_HANDLE;
   Texture* transparentTex = fallbackTexture();
