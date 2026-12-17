@@ -205,12 +205,12 @@ menus/HUD remain part of the engine rendering.
   chat is not implemented.
 - Social: relay list is fixed (no relay configuration UI); live DM/profile
   polling works when relays are reachable; no contact picker/history paging.
-- NWC wallet: NIP-47 encryption/relay flow is implemented and Keystore
-  storage verified, but a live wallet balance refresh/payment was not
-  exercised in this environment (no NWC wallet service available). Shop
-  purchase (LNURL-pay invoice + NWC payment) is implemented but not tested
-  against a live seller/wallet; without `VITE_IE_SHOP_LUD16` the shop is
-  read-only. `make_invoice` has no UI yet.
+- NWC wallet: NIP-47 encryption/relay flow, Keystore persistence and UI were
+  verified on the emulator against the local NIP-01 relay and a protocol-
+  compatible mock wallet (`get_balance` = 1,234 sats, `make_invoice` copied to
+  clipboard, balance auto-refreshed after app restart). A real wallet service,
+  `pay_invoice` and shop LNURL-pay purchase are implemented but not tested
+  against live services; without `VITE_IE_SHOP_LUD16` the shop is read-only.
 - Gamepad analog axes and physical controller behavior are untested on
   hardware; VR is single-view gyro look (no stereo split view, WebXR/OpenXR or
   VR world-space menu plane); no configurable touch layout yet.
