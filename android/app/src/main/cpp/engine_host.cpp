@@ -5202,6 +5202,14 @@ void EngineHost::render() {
   ps.focusStrength = 0.0f;
   renderer_.setPostSettings(ps);
   renderer_.setUiOverlayMode(screen_ != UiScreen::Game);
+  {
+    float dynScale = profile_.renderScale > 0 ? profile_.renderScale : 1.0f;
+    if (screen_ == UiScreen::Game) {
+      if (qualityLevel_ == 1) dynScale *= 0.85f;
+      else if (qualityLevel_ >= 2) dynScale *= 0.70f;
+    }
+    renderer_.setRenderScale(dynScale);
+  }
   if (!renderer_.beginFrame()) return;
   if (stereoVr()) {
     // Stereo split-view VR (Web GameCanvas gyro fallback): two eye cameras
@@ -5289,7 +5297,7 @@ void EngineHost::renderIfReady(float dtSeconds) {
     }
     const VulkanRenderer::Stats& gs = renderer_.stats();
     const float gpuMs = gs.gpuTimeMs;
-    LOGI("fps=%.1f frame=%.2fms p50=%.2fms p95=%.2fms p99=%.2fms work=%.2fms gpu=%.2fms passes=sky:%.2f/scene:%.2f/bb:%.2f/post:%.2f draws=%llu tris=%llu pipes=%llu vis=%d cull=%d lod=%d/%d/%d/%d mem=%.1fMB rtt=%dms q=%d thermal=%d screen=%d",
+    LOGI("fps=%.1f frame=%.2fms p50=%.2fms p95=%.2fms p99=%.2fms work=%.2fms gpu=%.2fms passes=sky:%.2f/scene:%.2f/bb:%.2f/post:%.2f draws=%llu tris=%llu pipes=%llu vis=%d cull=%d lod=%d/%d/%d/%d mem=%.1fMB rtt=%dms q=%d scale=%.2f thermal=%d screen=%d",
          fps_, smoothedFrameMs_, p50Ms_, p95Ms_, p99Ms_, workEmaMs_, gpuMs,
          gs.gpuSkyMs, gs.gpuSceneMs, gs.gpuBillboardsMs, gs.gpuPostMs,
          static_cast<unsigned long long>(lastDraws_),
@@ -5297,7 +5305,7 @@ void EngineHost::renderIfReady(float dtSeconds) {
          static_cast<unsigned long long>(lastPipes_),
          lastVisible_, lastCulled_,
          lodCounts_[0], lodCounts_[1], lodCounts_[2], lodCounts_[3],
-         rssMb_, netRttMs_, qualityLevel_, thermalStatus_, static_cast<int>(screen_));
+         rssMb_, netRttMs_, qualityLevel_, renderer_.renderScale(), thermalStatus_, static_cast<int>(screen_));
   }
   render();
   lastDraws_ = renderer_.stats().draws;
@@ -5868,7 +5876,7 @@ void EngineHost::paintHud() {
     std::snprintf(l4, sizeof(l4), "vis=%d cull=%d lod=%d/%d/%d/%d mem=%.0fMB",
                   lastVisible_, lastCulled_, lodCounts_[0], lodCounts_[1], lodCounts_[2], lodCounts_[3], rssMb_);
     std::snprintf(l5, sizeof(l5), "screen=%d rtt=%dms scale=%.2f", static_cast<int>(screen_), netRttMs_,
-                  profile_.renderScale > 0 ? profile_.renderScale : 1.0f);
+                  renderer_.renderScale());
     std::snprintf(l6, sizeof(l6), "passes sky=%.1f scene=%.1f bb=%.1f post=%.1fms",
                   gs.gpuSkyMs, gs.gpuSceneMs, gs.gpuBillboardsMs, gs.gpuPostMs);
     const float bx = 10.0f, by = 30.0f, bw = 374.0f, bh = 108.0f;

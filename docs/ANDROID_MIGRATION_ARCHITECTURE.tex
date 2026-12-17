@@ -419,7 +419,8 @@ mix) is ported with the same target sizes and pass order as Web
 \code{post.ts}; live-game HUD is straight-alpha composited after the final
 pass while menus use the Web UI FBO response. Offscreen targets are
 single-buffered (\code{kFramesInFlight=1}) with per-slot HUD texture versioning to
-eliminate flicker. Audio output is a platform adapter: Kotlin
+eliminate flicker; offscreen targets scale dynamically (0.85/0.70 at dynamic
+quality levels 1/2) while the swapchain and HUD stay full resolution. Audio output is a platform adapter: Kotlin
 \code{AudioEngine} uses SoundPool for 25 MP3 cues and MediaPlayer for the
 looping soundtrack, called from C++ over JNI; \code{MainActivity} requests and
 abandons Android audio focus on resume/pause and drives pause/duck policy;

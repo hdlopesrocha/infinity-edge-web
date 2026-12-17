@@ -77,6 +77,10 @@ class VulkanRenderer {
   void setUiOverlayMode(bool overlay) { uiOverlayMode_ = overlay; }
 
   void setCamera(const RenderCamera& cam, const float skyHsb[3], float nearPlane = 0.1f, float farPlane = 192.0f);
+  /** Dynamic offscreen render-target scale (clamped 0.5-1.0); swapchain/UI
+   *  stay full resolution. Recreates offscreen targets when changed. */
+  void setRenderScale(float scale);
+  float renderScale() const { return renderScale_; }
   void setSkyContrast(float contrast) { skyContrast_ = contrast; }
   void setTime(float seconds) { timeSeconds_ = seconds; }
 
@@ -212,6 +216,9 @@ class VulkanRenderer {
   bool createSwapchain(std::string* err);
   bool createRenderPass();
   bool createFramebuffers();
+  bool createOffscreenTargets();
+  void destroyOffscreenTargets();
+  void updateRenderExtent();
   bool createRenderTarget(Target* out, uint32_t w, uint32_t h, VkRenderPass pass,
                           VkImageView extraAttach, std::string* err);
   void destroyTarget(Target* t);
@@ -290,6 +297,8 @@ class VulkanRenderer {
   VkSwapchainKHR swapchain_ = VK_NULL_HANDLE;
   VkFormat swapFormat_ = VK_FORMAT_B8G8R8A8_UNORM;
   VkExtent2D extent_{0, 0};
+  VkExtent2D renderExtent_{0, 0};
+  float renderScale_ = 1.0f;
   std::vector<VkImage> swapImages_;
   std::vector<VkImageView> swapViews_;
   VkRenderPass renderPass_ = VK_NULL_HANDLE;
@@ -309,6 +318,9 @@ class VulkanRenderer {
   VkDeviceMemory depthMemory_ = VK_NULL_HANDLE;
   VkImageView depthView_ = VK_NULL_HANDLE;
   VkFormat depthFormat_ = VK_FORMAT_D24_UNORM_S8_UINT;
+  VkImage sceneDepthImage_ = VK_NULL_HANDLE;
+  VkDeviceMemory sceneDepthMemory_ = VK_NULL_HANDLE;
+  VkImageView sceneDepthView_ = VK_NULL_HANDLE;
 
   std::map<std::string, PipelineInfo> pipelines_;
   std::map<std::string, std::unique_ptr<Model>> models_;

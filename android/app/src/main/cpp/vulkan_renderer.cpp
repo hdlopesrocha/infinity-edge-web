@@ -645,6 +645,12 @@ bool VulkanRenderer::createRenderPass() {
   return true;
 }
 
+void VulkanRenderer::updateRenderExtent() {
+  const float s = std::clamp(renderScale_, 0.5f, 1.0f);
+  renderExtent_.width = std::max(1u, static_cast<uint32_t>(std::lround(extent_.width * s)));
+  renderExtent_.height = std::max(1u, static_cast<uint32_t>(std::lround(extent_.height * s)));
+}
+
 bool VulkanRenderer::createFramebuffers() {
   framebuffers_.resize(swapViews_.size());
   framebuffersLoad_.resize(swapViews_.size());
@@ -661,13 +667,36 @@ bool VulkanRenderer::createFramebuffers() {
     fci.renderPass = renderPassLoad_;
     if (vkCreateFramebuffer(device_, &fci, nullptr, &framebuffersLoad_[i]) != VK_SUCCESS) return false;
   }
+  updateRenderExtent();
+  return createOffscreenTargets();
+}
+
+bool VulkanRenderer::createOffscreenTargets() {
   std::string err;
-  const uint32_t w = extent_.width, h = extent_.height;
+  const uint32_t w = renderExtent_.width, h = renderExtent_.height;
   const uint32_t hw = std::max(1u, w >> 1), hh = std::max(1u, h >> 1);
   const uint32_t qw = std::max(1u, w >> 2), qh = std::max(1u, h >> 2);
+  // Scene/BB depth is sized to the dynamic render extent; swapchain composite
+  // keeps its own full-res depthView_ for render-pass compatibility.
+  if (!createImage(w, h, depthFormat_,
+                   VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
+                   &sceneDepthImage_, &sceneDepthMemory_, &err)) {
+    LOGE("scene depth creation failed: %s", err.c_str());
+    return false;
+  }
+  VkImageViewCreateInfo sdci{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+  sdci.image = sceneDepthImage_;
+  sdci.viewType = VK_IMAGE_VIEW_TYPE_2D;
+  sdci.format = depthFormat_;
+  sdci.subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1};
+  if (vkCreateImageView(device_, &sdci, nullptr, &sceneDepthView_) != VK_SUCCESS) {
+    LOGE("scene depth view failed");
+    destroyOffscreenTargets();
+    return false;
+  }
   if (!createRenderTarget(&skyTarget_, w, h, skyPass_, VK_NULL_HANDLE, &err) ||
-      !createRenderTarget(&sceneTarget_, w, h, scenePass_, depthView_, &err) ||
-      !createRenderTarget(&bbTarget_, w, h, bbPass_, depthView_, &err) ||
+      !createRenderTarget(&sceneTarget_, w, h, scenePass_, sceneDepthView_, &err) ||
+      !createRenderTarget(&bbTarget_, w, h, bbPass_, sceneDepthView_, &err) ||
       !createRenderTarget(&brightTarget_, hw, hh, colorPass_, VK_NULL_HANDLE, &err) ||
       !createRenderTarget(&blurATarget_, hw, hh, colorPass_, VK_NULL_HANDLE, &err) ||
       !createRenderTarget(&blurBTarget_, hw, hh, colorPass_, VK_NULL_HANDLE, &err) ||
@@ -676,6 +705,7 @@ bool VulkanRenderer::createFramebuffers() {
       !createRenderTarget(&focusATarget_, qw, qh, colorPass_, VK_NULL_HANDLE, &err) ||
       !createRenderTarget(&focusBTarget_, qw, qh, colorPass_, VK_NULL_HANDLE, &err)) {
     LOGE("render target creation failed: %s", err.c_str());
+    destroyOffscreenTargets();
     return false;
   }
   // Sampled copy of the opaque depth for soft-particle smoke (Web post.blitDepth).
@@ -713,7 +743,7 @@ bool VulkanRenderer::createFramebuffers() {
       }
     }
   }
-  // Put every target into SHADER_READ_ONLY_OPTIMAL before the first frame so
+  // Put every target into SHADER_READ_ONLY_OPTIMAL before the next frame so
   // descriptor bindings are valid even for branches not taken (flare/focus).
   Target* all[] = {&skyTarget_, &sceneTarget_, &bbTarget_, &brightTarget_, &blurATarget_,
                    &blurBTarget_, &flareATarget_, &flareBTarget_, &focusATarget_, &focusBTarget_};
@@ -734,6 +764,39 @@ bool VulkanRenderer::createFramebuffers() {
     }
   });
   return true;
+}
+
+void VulkanRenderer::destroyOffscreenTargets() {
+  if (device_ == VK_NULL_HANDLE) return;
+  destroyTarget(&skyTarget_);
+  destroyTarget(&sceneTarget_);
+  destroyTarget(&bbTarget_);
+  destroyTarget(&brightTarget_);
+  destroyTarget(&blurATarget_);
+  destroyTarget(&blurBTarget_);
+  destroyTarget(&flareATarget_);
+  destroyTarget(&flareBTarget_);
+  destroyTarget(&focusATarget_);
+  destroyTarget(&focusBTarget_);
+  destroyTarget(&depthCopyTarget_);
+  if (sceneDepthView_) { vkDestroyImageView(device_, sceneDepthView_, nullptr); sceneDepthView_ = VK_NULL_HANDLE; }
+  if (sceneDepthImage_) { vkDestroyImage(device_, sceneDepthImage_, nullptr); sceneDepthImage_ = VK_NULL_HANDLE; }
+  if (sceneDepthMemory_) { vkFreeMemory(device_, sceneDepthMemory_, nullptr); sceneDepthMemory_ = VK_NULL_HANDLE; }
+}
+
+void VulkanRenderer::setRenderScale(float scale) {
+  const float s = std::clamp(scale, 0.5f, 1.0f);
+  if (std::fabs(s - renderScale_) < 0.004f) return;
+  renderScale_ = s;
+  if (!window_ || device_ == VK_NULL_HANDLE || !skyTarget_.fb) return;
+  vkDeviceWaitIdle(device_);
+  destroyOffscreenTargets();
+  updateRenderExtent();
+  if (!createOffscreenTargets()) {
+    LOGE("setRenderScale(%0.2f) failed to recreate offscreen targets", renderScale_);
+  } else {
+    LOGI("render scale -> %.2f (%ux%u offscreen)", renderScale_, renderExtent_.width, renderExtent_.height);
+  }
 }
 
 bool VulkanRenderer::createRenderTarget(Target* out, uint32_t w, uint32_t h, VkRenderPass pass,
@@ -1173,17 +1236,7 @@ void VulkanRenderer::destroySwapchainResources() {
   framebuffers_.clear();
   for (auto fb : framebuffersLoad_) vkDestroyFramebuffer(device_, fb, nullptr);
   framebuffersLoad_.clear();
-  destroyTarget(&skyTarget_);
-  destroyTarget(&sceneTarget_);
-  destroyTarget(&bbTarget_);
-  destroyTarget(&brightTarget_);
-  destroyTarget(&blurATarget_);
-  destroyTarget(&blurBTarget_);
-  destroyTarget(&flareATarget_);
-  destroyTarget(&flareBTarget_);
-  destroyTarget(&focusATarget_);
-  destroyTarget(&focusBTarget_);
-  destroyTarget(&depthCopyTarget_);
+  destroyOffscreenTargets();
   auto killPass = [&](VkRenderPass& p) {
     if (p) { vkDestroyRenderPass(device_, p, nullptr); p = VK_NULL_HANDLE; }
   };
@@ -1985,12 +2038,12 @@ void VulkanRenderer::ensureScenePass() {
   VkRenderPassBeginInfo rp{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
   rp.renderPass = scenePass_;
   rp.framebuffer = sceneTarget_.fb;
-  rp.renderArea = {{0, 0}, extent_};
+  rp.renderArea = {{0, 0}, renderExtent_};
   rp.clearValueCount = 2;
   rp.pClearValues = clears;
   vkCmdBeginRenderPass(cmd(), &rp, VK_SUBPASS_CONTENTS_INLINE);
-  VkViewport vp{0.0f, 0.0f, static_cast<float>(extent_.width), static_cast<float>(extent_.height), 0.0f, 1.0f};
-  VkRect2D sc{{0, 0}, extent_};
+  VkViewport vp{0.0f, 0.0f, static_cast<float>(renderExtent_.width), static_cast<float>(renderExtent_.height), 0.0f, 1.0f};
+  VkRect2D sc{{0, 0}, renderExtent_};
   vkCmdSetViewport(cmd(), 0, 1, &vp);
   vkCmdSetScissor(cmd(), 0, 1, &sc);
   activePass_ = ActivePass::Scene;
@@ -2005,7 +2058,7 @@ void VulkanRenderer::ensureBbPass() {
   // Copy the opaque depth to the sampled depth target so smoke can soft-fade
   // against geometry (blog post.blitDepth; no feedback because bb samples the
   // copy, not the active depth attachment).
-  if (depthCopyTarget_.tex && depthImage_) {
+  if (depthCopyTarget_.tex && sceneDepthImage_) {
     VkImageMemoryBarrier pre[2]{};
     pre[0].sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
     pre[0].srcAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
@@ -2014,7 +2067,7 @@ void VulkanRenderer::ensureBbPass() {
     pre[0].newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
     pre[0].srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
     pre[0].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    pre[0].image = depthImage_;
+    pre[0].image = sceneDepthImage_;
     pre[0].subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1};
     pre[1].sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
     pre[1].srcAccessMask = 0;
@@ -2031,8 +2084,8 @@ void VulkanRenderer::ensureBbPass() {
     VkImageCopy reg{};
     reg.srcSubresource = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 0, 1};
     reg.dstSubresource = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 0, 1};
-    reg.extent = {extent_.width, extent_.height, 1};
-    vkCmdCopyImage(cmd(), depthImage_, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+    reg.extent = {renderExtent_.width, renderExtent_.height, 1};
+    vkCmdCopyImage(cmd(), sceneDepthImage_, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                    depthCopyTarget_.tex->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &reg);
     VkImageMemoryBarrier post[2]{};
     post[0].sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
@@ -2043,7 +2096,7 @@ void VulkanRenderer::ensureBbPass() {
     post[0].newLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
     post[0].srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
     post[0].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    post[0].image = depthImage_;
+    post[0].image = sceneDepthImage_;
     post[0].subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1};
     post[1].sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
     post[1].srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
@@ -2066,12 +2119,12 @@ void VulkanRenderer::ensureBbPass() {
   VkRenderPassBeginInfo rp{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
   rp.renderPass = bbPass_;
   rp.framebuffer = bbTarget_.fb;
-  rp.renderArea = {{0, 0}, extent_};
+  rp.renderArea = {{0, 0}, renderExtent_};
   rp.clearValueCount = 2;
   rp.pClearValues = clears;
   vkCmdBeginRenderPass(cmd(), &rp, VK_SUBPASS_CONTENTS_INLINE);
-  VkViewport vp{0.0f, 0.0f, static_cast<float>(extent_.width), static_cast<float>(extent_.height), 0.0f, 1.0f};
-  VkRect2D sc{{0, 0}, extent_};
+  VkViewport vp{0.0f, 0.0f, static_cast<float>(renderExtent_.width), static_cast<float>(renderExtent_.height), 0.0f, 1.0f};
+  VkRect2D sc{{0, 0}, renderExtent_};
   vkCmdSetViewport(cmd(), 0, 1, &vp);
   vkCmdSetScissor(cmd(), 0, 1, &sc);
   activePass_ = ActivePass::Bb;
@@ -2210,12 +2263,12 @@ bool VulkanRenderer::beginSkyPass() {
   VkRenderPassBeginInfo rp{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
   rp.renderPass = skyPass_;
   rp.framebuffer = skyTarget_.fb;
-  rp.renderArea = {{0, 0}, extent_};
+  rp.renderArea = {{0, 0}, renderExtent_};
   rp.clearValueCount = 1;
   rp.pClearValues = &clear;
   vkCmdBeginRenderPass(cmd(), &rp, VK_SUBPASS_CONTENTS_INLINE);
-  VkViewport vp{0.0f, 0.0f, static_cast<float>(extent_.width), static_cast<float>(extent_.height), 0.0f, 1.0f};
-  VkRect2D sc{{0, 0}, extent_};
+  VkViewport vp{0.0f, 0.0f, static_cast<float>(renderExtent_.width), static_cast<float>(renderExtent_.height), 0.0f, 1.0f};
+  VkRect2D sc{{0, 0}, renderExtent_};
   vkCmdSetViewport(cmd(), 0, 1, &vp);
   vkCmdSetScissor(cmd(), 0, 1, &sc);
   activePass_ = ActivePass::Sky;
@@ -2886,7 +2939,7 @@ bool VulkanRenderer::finishEyeComposite(float vx, float vy, float vw, float vh, 
   }
   endActivePass();
   Frame& f = frames_[currentFrame_];
-  const uint32_t w = extent_.width, h = extent_.height;
+  const uint32_t w = renderExtent_.width, h = renderExtent_.height;
   const uint32_t hw = std::max(1u, w >> 1), hh = std::max(1u, h >> 1);
   const uint32_t qw = std::max(1u, w >> 2), qh = std::max(1u, h >> 2);
   Texture* skyTex = skyTarget_.tex.get();

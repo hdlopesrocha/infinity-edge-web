@@ -264,7 +264,7 @@ menus/HUD remain part of the engine rendering.
 - Launcher icon: adaptive + legacy mipmaps generated from the shared ship
   artwork (`res/mipmap-*/ic_launcher*`, `mipmap-anydpi-v26/*.xml`,
   `@color/ic_launcher_background`); manifest sets `android:icon` and
-  `android:roundIcon`. Version 1.1.20 (versionCode 25).
+  `android:roundIcon`. Version 1.1.21 (versionCode 26).
 
 ## Current limitations / untested configurations
 
@@ -310,10 +310,10 @@ menus/HUD remain part of the engine rendering.
   the `-no-audio` emulator.
 - Native post chain runs single-buffered (`kFramesInFlight=1`); double-buffered
   targets and separate sharp-ships zoom overlay are future work (whole-frame
-  and first-eye per-pass GPU timestamp queries are implemented). Model LOD
-  selection is implemented, but
-  texture compression (ASTC/KTX2), mipmaps, GPU-driven culling/indirect draws,
-  dynamic render-target resolution scaling and ADPF/Swappy are not yet
+  and first-eye per-pass GPU timestamp queries are implemented; dynamic
+  offscreen render scaling 0.85/0.70 at quality levels 1/2 is implemented).
+  Model LOD selection is implemented, but texture compression (ASTC/KTX2),
+  mipmaps, GPU-driven culling/indirect draws and ADPF/Swappy are not yet
   implemented. The measured dynamic quality levels and Android thermal status
   listener are wired; real thermal throttling transitions still need a
   physical-device test.
