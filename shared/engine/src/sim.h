@@ -245,7 +245,12 @@ class Command {
 
 class Abstract3D : public OctItem {
  public:
-  explicit Abstract3D(const Physics* p) : physics(p) {}
+  explicit Abstract3D(const Physics* p) : physics(p) {
+    // Octree buckets mirror the physics objectType (the TS OctItem `kind`
+    // getter reads physics.objectType); without this every shared-sim object
+    // lands in uncollidable_ and collision/AI sphere queries see nothing.
+    if (p) kind = p->objectType;
+  }
   virtual void setBoundingSphere() = 0;
   virtual void update() = 0;
   float alpha = 1;

@@ -642,7 +642,8 @@ Performance claims/thermal throttling & Medium & Instrumentation, percentiles, A
   browser verification tools (\code{tools/verify.mjs}, e2e tools) as available.
 \item \textbf{C++/shared:} \code{ctest} (\code{test\_sim}, \code{test\_nostr});
   new shared-engine tests; deterministic replay/state comparison between TS
-  and C++.
+  and C++ (\code{shared/config/replay-parity.json}, checked by
+  \code{tests/replay-parity.test.ts} and \code{server/tests/test\_sim.cpp}).
 \item \textbf{Shaders:} \code{npm run shaders:validate} compiling every shared
   shader for GLSL ES 3.00 and Vulkan SPIR-V with \code{glslangValidator} +
   \code{spirv-val}; interface consistency vs \code{shared/shaders/shaders.json};

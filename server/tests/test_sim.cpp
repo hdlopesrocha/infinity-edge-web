@@ -5,6 +5,8 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <fstream>
+#include <iterator>
 #include <string>
 
 #include "ai.h"
@@ -220,6 +222,104 @@ void testSim(const std::string& root) {
   }
 }
 
+// Deterministic TS/C++ replay parity: shared/config/replay-parity.json is
+// generated/checked by tests/replay-parity.test.ts (TS browser simulation) and
+// this C++ shared simulation. Covers fixed-step HILocal physics, firing,
+// projectile expiry, Time Trial gate (Ark) collisions and team timing.
+void testReplayParity(const std::string& root) {
+  using namespace ie;
+  ModelTable models;
+  LevelTable levels;
+  std::string err;
+  CHECK(models.load(root + "/shared/assets/models/SIM.json", &err));
+  CHECK(levels.load(root + "/shared/assets/levels", &err));
+  std::ifstream f(root + "/shared/config/replay-parity.json");
+  CHECK(f.good());
+  if (!f.good()) {
+    std::printf("replay parity: missing fixture\n");
+    return;
+  }
+  const std::string text((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+  Json fixture;
+  try {
+    fixture = Json::parse(text);
+  } catch (const std::exception& e) {
+    std::printf("replay parity: invalid fixture: %s\n", e.what());
+    g_failures++;
+    return;
+  }
+  const Json& tols = fixture["tolerances"];
+  const double tolPos = tols["pos"].asNumber(0.01);
+  const double tolVel = tols["vel"].asNumber(0.01);
+  const double tolRot = tols["rot"].asNumber(0.0001);
+  const double tolTeamTime = tols["teamTimeMs"].asNumber(0.1);
+  int scenarios = 0;
+  for (const Json& sc : fixture["scenarios"].items()) {
+    scenarios++;
+    const std::string name = sc["name"].asString(std::string("?"));
+    const Level* level = levels.get(sc["level"].asString(std::string("")));
+    CHECK(level != nullptr);
+    if (!level) continue;
+    Game g(&models, 123456789u);
+    CHECK(g.create(*level));
+    g.startCountdownMs = static_cast<float>(sc["countdownMs"].asNumber(0.0));
+    const Json& inp = sc["input"];
+    g.input.throttle = static_cast<float>(inp["throttle"].asNumber(0.0));
+    g.input.stickX = static_cast<float>(inp["stickX"].asNumber(0.0));
+    g.input.stickY = static_cast<float>(inp["stickY"].asNumber(0.0));
+    g.input.fire = inp["fire"].asBool(false);
+    g.input.homing = inp["homing"].asBool(false);
+    g.input.nitro = inp["nitro"].asBool(false);
+    const int ticks = sc["ticks"].asInt(0);
+    const float dt = static_cast<float>(sc["dtMs"].asNumber(1000.0 / 30.0));
+    const auto& snaps = sc["snapshots"].items();
+    size_t si = 0;
+    for (int i = 1; i <= ticks; i++) {
+      g.update(dt);
+      if (si >= snaps.size() || snaps[si]["tick"].asInt(-1) != i) continue;
+      const Json& cp = snaps[si++];
+      if (!g.selected) {
+        std::printf("FAIL replay %s@%d: no selected ship\n", name.c_str(), i);
+        g_failures++;
+        continue;
+      }
+      const auto& p = cp["pos"].items();
+      const auto& v = cp["vel"].items();
+      const auto& r = cp["rot"].items();
+      if (p.size() < 3 || v.size() < 3 || r.size() < 4) {
+        std::printf("FAIL replay %s@%d: malformed snapshot\n", name.c_str(), i);
+        g_failures++;
+        continue;
+      }
+      const SpaceShip* s = g.selected;
+      auto near = [&](const char* field, double actual, double expected, double tol) {
+        if (std::fabs(actual - expected) > tol) {
+          std::printf("FAIL replay %s@%d %s: cpp=%.6f ts=%.6f tol=%.6f\n",
+                      name.c_str(), i, field, actual, expected, tol);
+          g_failures++;
+        }
+      };
+      near("pos.x", s->pos.x, p[0].asNumber(), tolPos);
+      near("pos.y", s->pos.y, p[1].asNumber(), tolPos);
+      near("pos.z", s->pos.z, p[2].asNumber(), tolPos);
+      near("vel.x", s->vel.x, v[0].asNumber(), tolVel);
+      near("vel.y", s->vel.y, v[1].asNumber(), tolVel);
+      near("vel.z", s->vel.z, v[2].asNumber(), tolVel);
+      near("rot.x", s->rot.x, r[0].asNumber(), tolRot);
+      near("rot.y", s->rot.y, r[1].asNumber(), tolRot);
+      near("rot.z", s->rot.z, r[2].asNumber(), tolRot);
+      near("rot.w", s->rot.w, r[3].asNumber(), tolRot);
+      const Team* t1 = g.team("team1");
+      near("team1.timeMs", t1 ? t1->timeMs : 0.0, cp["teamTimeMs"].asNumber(), tolTeamTime);
+      CHECK(static_cast<int>(g.map.path.size()) == cp["pathRemaining"].asInt(-1));
+      CHECK(static_cast<int>(g.objects.size()) == cp["objects"].asInt(-1));
+    }
+    CHECK(si == snaps.size());
+  }
+  CHECK(scenarios >= 2);
+  std::printf("replay parity: %d scenarios checked against TS snapshots\n", scenarios);
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -228,6 +328,7 @@ int main(int argc, char** argv) {
   testProto();
   testTables(root);
   testSim(root);
+  testReplayParity(root);
   if (runLevel(root, "ctf-easy", 900, true) != 0) g_failures++;
   if (runLevel(root, "tt-easy-01", 900, true) != 0) g_failures++;
   if (runLevel(root, "kots-solo-easy", 900, true) != 0) g_failures++;

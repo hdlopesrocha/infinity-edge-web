@@ -1,0 +1,305 @@
+{
+  "version": 1,
+  "description": "Deterministic TS/C++ simulation replay parity traces (fixed timestep 30 Hz, fixed input, Time Trial level; no visual/smoke RNG paths).",
+  "tolerances": {
+    "pos": 0.01,
+    "vel": 0.01,
+    "rot": 0.0001,
+    "teamTimeMs": 0.1
+  },
+  "scenarios": [
+    {
+      "name": "tt-easy-01-throttle-fire",
+      "level": "tt-easy-01",
+      "file": "SinglePlayer_TT_Easy_01_Level.json",
+      "ticks": 300,
+      "dtMs": 33.333333333333336,
+      "countdownMs": 0,
+      "input": {
+        "throttle": 1,
+        "stickX": 0,
+        "stickY": 0,
+        "fire": true,
+        "homing": false,
+        "nitro": false
+      },
+      "checkpoints": [
+        30,
+        60,
+        100,
+        150,
+        200,
+        300
+      ],
+      "snapshots": [
+        {
+          "tick": 30,
+          "pos": [
+            0,
+            0,
+            45.7422981262207
+          ],
+          "vel": [
+            0,
+            0,
+            64
+          ],
+          "rot": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "teamTimeMs": 499.9999999999999,
+          "pathRemaining": 6,
+          "objects": 1
+        },
+        {
+          "tick": 60,
+          "pos": [
+            0,
+            0,
+            109.74227142333984
+          ],
+          "vel": [
+            0,
+            0,
+            64
+          ],
+          "rot": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "teamTimeMs": 1499.9999999999993,
+          "pathRemaining": 5,
+          "objects": 1
+        },
+        {
+          "tick": 100,
+          "pos": [
+            0,
+            0,
+            195.07553100585938
+          ],
+          "vel": [
+            0,
+            0,
+            64
+          ],
+          "rot": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "teamTimeMs": 2833.333333333335,
+          "pathRemaining": 3,
+          "objects": 1
+        },
+        {
+          "tick": 150,
+          "pos": [
+            0,
+            0,
+            301.7420959472656
+          ],
+          "vel": [
+            0,
+            0,
+            64
+          ],
+          "rot": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "teamTimeMs": 4500.000000000004,
+          "pathRemaining": 2,
+          "objects": 1
+        },
+        {
+          "tick": 200,
+          "pos": [
+            0,
+            0,
+            367.8753662109375
+          ],
+          "vel": [
+            0,
+            0,
+            64
+          ],
+          "rot": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "teamTimeMs": 5533.333333333328,
+          "pathRemaining": 0,
+          "objects": 1
+        },
+        {
+          "tick": 300,
+          "pos": [
+            0,
+            0,
+            367.8753662109375
+          ],
+          "vel": [
+            0,
+            0,
+            64
+          ],
+          "rot": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "teamTimeMs": 5533.333333333328,
+          "pathRemaining": 0,
+          "objects": 1
+        }
+      ]
+    },
+    {
+      "name": "tt-easy-01-steer-fire",
+      "level": "tt-easy-01",
+      "file": "SinglePlayer_TT_Easy_01_Level.json",
+      "ticks": 120,
+      "dtMs": 33.333333333333336,
+      "countdownMs": 0,
+      "input": {
+        "throttle": 1,
+        "stickX": 0.25,
+        "stickY": 0,
+        "fire": true,
+        "homing": false,
+        "nitro": false
+      },
+      "checkpoints": [
+        10,
+        30,
+        60,
+        90,
+        120
+      ],
+      "snapshots": [
+        {
+          "tick": 10,
+          "pos": [
+            -0.2744419276714325,
+            0,
+            7.081079006195068
+          ],
+          "vel": [
+            -2.1959452629089355,
+            0,
+            36.71446990966797
+          ],
+          "rot": [
+            0,
+            -0.062459323555231094,
+            0,
+            0.9980475306510925
+          ],
+          "teamTimeMs": 0,
+          "pathRemaining": 6,
+          "objects": 1
+        },
+        {
+          "tick": 30,
+          "pos": [
+            -5.836797714233398,
+            0,
+            45.262916564941406
+          ],
+          "vel": [
+            -13.992186546325684,
+            0,
+            62.45173263549805
+          ],
+          "rot": [
+            0,
+            -0.186403289437294,
+            0,
+            0.9824733138084412
+          ],
+          "teamTimeMs": 499.9999999999999,
+          "pathRemaining": 6,
+          "objects": 1
+        },
+        {
+          "tick": 60,
+          "pos": [
+            -30.105003356933594,
+            0,
+            104.1436996459961
+          ],
+          "vel": [
+            -34.0413932800293,
+            0,
+            54.1957893371582
+          ],
+          "rot": [
+            0,
+            -0.36627259850502014,
+            0,
+            0.9305076003074646
+          ],
+          "teamTimeMs": 1499.9999999999993,
+          "pathRemaining": 5,
+          "objects": 1
+        },
+        {
+          "tick": 90,
+          "pos": [
+            -73.5441665649414,
+            0,
+            150.64552307128906
+          ],
+          "vel": [
+            -51.34297561645508,
+            0,
+            38.208621978759766
+          ],
+          "rot": [
+            0,
+            -0.5333026051521301,
+            0,
+            0.8459245562553406
+          ],
+          "teamTimeMs": 2500,
+          "pathRemaining": 5,
+          "objects": 1
+        },
+        {
+          "tick": 120,
+          "pos": [
+            -130.93455505371094,
+            0,
+            178.11871337890625
+          ],
+          "vel": [
+            -61.7585334777832,
+            0,
+            16.789390563964844
+          ],
+          "rot": [
+            0,
+            -0.6816384792327881,
+            0,
+            0.7316890954971313
+          ],
+          "teamTimeMs": 3500.0000000000045,
+          "pathRemaining": 5,
+          "objects": 1
+        }
+      ]
+    }
+  ]
+}
