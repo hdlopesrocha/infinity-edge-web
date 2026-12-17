@@ -10,10 +10,15 @@ Validation date: 2026-12-17 (native services / WebRTC multiplayer host+guest + h
 
 ## Validation evidence
 
-- Web: `npm run typecheck` passed; `npm test` 35 test files passed / 1 skipped;
-  313 tests passed / 1 skipped (314 total); `npm run build` passed;
+- Web: `npm run typecheck` passed; `npm test` 36 test files passed / 1 skipped;
+  318 tests passed / 1 skipped (319 total); `npm run build` passed;
   `npm run shared:validate` passed (18 shader programs validated for GLSL ES
   3.00 + Vulkan SPIR-V + spirv-val); `npm run server:test` ctest 3/3 passed.
+- Visual parity tooling: `tools/visual-parity.mjs` decodes Chrome/adb PNG
+  captures and computes SSIM/PSNR/MAE/mean colour delta with ignore masks and
+  optional diff PNGs; `tests/visual-parity.test.ts` (5 tests) covers codec
+  round-trip, metrics, masks and the CLI `compare`/`manifest` entry points.
+  Detailed workflow in `docs/VISUAL_PARITY.md`.
 - Android build: `npm run android:build` (`:app:assembleDebug`) passed;
   `npm run android:test` (`:app:testDebugUnitTest`) passed (15 Kotlin JVM
   tests: Nostr/NIP-04/BIP-340, multiplayer signalling crypto + frame/voice
@@ -144,7 +149,7 @@ Validation date: 2026-12-17 (native services / WebRTC multiplayer host+guest + h
 | Shop (LNURL-pay) + ownership | `src/game/shop.ts` item/preset table | Native items Sniper 300 / Oracle 750 / Deadeye 1500 sats; reads `VITE_IE_SHOP_LUD16` into `BuildConfig.SHOP_LUD16` at Gradle build time; resolves LUD-16 address via HTTPS `.well-known/lnurlp`, requests invoice, pays with linked NWC wallet, persists owned item ids in `ie_prefs.xml`, unlocks shop aimbot presets | Emulator Shop screen + owned-state path; wallet/seller-absent status verified; live purchase not exercised | Network on background executor | Matches Web shop items/details layout | No seller configured by default (read-only shop); live LNURL fetch/payment unverified; no ownership clear button in UI (JNI method exists); no nostr receipt publishing | In progress |
 | APK icon + packaging | Web `public/apple-touch-icon.png` / `favicon.ico` | Adaptive + legacy launcher icons (`mipmap-*/ic_launcher.png`, `ic_launcher_round.png`, `ic_launcher_foreground.png`, `mipmap-anydpi-v26/*.xml`, `@color/ic_launcher_background`), manifest `android:icon`/`roundIcon`; version 1.1.15 (code 20) | `aapt dump badging` selects `mipmap-anydpi-v26/ic_launcher.xml`; APK contains all density PNGs | n/a | Dark navy icon with the shared ship artwork | Uses existing Web icon art (no new marketing icon); no monochrome themed-icon layer | Tested (APK inspection) |
 | Performance instrumentation + debug overlay | shared metric ideas; web perf probe | 3 s native log: fps, smoothed frame ms, p50/p95/p99 frame ms, measured CPU work ms, GPU frame timestamp ms (when supported), draws, triangles, pipeline switches, visible/culled objects, LOD distribution, RSS MB, network RTT (Pong decode), dynamic quality level, thermal status, screen id; `debug.ie.overlay` HUD panel; HUD ms toggle (`showMs`); `Renderer::Stats`; `debug.ie.level` / `debug.ie.result` automation hooks | Emulator log line and overlay screenshot; dynamic downshift logged; GPU timestamp queries enabled on SwiftShader (`gpu=94.54ms`) | Emulator baseline recorded (SwiftShader); whole-frame GPU timestamp available, no per-pass GPU timing yet | n/a | No per-pass GPU timing, no ADPF/Swappy, overlay gated by adb property (not exposed in release UI), thermal listener only status 0 verified on emulator | In progress |
-| Visual parity scenes/screenshots | deterministic harness needed | Web screenshots captured at 1280x640 via Chrome headless; Android screenshots captured via adb at 1280x640 | Manual side-by-side + bbox/pixel-mean checks; no automated SSIM/PSNR harness yet | n/a | Main menu/About/HUD boxes align within ~1-4 px; scene mean colors match menu/HUD closely | Remaining gaps: HUD system-ui font (Noto Sans) vs web font, focus veil flat/default off, procedural cloud/smoke detail differs slightly, new service screens use OSDK Noto/DejaVu typography and native dialog text entry | In progress |
+| Visual parity scenes/screenshots | `tools/visual-parity.mjs` (dependency-free PNG decode/encode, block-luma SSIM, PSNR, RGB MAE/mean delta, ignored rectangles, diff PNG, `compare`/`manifest` CLI) | `tools/screenshots.mjs` supports `--size 1280x640`; Web screenshots captured via Chrome headless | Android screenshots captured via `adb exec-out screencap -p` at 1280x640 | `tests/visual-parity.test.ts` (5 tests: codec round-trip, identical/perturbed metrics, masks, dimension mismatch, CLI compare/manifest/diff); A/A and A/B on real Chrome/adb 1280x640 PNGs | n/a | Main menu/About/HUD boxes align within ~1-4 px; scene mean colors match menu/HUD closely | Remaining gaps: committed reference scene set + CI tolerance gate not set up yet; no depth/object-mask comparison channels; HUD system-ui font (Noto Sans) vs web font, focus veil flat/default off, procedural cloud/smoke detail differs slightly, new service screens use OSDK Noto/DejaVu typography and native dialog text entry | In progress |
 
 ## Platform-specific by design
 

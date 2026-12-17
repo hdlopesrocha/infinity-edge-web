@@ -24,6 +24,9 @@ const OUT = arg('--out', 'tools/shots');
 const ONLY = arg('--only', '');
 const PORT = Number(arg('--port', '9222'));
 const EXTRA = Number(arg('--extra', '0'));
+const SIZE = String(arg('--size', '800x480')).split('x').map(Number);
+const VIEW_W = Number.isFinite(SIZE[0]) && SIZE[0] > 0 ? SIZE[0] : 800;
+const VIEW_H = Number.isFinite(SIZE[1]) && SIZE[1] > 0 ? SIZE[1] : 480;
 
 // route, settle time (ms), label
 const SHOTS = [
@@ -56,7 +59,7 @@ const proc = spawn(chrome, [
   `--user-data-dir=${profile}`,
   '--no-first-run', '--no-default-browser-check', '--disable-gpu-sandbox',
   '--use-angle=swiftshader', '--enable-unsafe-swiftshader',
-  '--window-size=800,480', '--hide-scrollbars',
+  `--window-size=${VIEW_W},${VIEW_H}`, '--hide-scrollbars',
   'about:blank',
 ], { stdio: 'ignore' });
 
@@ -106,7 +109,7 @@ await cdp.send('Runtime.enable');
 await cdp.send('Log.enable');
 await cdp.send('Network.enable');
 await cdp.send('Emulation.setDeviceMetricsOverride',
-  { width: 800, height: 480, deviceScaleFactor: 1, mobile: false });
+  { width: VIEW_W, height: VIEW_H, deviceScaleFactor: 1, mobile: false });
 
 const problems = [];
 const since = () => { cdp.events.length = 0; };

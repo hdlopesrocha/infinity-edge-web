@@ -42,6 +42,7 @@ npm run room:e2e        # waiting room: chat, voice, team picks, PLAY (real inpu
 npm run boot:e2e        # boot screens reach the painted main menu on their own
 
 # verification tooling (headless Chrome, no extra dependencies)
+npm run parity:compare -- compare a.png b.png --min-ssim 0.9  # PNG SSIM/PSNR visual diff
 npm run ui:e2e          # real-mouse UI run: menus, options, lobby, pause chrome
 npm run asset-server    # HTTP + WebSocket asset channel on :8090
 npm run shots           # screenshots of every route -> tools/shots/
