@@ -1,0 +1,57 @@
+{
+  "viewport": {
+    "width": 1280,
+    "height": 640
+  },
+  "baselineDir": "tests/visual-baselines/web",
+  "scenes": [
+    {
+      "name": "menu",
+      "route": "/menu",
+      "wait": "window.__ieRenderer && window.__ieRenderer.onFrame && window.__ieRenderer.uiOverlay && window.__ieStore && window.__ieStore.loading.active === false && window.__ieGame && window.__ieGame.gameType === 'BACK'",
+      "frames": 12,
+      "dt": 33.333333,
+      "minSsim": 0.92,
+      "minPsnr": 20,
+      "maxMae": 8,
+      "maxMeanDelta": 3,
+      "ignore": []
+    },
+    {
+      "name": "settings",
+      "route": "/settings",
+      "wait": "window.__ieRenderer && window.__ieRenderer.onFrame && window.__ieRenderer.uiOverlay && window.__ieStore && window.__ieStore.loading.active === false && window.__ieGame && window.__ieGame.gameType === 'BACK'",
+      "frames": 12,
+      "dt": 33.333333,
+      "minSsim": 0.92,
+      "minPsnr": 20,
+      "maxMae": 8,
+      "maxMeanDelta": 3,
+      "ignore": []
+    },
+    {
+      "name": "briefing-tt-easy-01",
+      "route": "/briefing/tt-easy-01",
+      "wait": "window.__ieRenderer && window.__ieRenderer.onFrame && window.__ieRenderer.uiOverlay && window.__ieStore && window.__ieStore.scoreboard && window.__ieStore.loading.active === false && window.__ieGame && window.__ieGame.gameType === 'BACK'",
+      "frames": 12,
+      "dt": 33.333333,
+      "minSsim": 0.92,
+      "minPsnr": 20,
+      "maxMae": 8,
+      "maxMeanDelta": 3,
+      "ignore": []
+    },
+    {
+      "name": "game-ctf-easy",
+      "route": "/game/ctf-easy",
+      "wait": "window.__ieRenderer && window.__ieRenderer.onFrame && window.__ieGame && window.__ieGame.gameType === 'CTF' && window.__ieStore && window.__ieStore.loading.active === false",
+      "frames": 36,
+      "dt": 33.333333,
+      "minSsim": 0.88,
+      "minPsnr": 17,
+      "maxMae": 11,
+      "maxMeanDelta": 5,
+      "ignore": []
+    }
+  ]
+}

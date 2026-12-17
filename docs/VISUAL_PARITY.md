@@ -28,6 +28,10 @@ node tools/visual-parity.mjs compare ref.png candidate.png \
 
 # Batch manifest (paths relative to the manifest file; optional "diff" per scene)
 npm run parity:compare -- manifest scenes.json --json
+
+# Deterministic Web regression gate (production dist + committed baselines)
+npm run build && npm run visual:gate
+npm run visual:update   # refresh tests/visual-baselines/web/*.png after review
 ```
 
 Example manifest (`scenes.json`):
@@ -74,13 +78,54 @@ A failing threshold exits with code 1; malformed arguments/PNG return code 2.
   run at different timestamps — compare HUD/menu regions via `ignore` or pause
   first).
 
+## Deterministic Web reference set and CI gate
+
+`tools/visual-gate.mjs` is the committed regression gate for the Web build. It
+serves the production `dist/` in-process, launches headless Chrome at
+1280x640, and before navigation stubs `requestAnimationFrame` so the app never
+runs wall-clock-driven frames. Each scene in `tools/visual-scenes.json` waits
+for its route/asset readiness, stops the renderer loop, pumps a fixed number
+of deterministic frames via `renderer.onFrame(dt)`, flushes Vue microtasks and
+writes a PNG with `Page.captureScreenshot`. The PNG is compared against the
+committed baseline in `tests/visual-baselines/web/` using the same
+SSIM/PSNR/MAE/mean-delta/ignore-rectangle metrics as `visual-parity.mjs`;
+failing runs write `tests/visual-results/<scene>.png` and `.diff.png`
+(gitignored) and exit 1.
+
+Current scenes (1280x640, default options, fresh Chrome profile):
+
+| Scene | Route | Frames × dt | Notes |
+|---|---|---|---|
+| `menu` | `#/menu` | 12 × 33.33 ms | Main Menu chrome + Background scene |
+| `settings` | `#/settings` | 12 × 33.33 ms | Options General tab, defaults |
+| `briefing-tt-easy-01` | `#/briefing/tt-easy-01` | 12 × 33.33 ms | Briefing roster/mission/high scores |
+| `game-ctf-easy` | `#/game/ctf-easy` | 36 × 33.33 ms | CTF countdown/HUD (fixed step) |
+
+Thresholds live in `tools/visual-scenes.json` (menus/briefing: SSIM ≥ 0.92,
+PSNR ≥ 20 dB, MAE ≤ 8, |mean Δ| ≤ 3; game: SSIM ≥ 0.88, PSNR ≥ 17 dB,
+MAE ≤ 11, |mean Δ| ≤ 5) so minor cross-machine font/AA differences pass while
+layout, colour, missing-scene or broken-render regressions fail. Two local
+A/A runs were bit-identical for all four scenes (SSIM 1.0, MAE 0).
+`tests/visual-baseline.test.ts` additionally checks the manifest, baseline
+dimensions and tolerance/mask validity.
+
+The gate runs in `.github/workflows/release.yml` after `npm run build` on
+GitHub Actions (Ubuntu runner with Chrome); `npm run visual:update` refreshes
+baselines only after a reviewed visual change.
+
 ## Scope and current coverage
 
 - Unit tests: `tests/visual-parity.test.ts` covers PNG round-trip,
   identical/perturbed metrics, ignored rectangles, dimension mismatch, CLI
-  `compare`/`manifest` exit codes and diff image output.
-- Real 1280x640 captures from Chrome/adb were decoded and compared A/A (SSIM
-  1.0, MAE 0) and A/B (diff PNG written) during the 1.1.15 follow-up.
-- Not yet automated: committed baseline screenshots, depth/object-mask channels
-  and a CI tolerance gate. Capture remains a documented manual step until a
-  reference set is checked in.
+  `compare`/`manifest` exit codes and diff image output;
+  `tests/visual-baseline.test.ts` validates the committed Web scene manifest
+  and baseline PNG set.
+- Deterministic Web regression baseline: 4 committed 1280x640 scenes under
+  `tests/visual-baselines/web/` with the frame-stepped headless-Chrome gate
+  above (run locally and in the release workflow).
+- Android captures remain manual/emulator-driven (and Android vs Web same-scene
+  comparison uses `visual-parity.mjs manifest` with `ignore` masks for animated
+  backgrounds); there is no Android emulator step in the GitHub workflow.
+- Not implemented: depth/object-mask comparison channels; Android live capture
+  in CI. HUD fonts and procedural cloud/smoke detail remain expected differences
+  between Web and Android and are documented in `docs/PLATFORM_PARITY.md`.

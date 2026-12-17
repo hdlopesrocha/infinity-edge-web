@@ -53,6 +53,12 @@ jobs:
       - name: Run Web and shared tests
         run: npm test
 
+      - name: Build Web bundle for visual gate
+        run: npm run build
+
+      - name: Run Web visual regression gate
+        run: npm run visual:gate
+
       - name: Build native Android APK
         run: |
           chmod +x android/gradlew
