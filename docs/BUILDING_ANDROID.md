@@ -85,11 +85,11 @@ adb shell setprop debug.ie.overlay 1    # debug metrics panel over the live HUD 
 Runtime logging (`InfinityEdge` tag) reports Vulkan device/capabilities, the
 selected quality profile, engine/audio init (`AudioEngine ready: ... cues`,
 `music started`), and periodic
-`fps=... frame=...ms p50=... p95=... p99=... work=...ms draws=... tris=...
-pipes=... vis=... cull=... lod=0/1/2/3 mem=...MB rtt=...ms q=... thermal=...
-screen=...` metrics every 3 s (frame-time percentiles, measured CPU work,
-pipeline switches, visible/culled counts, LOD draw histogram, RSS and server
-Pong RTT). `debug.ie.overlay` paints the same metrics over the live HUD.
+`fps=... frame=...ms p50=... p95=... p99=... work=...ms gpu=...ms draws=...
+tris=... pipes=... vis=... cull=... lod=0/1/2/3 mem=...MB rtt=...ms q=...
+thermal=... screen=...` metrics every 3 s (frame-time percentiles, measured
+CPU work, Vulkan whole-frame GPU timestamp time when supported, pipeline
+switches, visible/culled counts, LOD draw histogram, RSS and server Pong RTT). `debug.ie.overlay` paints the same metrics over the live HUD.
 Dynamic quality levels 0-2 adapt lens flare, zoom-blur samples, smoke budget
 and frame pacing from measured p95 frame time vs the profile target FPS with
 2-window downshift / 6-window upshift hysteresis; Android thermal status
@@ -256,7 +256,7 @@ menus/HUD remain part of the engine rendering.
 - Launcher icon: adaptive + legacy mipmaps generated from the shared ship
   artwork (`res/mipmap-*/ic_launcher*`, `mipmap-anydpi-v26/*.xml`,
   `@color/ic_launcher_background`); manifest sets `android:icon` and
-  `android:roundIcon`. Version 1.1.10 (versionCode 15).
+  `android:roundIcon`. Version 1.1.11 (versionCode 16).
 
 ## Current limitations / untested configurations
 
@@ -299,8 +299,8 @@ menus/HUD remain part of the engine rendering.
   and persists the copy; audible playback of a picked file was not verified on
   the `-no-audio` emulator.
 - Native post chain runs single-buffered (`kFramesInFlight=1`); double-buffered
-  targets, separate sharp-ships zoom overlay and GPU timestamp/per-pass timing
-  instrumentation are future work. Model LOD selection is implemented, but
+  targets, separate sharp-ships zoom overlay and per-pass GPU timing
+  instrumentation are future work (whole-frame GPU timestamps are implemented). Model LOD selection is implemented, but
   texture compression (ASTC/KTX2), mipmaps, GPU-driven culling/indirect draws,
   dynamic render-target resolution scaling and ADPF/Swappy are not yet
   implemented. The measured dynamic quality levels and Android thermal status

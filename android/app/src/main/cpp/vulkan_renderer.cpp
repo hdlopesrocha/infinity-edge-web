@@ -271,6 +271,9 @@ bool VulkanRenderer::pickDevice(std::string* err) {
     if (props.apiVersion < VK_API_VERSION_1_0) continue;
     physical_ = pd;
     queueFamily_ = static_cast<uint32_t>(graphics);
+    gpuTimestampSupported_ = qprops[graphics].timestampValidBits > 0 &&
+                             props.limits.timestampPeriod > 0.0f;
+    gpuTimestampPeriodNs_ = props.limits.timestampPeriod > 0.0f ? props.limits.timestampPeriod : 1.0f;
     caps_ = ie::rhi::Capabilities{};
     caps_.backend = ie::rhi::Backend::Vulkan;
     caps_.deviceName = props.deviceName;
@@ -366,6 +369,16 @@ bool VulkanRenderer::createDevice(std::string* err) {
   if (vkCheck(vkCreateCommandPool(device_, &pci, nullptr, &commandPool_), "vkCreateCommandPool", err) != VK_SUCCESS) {
     return false;
   }
+  if (gpuTimestampSupported_) {
+    VkQueryPoolCreateInfo qpci{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
+    qpci.queryType = VK_QUERY_TYPE_TIMESTAMP;
+    qpci.queryCount = 2;
+    if (vkCreateQueryPool(device_, &qpci, nullptr, &gpuQueryPool_) != VK_SUCCESS) {
+      gpuQueryPool_ = VK_NULL_HANDLE;
+      gpuTimestampSupported_ = false;
+    }
+  }
+  LOGI("GPU timestamps: %s", gpuQueryPool_ != VK_NULL_HANDLE ? "enabled" : "unavailable");
   return true;
 }
 
@@ -1266,6 +1279,8 @@ void VulkanRenderer::destroyAllResources() {
   destroyBuffer(&glowMesh_.vertex);
   destroyBuffer(&glowMesh_.index);
   if (surface_ && instance_) { vkDestroySurfaceKHR(instance_, surface_, nullptr); surface_ = VK_NULL_HANDLE; }
+  if (gpuQueryPool_) { vkDestroyQueryPool(device_, gpuQueryPool_, nullptr); gpuQueryPool_ = VK_NULL_HANDLE; }
+  if (commandPool_) { vkDestroyCommandPool(device_, commandPool_, nullptr); commandPool_ = VK_NULL_HANDLE; }
   if (device_) { vkDestroyDevice(device_, nullptr); device_ = VK_NULL_HANDLE; }
   if (instance_) { vkDestroyInstance(instance_, nullptr); instance_ = VK_NULL_HANDLE; }
 }
@@ -2060,6 +2075,16 @@ bool VulkanRenderer::beginFrame() {
   Frame& f = frames_[currentFrame_];
   vkWaitForFences(device_, 1, &f.fence, VK_TRUE, UINT64_MAX);
   vkResetFences(device_, 1, &f.fence);
+  if (gpuQueryPool_ != VK_NULL_HANDLE && gpuQueryPending_) {
+    uint64_t ts[2] = {0, 0};
+    const VkResult qr = vkGetQueryPoolResults(device_, gpuQueryPool_, 0, 2, sizeof(ts), ts,
+                                              sizeof(uint64_t), VK_QUERY_RESULT_64_BIT);
+    gpuQueryPending_ = false;
+    if (qr == VK_SUCCESS && ts[1] >= ts[0]) {
+      const double ns = static_cast<double>(ts[1] - ts[0]) * static_cast<double>(gpuTimestampPeriodNs_);
+      stats_.gpuTimeMs = static_cast<float>(ns / 1.0e6);
+    }
+  }
 
   VkResult ar = vkAcquireNextImageKHR(device_, swapchain_, UINT64_MAX, f.imageAvailable, VK_NULL_HANDLE, &imageIndex_);
   if (ar == VK_ERROR_OUT_OF_DATE_KHR || ar == VK_SUBOPTIMAL_KHR) {
@@ -2081,6 +2106,10 @@ bool VulkanRenderer::beginFrame() {
   VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
   bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
   vkBeginCommandBuffer(f.cmd, &bi);
+  if (gpuQueryPool_ != VK_NULL_HANDLE) {
+    vkCmdResetQueryPool(f.cmd, gpuQueryPool_, 0, 2);
+    vkCmdWriteTimestamp(f.cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, gpuQueryPool_, 0);
+  }
 
   // Upload the latest software-painted UI into this frame slot. Each slot
   // tracks the HUD version it contains, so successive frames never alternate
@@ -3023,6 +3052,9 @@ bool VulkanRenderer::finishEyeComposite(float vx, float vy, float vw, float vh, 
     bbPassDone_ = false;
     return true;
   }
+  if (gpuQueryPool_ != VK_NULL_HANDLE) {
+    vkCmdWriteTimestamp(f.cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, gpuQueryPool_, 1);
+  }
 
   vkEndCommandBuffer(f.cmd);
   VkPipelineStageFlags waitStage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
@@ -3040,6 +3072,7 @@ bool VulkanRenderer::finishEyeComposite(float vx, float vy, float vw, float vh, 
     frameActive_ = false;
     return false;
   }
+  if (gpuQueryPool_ != VK_NULL_HANDLE) gpuQueryPending_ = true;
   VkPresentInfoKHR pi{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
   pi.waitSemaphoreCount = 1;
   pi.pWaitSemaphores = &f.renderFinished;

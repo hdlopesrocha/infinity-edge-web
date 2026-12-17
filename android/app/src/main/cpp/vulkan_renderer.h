@@ -115,6 +115,8 @@ class VulkanRenderer {
     uint64_t triangles = 0;
     uint64_t pipelineSwitches = 0;
     uint64_t frameIndex = 0;
+    /** Last completed GPU frame time in ms, or < 0 when timestamps are unavailable. */
+    float gpuTimeMs = -1.0f;
   };
   const Stats& stats() const { return stats_; }
 
@@ -345,5 +347,9 @@ class VulkanRenderer {
   float skyContrast_ = 1.0f;
   Stats stats_;
   VkPipeline lastPipeline_ = VK_NULL_HANDLE;
+  VkQueryPool gpuQueryPool_ = VK_NULL_HANDLE;
+  bool gpuTimestampSupported_ = false;
+  bool gpuQueryPending_ = false;
+  float gpuTimestampPeriodNs_ = 1.0f;
   std::vector<VkFence> pendingFences_;
 };

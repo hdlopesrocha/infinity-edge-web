@@ -113,15 +113,21 @@ KEYCODE_HOME triggers `APP_CMD_TERM_WINDOW`, re-entering triggers
 `APP_CMD_INIT_WINDOW`; process keeps running and frame counter continues.
 
 Native instrumentation logs every 3 s:
-`fps=... frame=...ms p50=... p95=... p99=... work=...ms draws=... tris=...
-pipes=... vis=... cull=... lod=0/1/2/3 mem=...MB rtt=...ms q=... thermal=...
-screen=...`. `work` measures CPU time around tick + HUD/menu paint + Vulkan
-command submission; `pipes` counts pipeline bindings that actually switch
-pipelines in the frame; `vis`/`cull` come from the frustum pass; `lod` is the
-histogram of solid-model LOD draws; `mem` is `/proc/self/status` VmRSS; `rtt`
-is decoded from server `Pong` frames. `debug.ie.overlay` paints the same
-metrics over the live HUD. Frame-time percentiles are over the last 128
-frames. GPU timestamp queries and per-pass GPU timing are not implemented.
+`fps=... frame=...ms p50=... p95=... p99=... work=...ms gpu=...ms draws=...
+tris=... pipes=... vis=... cull=... lod=0/1/2/3 mem=...MB rtt=...ms q=...
+thermal=... screen=...`. `work` measures CPU time around tick + HUD/menu paint
++ Vulkan command submission; `gpu` is a whole-frame Vulkan timestamp query
+(two timestamps around the command buffer, read after the next fence wait;
+reported only when the graphics queue exposes timestamps, otherwise `-1.00`);
+`pipes` counts pipeline bindings that actually switch pipelines in the frame;
+`vis`/`cull` come from the frustum pass; `lod` is the histogram of solid-model
+LOD draws; `mem` is `/proc/self/status` VmRSS; `rtt` is decoded from server
+`Pong` frames. `debug.ie.overlay` paints the same metrics over the live HUD.
+Frame-time percentiles are over the last 128 frames. Per-pass GPU timing is
+not implemented. Emulator SwiftShader sample (CTF `ctf-easy`, 1280x640):
+`fps=10.1 frame=96.13ms p50=100.00ms p95=100.00ms p99=100.00ms work=108.95ms
+gpu=94.54ms draws=34 tris=2385 pipes=9 vis=4 cull=8019 lod=1/0/0/1 ...` —
+whole-frame GPU time tracks the software-rasterized frame cost.
 
 Dynamic quality (1.1.9) evaluates each 3 s window against the selected
 profile's `targetFps` with hysteresis: slow p95 (> 1.5x budget) or thermal

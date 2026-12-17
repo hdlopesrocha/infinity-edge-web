@@ -1663,8 +1663,48 @@ bool EngineHost::activateRegion(const std::string& id) {
   if (id == "toggle:zoomBlur") { zoomBlur_ = !zoomBlur_; paintMenu(); renderer_.setHudImage(hudImage_); return true; }
   if (id.rfind("crumb:", 0) == 0) {
     const int n = std::atoi(id.c_str() + 6);
-    if (n == 0) { goBackScreen(); return true; }
-    for (int i = 0; i < n; ++i) goBackScreen();
+    if (screen_ == UiScreen::Settings) {
+      // Preserve unsaved-settings rollback / pause-return semantics.
+      if (n == 0) goBackScreen();
+      return true;
+    }
+    if (screen_ == UiScreen::Result || screen_ == UiScreen::Paused) {
+      if (n == 0) goBackScreen();
+      return true;
+    }
+    // Web clickable trail: each crumb jumps straight to its route screen.
+    UiScreen target = UiScreen::MainMenu;
+    if (n == 0) {
+      target = UiScreen::MainMenu;
+    } else if (screen_ == UiScreen::Shop && n == 1) {
+      target = UiScreen::Hangar;
+    } else if (screen_ == UiScreen::ModeTracks && n == 1) {
+      target = UiScreen::SinglePlayer;
+    } else if (screen_ == UiScreen::ModeTracks && n == 2) {
+      target = UiScreen::ModeTT;
+    } else if (screen_ == UiScreen::Briefing) {
+      if (n == 1) target = UiScreen::SinglePlayer;
+      else if (n == 2) {
+        if (briefingLevel_.rfind("ctf-", 0) == 0) target = UiScreen::ModeCTF;
+        else if (briefingLevel_.rfind("tt-", 0) == 0) target = UiScreen::ModeTT;
+        else if (briefingLevel_.rfind("kots-", 0) == 0) target = UiScreen::ModeKOTS;
+        else if (briefingLevel_.rfind("surv-", 0) == 0) target = UiScreen::ModeSURV;
+        else target = UiScreen::SinglePlayer;
+      } else if (n == 3) {
+        if (briefingLevel_.rfind("tt-", 0) == 0) {
+          if (briefingLevel_.rfind("tt-easy", 0) == 0) trackDiff_ = "easy";
+          else if (briefingLevel_.rfind("tt-normal", 0) == 0) trackDiff_ = "normal";
+          else trackDiff_ = "hard";
+          target = UiScreen::ModeTracks;
+        } else {
+          target = UiScreen::SinglePlayer;
+        }
+      }
+    } else if (n == 1 && (screen_ == UiScreen::ModeCTF || screen_ == UiScreen::ModeTT ||
+                          screen_ == UiScreen::ModeKOTS || screen_ == UiScreen::ModeSURV)) {
+      target = UiScreen::SinglePlayer;
+    }
+    enterScreen(target);
     return true;
   }
   if (id == "/single-player") { enterScreen(UiScreen::SinglePlayer); return true; }
@@ -5141,8 +5181,9 @@ void EngineHost::renderIfReady(float dtSeconds) {
         }
       }
     }
-    LOGI("fps=%.1f frame=%.2fms p50=%.2fms p95=%.2fms p99=%.2fms work=%.2fms draws=%llu tris=%llu pipes=%llu vis=%d cull=%d lod=%d/%d/%d/%d mem=%.1fMB rtt=%dms q=%d thermal=%d screen=%d",
-         fps_, smoothedFrameMs_, p50Ms_, p95Ms_, p99Ms_, workEmaMs_,
+    const float gpuMs = renderer_.stats().gpuTimeMs;
+    LOGI("fps=%.1f frame=%.2fms p50=%.2fms p95=%.2fms p99=%.2fms work=%.2fms gpu=%.2fms draws=%llu tris=%llu pipes=%llu vis=%d cull=%d lod=%d/%d/%d/%d mem=%.1fMB rtt=%dms q=%d thermal=%d screen=%d",
+         fps_, smoothedFrameMs_, p50Ms_, p95Ms_, p99Ms_, workEmaMs_, gpuMs,
          static_cast<unsigned long long>(lastDraws_),
          static_cast<unsigned long long>(lastTris_),
          static_cast<unsigned long long>(lastPipes_),
@@ -5707,8 +5748,9 @@ void EngineHost::paintHud() {
   }
   if (debugOverlay_) {
     char l1[128], l2[128], l3[128], l4[128], l5[128];
-    std::snprintf(l1, sizeof(l1), "q=%d th=%d fps=%.1f frame=%.1f work=%.1fms",
-                  qualityLevel_, thermalStatus_, fps_, smoothedFrameMs_, workEmaMs_);
+    const float gpuMs = renderer_.stats().gpuTimeMs;
+    std::snprintf(l1, sizeof(l1), "q=%d th=%d fps=%.1f frame=%.1f work=%.1f gpu=%.1fms",
+                  qualityLevel_, thermalStatus_, fps_, smoothedFrameMs_, workEmaMs_, gpuMs);
     std::snprintf(l2, sizeof(l2), "p50=%.1f p95=%.1f p99=%.1f ms", p50Ms_, p95Ms_, p99Ms_);
     std::snprintf(l3, sizeof(l3), "draws=%llu tris=%llu pipes=%llu",
                   static_cast<unsigned long long>(lastDraws_),
