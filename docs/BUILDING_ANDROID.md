@@ -101,7 +101,15 @@ active in a live match, an extra swapchain overlay pass (colour LOAD, depth
 CLEAR, `_overlay` lit/glow/plume pipelines) redraws visible ships, shields,
 engine plumes and team glows sharp over the blurred composite, matching Web
 `GameInstance.drawShipsSharp`; the emulator log reports
-`sharp ship overlay active: N ships (zoom blur)`. Menus, HUD and the software painter use the
+`sharp ship overlay active: N ships (zoom blur)`. On Android 13+ the native
+render thread also opens an ADPF `PerformanceHintSession` through runtime
+resolved NDK `performance_hint.h` symbols: it reports the measured render work
+each frame, tracks the thermal 16.67 ms / 33.33 ms frame target and enables the
+API 35 power-efficiency hint at thermal status ≥ 2 (old APIs/unavailable
+services log `ADPF hints unavailable ...` and continue normally). Emulator
+verification logs `ADPF hints enabled: API 35 thread=... target=16.67ms ...`
+and `ADPF prefer power efficiency: on/off`; test thermal states with
+`adb shell cmd thermalservice override-status 2` (then reset with `0`). Menus, HUD and the software painter use the
 bundled shared assets fonts (DejaVu Sans for menus, Noto Sans for the HUD) via
 `stb_truetype`; the overlay is a 1024x512 RGBA texture uploaded through the
 shared `ui_quad` shader inside the frame command buffer.
@@ -279,7 +287,7 @@ menus/HUD remain part of the engine rendering.
 - Launcher icon: adaptive + legacy mipmaps generated from the shared ship
   artwork (`res/mipmap-*/ic_launcher*`, `mipmap-anydpi-v26/*.xml`,
   `@color/ic_launcher_background`); manifest sets `android:icon` and
-  `android:roundIcon`. Version 1.1.23 (versionCode 28).
+  `android:roundIcon`. Version 1.1.24 (versionCode 29).
 
 ## Current limitations / untested configurations
 
@@ -333,10 +341,11 @@ menus/HUD remain part of the engine rendering.
   and the sharp-ships overlay after zoom blur are implemented). The sharp
   overlay costs ~8-15 ms post on SwiftShader when active (hardware GPU
   unmeasured). Model LOD selection is implemented, but texture compression
-  (ASTC/KTX2), mipmaps, GPU-driven culling/indirect draws and ADPF/Swappy are
-  not yet implemented. The measured dynamic quality levels and Android thermal status
-  listener are wired; real thermal throttling transitions still need a
-  physical-device test.
+  (ASTC/KTX2), mipmaps, GPU-driven culling/indirect draws and Swappy frame
+  pacing are not yet implemented. ADPF performance hints and the measured
+  dynamic quality levels + Android thermal status listener are wired and
+  emulator-verified (status 0/2/3 via `thermalservice override-status`);
+  real thermal throttling transitions still need a physical-device test.
 - `SettingsActivity` is exported for diagnostics; restrict or gate behind debug
   builds before production release.
 - If a tool is missing, builds stop with an explicit error (no silent

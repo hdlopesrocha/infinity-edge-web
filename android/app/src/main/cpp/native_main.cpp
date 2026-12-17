@@ -4,6 +4,7 @@
 #include <jni.h>
 #include <time.h>
 #include <unistd.h>
+#include <sys/syscall.h>
 
 #include <algorithm>
 #include <atomic>
@@ -15,6 +16,7 @@
 #include <string>
 
 #include "engine_host.h"
+#include "performance_hint.h"
 #include "platform_services.h"
 #include "game-activity/GameActivityEvents.h"
 #include "game-activity/native_app_glue/android_native_app_glue.h"
@@ -1082,6 +1084,8 @@ extern "C" void android_main(struct android_app* app) {
 
   double last = nowSeconds();
   double nextFrame = last;
+  PerformanceHintSession adpf;
+  bool adpfTried = false;
   while (!app->destroyRequested) {
     int events = 0;
     android_poll_source* source = nullptr;
@@ -1105,7 +1109,19 @@ extern "C" void android_main(struct android_app* app) {
         float dt = static_cast<float>(now - last);
         last = now;
         if (dt > 0.1f) dt = 0.1f;
+        const double workStart = nowSeconds();
         gHost->renderIfReady(dt);
+        const double workEnd = nowSeconds();
+        if (!adpfTried) {
+          adpfTried = true;
+          adpf.init(static_cast<int32_t>(syscall(__NR_gettid)),
+                    static_cast<int64_t>(gHost->targetFrameInterval() * 1.0e9));
+        }
+        if (adpf.active()) {
+          adpf.updateTargetNs(static_cast<int64_t>(gHost->targetFrameInterval() * 1.0e9));
+          adpf.setPowerEfficiency(gHost->thermalStatus() >= 2);
+          adpf.reportActualNs(static_cast<int64_t>((workEnd - workStart) * 1.0e9));
+        }
         nextFrame = now + (gHost ? gHost->targetFrameInterval() : (1.0 / 60.0));
       } else {
         usleep(1000);
@@ -1115,6 +1131,7 @@ extern "C" void android_main(struct android_app* app) {
       usleep(8000);
     }
   }
+  adpf.close();
   if (gHost) gHost->shutdown();
   gHost.reset();
 }

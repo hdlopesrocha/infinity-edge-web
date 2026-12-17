@@ -10,6 +10,7 @@ find_library(ANDROID_LIB android)
 find_library(LOG_LIB log)
 find_library(JNI_LIB jnigraphics)
 find_library(VULKAN_LIB vulkan)
+find_library(DL_LIB dl)
 
 set(SHARED_ROOT ${CMAKE_CURRENT_LIST_DIR}/../../../../../shared)
 set(IE_ASSET_STAGE ${CMAKE_CURRENT_LIST_DIR}/../../../../build/generated/ieAssets)
@@ -62,6 +63,7 @@ add_library(infinityedge SHARED
   vulkan_renderer.cpp
   asset_loader.cpp
   engine_host.cpp
+  performance_hint.cpp
   webrtc_guest.cpp
 )
 target_include_directories(infinityedge PRIVATE
@@ -79,6 +81,7 @@ target_link_libraries(infinityedge PRIVATE
   ${ANDROID_LIB}
   ${LOG_LIB}
   ${JNI_LIB}
+  ${DL_LIB}
   ${VULKAN_LIB}
 )
 # GameActivity's native glue exports GameActivity_onCreate and calls our

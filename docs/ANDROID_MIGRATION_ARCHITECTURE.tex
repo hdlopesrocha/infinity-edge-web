@@ -485,8 +485,12 @@ visible/culled counts, LOD histogram, RSS, server RTT, dynamic quality level
 and Android thermal status; \code{debug.ie.overlay} paints a debug panel;
 measured dynamic quality (levels 0--2, hysteresis) adjusts flare/zoom
 samples/smoke budget/frame pacing/offscreen render scale and reacts to API 29+
-thermal status; per-pass GPU timestamps are implemented (ADPF/Swappy frame
-pacing remains future work). Menu breadcrumbs are
+thermal status; per-pass GPU timestamps are implemented. On API 33+ the native
+render thread also opens an ADPF \code{PerformanceHintSession} (NDK
+\code{performance\_hint.h} symbols loaded at runtime) that reports actual
+render work, tracks the thermal 16.67/33.33 ms frame target and uses the API 35
+power-efficiency hint at thermal $\ge$ 2; Swappy frame pacing remains future
+work. Menu breadcrumbs are
 clickable and route to their ancestor screens like the Web trail. Audible
 voice and physical-device LAN WebRTC without TURN are untested, VR has a gyro
 stereo split-view path with per-eye HUD and touch mapping (no WebXR/OpenXR
@@ -557,7 +561,7 @@ distances, particle counts, reflection/post quality, texture streaming budget,
 draw distance, volumetric resolution, AA, frame target. Use GPU timing where
 available, CPU frame-time fallback; ignore single slow frames; prevent
 oscillation. Android: Android Game Development Kit integration where
-appropriate (Swappy frame pacing, ADPF thermal/performance hints, Game Mode
+appropriate (Swappy frame pacing, Game Mode
 API, Performance Tuner); adapt workload under thermal throttling rather than
 maximizing GPU continuously; target frame pacing not average FPS.
 
