@@ -43,6 +43,7 @@ class VulkanRenderer {
   bool init(ANativeWindow* window, const AssetLoader* assets, std::string* err);
   void shutdown();
   bool hasWindow() const { return window_ != nullptr; }
+  bool deviceReady() const { return instance_ != VK_NULL_HANDLE && device_ != VK_NULL_HANDLE; }
   bool setWindow(ANativeWindow* window, std::string* err);
   void loseWindow();
 

@@ -730,6 +730,10 @@ void VulkanRenderer::destroyFrames() {
 }
 
 bool VulkanRenderer::setWindow(ANativeWindow* window, std::string* err) {
+  if (!deviceReady()) {
+    setErr(err, "renderer not initialized");
+    return false;
+  }
   loseWindow();
   window_ = window;
   if (!window_) return true;

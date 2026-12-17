@@ -15,8 +15,8 @@ android {
         applicationId = "com.infinityedge.game"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.1"
+        versionCode = 2
+        versionName = "1.0.2"
         ndk {
             abiFilters += listOf("arm64-v8a", "x86_64")
         }
@@ -71,7 +71,10 @@ val buildShaders by tasks.registering(Exec::class) {
 }
 
 val packageShaders by tasks.registering(Sync::class) {
-    dependsOn(buildShaders)
+    // prepareSharedAssets Syncs the generated-assets root and deletes stale
+    // entries there, so it must always run before the shaders are copied in.
+    dependsOn(buildShaders, prepareSharedAssets)
+    mustRunAfter(prepareSharedAssets)
     from(layout.buildDirectory.dir("shader-out/vulkan")) {
         include("**/*.spv")
         include("shader_layout.json")

@@ -265,6 +265,10 @@ void EngineHost::setWindow(ANativeWindow* window) {
     loseWindow();
     return;
   }
+  if (!initialized_ || !renderer_.deviceReady()) {
+    LOGE("setWindow ignored: engine host is not initialized");
+    return;
+  }
   if (renderer_.hasWindow()) {
     renderer_.loseWindow();
   }
