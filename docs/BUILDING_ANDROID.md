@@ -102,7 +102,9 @@ adb shell settings put secure immersive_mode_confirmations confirmed
   (edge-latched so a short press is not lost), D-pad fallback. Injected
   gamepad `BUTTON_START` pause/resume was verified on the emulator; analog
   axes need a physical controller to exercise end to end.
-- Gyro/VR: tap the VR goggles in the menu/game chrome to toggle. In a live
+- Gyro/VR: tap the VR goggles in the menu/game chrome to toggle. In menus a
+  gaze cursor follows head yaw/pitch and dwells on the hovered region for
+  VR Dwell Time seconds before activating it (Web GazeCursor). In a live
   match the renderer switches to stereo split-view (two eye cameras offset
   ±0.25 world units along the camera right axis, composited side by side with
   per-eye HUD texture and duplicated touch/chrome hit mapping); paused/menus
@@ -153,7 +155,7 @@ menus/HUD remain part of the engine rendering.
   C++ level on match start) → Game ↔ Pause
   (Settings/Leave) → Result; Settings (General/Controls tabs, click/drag
   sliders for Draw Distance, 3D Detail, Music Volume and persisted VR Dwell
-  Time, team colour palette modal matching Web, checkboxes, Data/custom
+  Time (2.0 s default; drives the VR menu gaze dwell ring), team colour palette modal matching Web, checkboxes, Data/custom
   music/reset/clear and Save with persistence), About and Message screens;
   Background menu scene spins ship/Base in place.
 - HUD parity additions: AIMBOT indicator while the shared HILocal auto-aim is
@@ -198,7 +200,7 @@ menus/HUD remain part of the engine rendering.
 - Launcher icon: adaptive + legacy mipmaps generated from the shared ship
   artwork (`res/mipmap-*/ic_launcher*`, `mipmap-anydpi-v26/*.xml`,
   `@color/ic_launcher_background`); manifest sets `android:icon` and
-  `android:roundIcon`. Version 1.1.5 (versionCode 10).
+  `android:roundIcon`. Version 1.1.6 (versionCode 11).
 
 ## Current limitations / untested configurations
 

@@ -188,6 +188,8 @@ class EngineHost {
   void loadScores();
   void saveScoreAndPublish();
   void updateVrCamera(RenderCamera* cam);
+  bool currentVrLook(float* yaw, float* pitch, float* roll) const;
+  void updateGaze(float dtSeconds);
   bool stereoVr() const { return vrEnabled_ && screen_ == UiScreen::Game; }
   void updateNet(float dtSeconds);
   bool startNetGame();
@@ -252,9 +254,14 @@ class EngineHost {
   // Settings screen state (mirrors the Web Options model).
   int settingsTab_ = 0;
   int colorPickerIndex_ = -1;
-  float dwellTime_ = 1.0f;
-  float bkDwellTime_ = 1.0f;
+  float dwellTime_ = 2.0f;
+  float bkDwellTime_ = 2.0f;
   std::string activeSlider_;
+  std::string gazeTarget_;
+  float gazeDwell_ = 0.0f;
+  float gazeCooldown_ = 0.0f;
+  float gazeX_ = 640.0f, gazeY_ = 360.0f, gazeProgress_ = 0.0f;
+  bool gazeVisible_ = false;
   std::string username_ = "Infinity Fan";
   float distance_ = 192.0f;
   int detailLevel_ = 2;

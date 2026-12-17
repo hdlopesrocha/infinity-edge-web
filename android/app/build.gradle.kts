@@ -15,8 +15,8 @@ android {
         applicationId = "com.infinityedge.game"
         minSdk = 26
         targetSdk = 35
-        versionCode = 10
-        versionName = "1.1.5"
+        versionCode = 11
+        versionName = "1.1.6"
         val shopSeller = (System.getenv("VITE_IE_SHOP_LUD16") ?: "").replace("\"", "")
         buildConfigField("String", "SHOP_LUD16", "\"$shopSeller\"")
         ndk {

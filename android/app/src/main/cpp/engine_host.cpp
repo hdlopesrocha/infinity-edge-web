@@ -1210,6 +1210,10 @@ void EngineHost::loadLevelDecor(const std::string& key) {
 
 void EngineHost::enterScreen(UiScreen screen) {
   if (netJoining_ && screen != UiScreen::Multiplayer) stopNetGame(false);
+  gazeTarget_.clear();
+  gazeDwell_ = 0.0f;
+  gazeCooldown_ = 0.0f;
+  gazeProgress_ = 0.0f;
   if (screen == UiScreen::Settings) colorPickerIndex_ = -1;
   if (screen == UiScreen::Settings && screen_ != UiScreen::Settings) {
     if (screen_ != UiScreen::Paused) settingsReturn_ = UiScreen::MainMenu;
@@ -1370,7 +1374,7 @@ bool EngineHost::activateRegion(const std::string& id) {
     username_ = "Infinity Fan";
     distance_ = 192; renderDistance_ = 192;
     detailLevel_ = 2; detail_ = 2;
-    musicVolume_ = 0.5f; dwellTime_ = 1.0f; partyMode_ = false;
+    musicVolume_ = 0.5f; dwellTime_ = 2.0f; partyMode_ = false;
     ieAudioSetMusicVolume(musicVolume_);
     axisX_ = axisY_ = false;
     showMs_ = true; billboards_ = true; zoomBlur_ = true;
@@ -1726,6 +1730,7 @@ bool EngineHost::onPointerEvent(float x, float y, int phase) {
             if (moved < 12.0f) {
               vrBaseYaw_ = vrRawYaw_; vrBasePitch_ = vrRawPitch_; vrBaseRoll_ = vrRawRoll_;
               vrDragYaw_ = vrDragPitch_ = 0.0f;
+              gazeDwell_ = 0.0f; gazeProgress_ = 0.0f; gazeTarget_.clear();
             }
           }
           (void)logicalW;
@@ -2242,23 +2247,88 @@ void EngineHost::setOrientation(float yaw, float pitch, float roll, bool trackin
   vrRawYaw_ = yaw; vrRawPitch_ = pitch; vrRawRoll_ = roll; vrTracking_ = tracking;
 }
 
-void EngineHost::updateVrCamera(RenderCamera* cam) {
-  if (!vrEnabled_) { vrLastYaw_ = vrLastPitch_ = vrLastRoll_ = 0.0f; return; }
+bool EngineHost::currentVrLook(float* yawOut, float* pitchOut, float* rollOut) const {
+  *yawOut = *pitchOut = *rollOut = 0.0f;
+  if (!vrEnabled_) return false;
   auto wrap = [](float d) {
     d = std::fmod(d + 540.0f, 360.0f);
     if (d < 0) d += 360.0f;
     return d - 180.0f;
   };
-  float yaw = 0.0f, pitch = 0.0f, roll = 0.0f;
   if (vrTracking_) {
-    yaw = wrap(vrRawYaw_ - vrBaseYaw_);
-    pitch = clampf(vrRawPitch_ - vrBasePitch_, -80.0f, 80.0f);
-    roll = clampf(vrRawRoll_ - vrBaseRoll_, -90.0f, 90.0f);
-  } else {
-    yaw = clampf(vrDragYaw_, -180.0f, 180.0f);
-    pitch = clampf(vrDragPitch_, -80.0f, 80.0f);
+    *yawOut = wrap(vrRawYaw_ - vrBaseYaw_);
+    *pitchOut = clampf(vrRawPitch_ - vrBasePitch_, -80.0f, 80.0f);
+    *rollOut = clampf(vrRawRoll_ - vrBaseRoll_, -90.0f, 90.0f);
+    return true;
   }
+  *yawOut = clampf(vrDragYaw_, -180.0f, 180.0f);
+  *pitchOut = clampf(vrDragPitch_, -80.0f, 80.0f);
+  *rollOut = 0.0f;
+  return std::fabs(*yawOut) > 0.01f || std::fabs(*pitchOut) > 0.01f;
+}
+
+void EngineHost::updateGaze(float dtSeconds) {
+  if (!(vrEnabled_ && inMenu() && !promptPending_)) {
+    gazeVisible_ = false;
+    gazeTarget_.clear();
+    gazeDwell_ = 0.0f;
+    gazeCooldown_ = 0.0f;
+    gazeProgress_ = 0.0f;
+    return;
+  }
+  float yaw = 0.0f, pitch = 0.0f, roll = 0.0f;
+  if (!currentVrLook(&yaw, &pitch, &roll)) {
+    gazeVisible_ = false;
+    gazeTarget_.clear();
+    gazeDwell_ = 0.0f;
+    gazeProgress_ = 0.0f;
+    return;
+  }
+  gazeVisible_ = true;
+  // Web GazeCursor.pxPerDeg: fov pi/4; logical design height 720 -> 360/tan(pi/8)
+  // logical pixels per radian, converted to degrees.
+  const float ppd = (360.0f / std::tan(kPi / 8.0f)) * (kPi / 180.0f);
+  const float dx = 640.0f + yaw * ppd;
+  const float dy = 360.0f - pitch * ppd;
+  gazeX_ = clampf(dx, 6.0f, 1274.0f);
+  gazeY_ = clampf(dy, 6.0f, 714.0f);
+  if (gazeCooldown_ > 0.0f) {
+    gazeCooldown_ -= dtSeconds;
+    gazeProgress_ = 0.0f;
+    return;
+  }
+  std::string hitId;
+  for (auto it = regions_.rbegin(); it != regions_.rend(); ++it) {
+    if (gazeX_ >= it->x && gazeY_ >= it->y && gazeX_ <= it->x + it->w && gazeY_ <= it->y + it->h) {
+      hitId = it->id;
+      break;
+    }
+  }
+  if (hitId != gazeTarget_) {
+    gazeTarget_ = hitId;
+    gazeDwell_ = 0.0f;
+  }
+  if (hitId.empty()) {
+    gazeProgress_ = 0.0f;
+    return;
+  }
+  gazeDwell_ += dtSeconds;
+  gazeProgress_ = clampf(gazeDwell_ / std::max(0.5f, dwellTime_), 0.0f, 1.0f);
+  if (gazeProgress_ >= 1.0f) {
+    gazeProgress_ = 0.0f;
+    gazeDwell_ = 0.0f;
+    gazeCooldown_ = 0.4f;
+    gazeTarget_.clear();
+    activateRegion(hitId);
+  }
+}
+
+void EngineHost::updateVrCamera(RenderCamera* cam) {
+  if (!vrEnabled_) { vrLastYaw_ = vrLastPitch_ = vrLastRoll_ = 0.0f; return; }
+  float yaw = 0.0f, pitch = 0.0f, roll = 0.0f;
+  const bool tracked = currentVrLook(&yaw, &pitch, &roll);
   vrLastYaw_ = yaw; vrLastPitch_ = pitch; vrLastRoll_ = roll;
+  if (!tracked) return;
   if (std::fabs(yaw) < 0.01f && std::fabs(pitch) < 0.01f && std::fabs(roll) < 0.01f) return;
   const float rad = kPi / 180.0f;
   ie::Vec3 pos = ie::v3(cam->pos[0], cam->pos[1], cam->pos[2]);
@@ -2901,6 +2971,7 @@ void EngineHost::tick(float dtSeconds) {
     statusTimer_ -= dtSeconds;
     if (statusTimer_ <= 0) statusMessage_.clear();
   }
+  if (vrEnabled_) updateGaze(dtSeconds);
   // Gamepad Start button: toggle pause/resume. The latch is set on the Java
   // thread when Start transitions down, so even a very short press between
   // two native ticks is never lost.
@@ -3592,7 +3663,7 @@ void EngineHost::renderIfReady(float dtSeconds) {
     if (promptPending_) pollPromptResult();
     refreshServiceState();
   }
-  if (hudTimer_ >= (screen_ == UiScreen::Game ? 0.05 : 0.25)) {
+  if (hudTimer_ >= ((screen_ == UiScreen::Game || (vrEnabled_ && inMenu())) ? 0.05 : 0.25)) {
     hudTimer_ = 0.0;
     if (screen_ == UiScreen::Game) paintHud();
     else if (screen_ == UiScreen::Paused) paintPause();
@@ -5199,6 +5270,29 @@ void EngineHost::paintMenu() {
       addRegion(std::string("color:") + std::to_string(colorPickerIndex_) + ":" + hex, cx, cy, sw, sw);
     }
     textMid("click outside to cancel", x + w * 0.5f, y + h - 20, 12, 255, 255, 255, 115, 1, false, false);
+  }
+
+  // VR gaze cursor + dwell ring (Web GazeCursor.vue): sweeps the menu with
+  // head yaw/pitch and activates the hovered region after dwellTime_ seconds.
+  if (gazeVisible_) {
+    p.fillCircle(gazeX_, gazeY_, 11, 0, 0, 0, 150);
+    if (const ImageData* aim = cpuImage("_aim.png", false)) {
+      p.drawImage(*aim, gazeX_ - 9, gazeY_ - 9, 18, 18);
+    } else {
+      p.fillCircle(gazeX_, gazeY_, 4, accent[0], accent[1], accent[2], 255);
+    }
+    const float rad = 12.0f;
+    const int segs = 24;
+    const int lit = static_cast<int>(std::ceil(gazeProgress_ * segs));
+    for (int i = 0; i < segs; ++i) {
+      const float a0 = (static_cast<float>(i) - 0.5f) * (2.0f * kPi / segs) - kPi * 0.5f;
+      const float a1 = (static_cast<float>(i) + 0.5f) * (2.0f * kPi / segs) - kPi * 0.5f;
+      const bool on = i < lit;
+      p.drawLine(gazeX_ + std::cos(a0) * rad, gazeY_ + std::sin(a0) * rad,
+                 gazeX_ + std::cos(a1) * rad, gazeY_ + std::sin(a1) * rad,
+                 on ? 2.5f : 1.0f,
+                 on ? accent[0] : 255, on ? accent[1] : 255, on ? accent[2] : 255, on ? 230 : 70);
+    }
   }
 }
 
