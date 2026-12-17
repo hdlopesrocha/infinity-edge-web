@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { createGpuModel, validateModel } from '../src/engine/model';
 import type { ConvertedModel } from '../src/engine/model';
 
-const MODELS = join(process.cwd(), 'public', 'assets', 'models');
+const MODELS = join(process.cwd(), 'shared', 'assets', 'models');
 
 /** A stubbed WebGL2 context: enough for buffer/VAO creation and asserts. */
 function fakeGl() {

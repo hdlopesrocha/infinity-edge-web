@@ -25,7 +25,7 @@ mkdirSync(SHOTS, { recursive: true });
 
 /** Entrance, whether the start screen must appear, and its dwell expectations. */
 const ENTRIES = [
-  { path: '', name: 'root', chain: true, engine: true },
+  { path: '#/play', name: 'web version entry', chain: true, engine: true },
   { path: '#/engine', name: 'engine deep link', chain: true, engine: true },
   { path: '#/start', name: 'start deep link', chain: false, engine: false },
 ];
@@ -44,6 +44,42 @@ function check(entry, what, ok, extra) {
 const { chrome } = await launchChrome({ port: PORT, profilePrefix: 'ie-boot-e2e' });
 
 try {
+  // Landing page at #/: describes the game, links the Android APK from GitHub
+  // Releases, and preloads the Web game in the background while it is open.
+  {
+    const landing = { name: 'landing page' };
+    const page = await openPage(PORT, APP);
+    let state = null;
+    for (let i = 0; i < 220; i++) {
+      state = await page.evaluate(`(() => {
+        const root = document.querySelector('[data-testid="home-page"]');
+        if (!root) return null;
+        const open = document.querySelector('[data-testid="open-web"]');
+        const dl = document.querySelector('[data-testid="download-apk"]');
+        const load = window.__ieStore?.loading;
+        return {
+          title: document.querySelector('#home-title')?.textContent?.trim(),
+          description: (document.querySelector('.lead')?.textContent || '').length > 80,
+          open: open?.textContent?.trim(),
+          dlHref: dl?.getAttribute('href') || '',
+          route: window.__ieStore?.route,
+          loadingActive: load ? !!load.active : null,
+          loadingTotal: load ? load.total : 0,
+          loadingDone: load ? load.done : 0,
+        };
+      })()`).catch(() => null);
+      if (state && state.route === 'home' && state.loadingTotal > 0 && !state.loadingActive) break;
+      await sleep(150);
+    }
+    check(landing, 'rendered with description and actions', !!state && state.title === 'INFINITY EDGE'
+      && state.description && state.open === 'Open Web Version', state);
+    check(landing, 'APK download links GitHub Releases', !!state && /github\.com\/hdlopesrocha\/infinity-edge-web\/releases/.test(state.dlHref), state?.dlHref);
+    check(landing, 'game preloads in background while landing stays open',
+      !!state && state.route === 'home' && state.loadingDone > 0 && state.loadingDone === state.loadingTotal
+      && !state.loadingActive, state);
+    await page.screenshot(join(SHOTS, 'boot-landing.png'));
+    try { page.ws.close(); } catch { /* tab closes with chrome */ }
+  }
   for (const entry of ENTRIES) {
     const page = await openPage(PORT, APP + entry.path);
     const t0 = Date.now();

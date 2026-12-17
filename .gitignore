@@ -17,3 +17,11 @@ ie-server-nostr.key
 .env
 .env.local
 .env.*.local
+
+# Android build outputs / local SDK path
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+android/app/.cxx/
+android/.kotlin/

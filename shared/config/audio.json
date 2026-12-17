@@ -1,0 +1,105 @@
+{
+  "version": 1,
+  "music": {
+    "file": "sound.mp3",
+    "defaultVolume": 0.5,
+    "loop": true
+  },
+  "voices": [
+    {
+      "field": "welcome",
+      "file": "Welcome",
+      "text": "Welcome to Infinity Edge!"
+    },
+    {
+      "field": "youLost",
+      "file": "YouLost",
+      "text": "You Lost!"
+    },
+    {
+      "field": "objectiveCompleted",
+      "file": "ObjectiveCompleted",
+      "text": "Objective Completed"
+    },
+    {
+      "field": "criticalDamage",
+      "file": "CriticalDamage",
+      "text": "Critical Damage!"
+    },
+    {
+      "field": "incomingHomingMissile",
+      "file": "IncomingHomingMissile",
+      "text": "Incoming homing missile!"
+    },
+    {
+      "field": "leavingFieldOfBattle",
+      "file": "LeavingFieldOfBattle",
+      "text": "You are leaving the field of battle!"
+    },
+    {
+      "field": "missileIncoming",
+      "file": "MissileIncoming",
+      "text": "Missile incoming!"
+    },
+    {
+      "field": "newEnemyWave",
+      "file": "NewEnemyWave",
+      "text": "New enemy wave!"
+    },
+    {
+      "field": "youWereTeleported",
+      "file": "YouWereTeleported",
+      "text": "You were teleported!"
+    },
+    {
+      "field": "ourFlagWasStolen",
+      "file": "OurFlagWasStolen",
+      "text": "Our flag was stolen!"
+    },
+    {
+      "field": "targetAquired",
+      "file": "TargetAquired",
+      "text": "Target aquired!"
+    },
+    {
+      "field": "teleported",
+      "file": "Teleported",
+      "text": "Teleported!"
+    },
+    {
+      "field": "warning",
+      "file": "Warning",
+      "text": "Warning!"
+    },
+    {
+      "field": "ourTeamHasTheFlag",
+      "file": "OurTeamHasTheFlag",
+      "text": "Our team has the flag!"
+    },
+    {
+      "field": "enemyTeamHasTheFlag",
+      "file": "EnemyTeamHasTheFlag",
+      "text": "Enemy team has the flag!"
+    },
+    {
+      "field": "ourTeamRecoveredTheFlag",
+      "file": "OurTeamRecoveredTheFlag",
+      "text": "Our team recovered the flag!"
+    },
+    {
+      "field": "enemyTeamRecoveredTheFlag",
+      "file": "EnemyTeamRecoveredTheFlag",
+      "text": "Enemy team recovered the flag!"
+    }
+  ],
+  "sfx": [
+    "button",
+    "missileSound",
+    "bulletSound",
+    "hitSound",
+    "addonSound",
+    "farExplosion",
+    "closeExplosion",
+    "absorbSound"
+  ]
+}

@@ -62,7 +62,7 @@ function findFile(baseNoExt) {
   return null;
 }
 
-const texOut = join(webRoot, 'public', 'assets', 'textures');
+const texOut = join(webRoot, 'shared', 'assets', 'textures');
 mkdirSync(texOut, { recursive: true });
 let copied = 0;
 const missing = [];
@@ -99,7 +99,7 @@ try {
   }
 } catch { /* none */ }
 
-const sndOut = join(webRoot, 'public', 'assets', 'sounds');
+const sndOut = join(webRoot, 'shared', 'assets', 'sounds');
 mkdirSync(sndOut, { recursive: true });
 // The 2013 cues are uncompressed PCM WAVs (44.1 kHz stereo, 1.4 Mbps): 8.5 MB
 // for the 25 of them. The port fetches + decodes them with the Web Audio API,

@@ -28,26 +28,21 @@ FetchContent_Declare(datachannel
   GIT_SUBMODULES_RECURSE FALSE)
 FetchContent_MakeAvailable(datachannel)
 
-# The simulation + protocol core (no sockets): the same translation units the
-# tests link against.
+# Shared C++17 simulation/protocol core (moved to shared/engine) is compiled
+# once and linked by the server, its tests and the Android native engine.
+add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../shared/engine ${CMAKE_CURRENT_BINARY_DIR}/ie_core)
+
+# Server-only transport/crypto/session layer around the shared core.
 add_library(ie_sim STATIC
-  src/json.cpp
   src/crypto.cpp
   src/nostr_crypto.cpp
   src/nostr.cpp
   src/wsc.cpp
-  src/gzip.cpp
-  src/proto.cpp
   src/ws.cpp
-  src/sim_octree.cpp
-  src/sim_objects.cpp
-  src/sim_game.cpp
-  src/ai.cpp
-  src/match.cpp
   src/session.cpp
 )
 target_include_directories(ie_sim PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
-target_link_libraries(ie_sim PUBLIC ZLIB::ZLIB OpenSSL::SSL OpenSSL::Crypto)
+target_link_libraries(ie_sim PUBLIC ie_core ZLIB::ZLIB OpenSSL::SSL OpenSSL::Crypto)
 target_compile_options(ie_sim PRIVATE -Wall -Wextra)
 
 add_executable(ie-server src/main.cpp src/server.cpp src/dedicated.cpp)
@@ -64,3 +59,9 @@ add_executable(test_nostr tests/test_nostr.cpp)
 target_link_libraries(test_nostr PRIVATE ie_sim)
 target_compile_options(test_nostr PRIVATE -Wall -Wextra)
 add_test(NAME nostr COMMAND test_nostr)
+
+# Shared core/config/physics/data contract tests.
+add_executable(test_config ../shared/engine/tests/test_config.cpp)
+target_link_libraries(test_config PRIVATE ie_core)
+target_compile_options(test_config PRIVATE -Wall -Wextra)
+add_test(NAME shared_config COMMAND test_config ${CMAKE_CURRENT_SOURCE_DIR}/..)

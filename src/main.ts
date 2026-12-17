@@ -41,6 +41,8 @@ document.addEventListener('visibilitychange', armBackGuard);
 // zoom, find, tab shortcuts, controller keys the OS turns into key events).
 // Text fields keep their keys so typing a username still works.
 const silenceBrowserKey = (e: KeyboardEvent): void => {
+  // The landing page is a normal scrollable page: keep Tab/Enter/Space/arrows.
+  if (store.route === 'home') return;
   const t = e.target as HTMLElement | null;
   if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return;
   e.preventDefault();

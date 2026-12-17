@@ -21,6 +21,7 @@ export const trail = reactive<{ items: TrailEntry[] }>({ items: [] });
 /** Short, human labels for the routes that appear in the menus. */
 export function trailLabel(name: string, param?: string): string {
   switch (name) {
+    case 'home': return 'HOME';
     case 'boot': case 'engine': case 'start': return 'ENGINE';
     case 'menu': return 'MAIN MENU';
     case 'social': return 'SOCIAL';
@@ -82,6 +83,8 @@ export function modeForLevel(level: string): { path: string; label: string } {
  * Boot/engine screens are ignored.
  */
 export function restoreTrail(path: string, name: string, param?: string, diff?: string): void {
+  // The landing page is outside the game menu trail.
+  if (name === 'home') return;
   if (trail.items.length > 0) { visitTrail(path, trailLabel(name, diff ?? param)); return; }
   let stored: TrailEntry[] = [];
   try {
@@ -104,7 +107,7 @@ export function restoreTrail(path: string, name: string, param?: string, diff?: 
   // Cold deep link: synthesise the ancestry.
   const ancestry: TrailEntry[] = [];
   const add = (p: string, l: string) => ancestry.push({ path: p, label: l, synth: true });
-  if (name !== 'menu' && name !== 'boot' && name !== 'engine' && name !== 'start') add('/menu', 'MAIN MENU');
+  if (name !== 'menu' && name !== 'boot' && name !== 'engine' && name !== 'start' && name !== 'home') add('/menu', 'MAIN MENU');
   if (name === 'briefing' || name === 'game') {
     const level = param ?? '';
     const mode = modeForLevel(level);

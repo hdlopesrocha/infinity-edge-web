@@ -1,5 +1,5 @@
 // The boot/start wordmarks used to be two bitmap logos; they are text in the
-// original Airstrike face now (public/assets/fonts/airstrike.ttf). The font is
+// original Airstrike face now (shared/assets/fonts/airstrike.ttf). The font is
 // preloaded from index.html and requested before the heavy asset preload, so
 // the first screens can paint it as soon as it arrives; MenuView repaints when
 // the face is ready. Without it the canvas falls back to the system font.

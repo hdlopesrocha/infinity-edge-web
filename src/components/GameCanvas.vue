@@ -313,6 +313,8 @@ function onVrUp(e: PointerEvent): void {
 }
 
 function onKeyDown(e: KeyboardEvent): void {
+  // The DOM landing page owns keyboard behaviour while it is open.
+  if (store.route === 'home') return;
   audio.unlock();
   // The pause screen owns its keys (Esc resumes, options edit text, Enter
   // activates the primary action) and must not leak them into the flight
@@ -854,6 +856,8 @@ onMounted(() => {
     document.addEventListener('visibilitychange', onVisibilityChange);
   } catch (e) {
     glError.value = (e as Error).message || 'WebGL2 unavailable';
+    store.loading.active = false;
+    store.loading.failed++;
   }
 });
 

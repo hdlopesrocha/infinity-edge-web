@@ -14,7 +14,7 @@ function findContentDir() {
   return candidates[0];
 }
 const contentDir = findContentDir();
-const outDir = join(webRoot, 'public', 'assets', 'levels');
+const outDir = join(webRoot, 'shared', 'assets', 'levels');
 
 const attr = (tag, name) => (tag.match(new RegExp(`${name}\\s*=\\s*"([^"]*)"`)) || [])[1] ?? '';
 

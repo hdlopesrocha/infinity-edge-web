@@ -89,7 +89,7 @@ void testTables(const std::string& root) {
   using namespace ie;
   ModelTable models;
   std::string err;
-  CHECK(models.load(root + "/public/assets/models/SIM.json", &err));
+  CHECK(models.load(root + "/shared/assets/models/SIM.json", &err));
   if (!err.empty()) std::printf("  (%s)\n", err.c_str());
   CHECK(models.aliases().size() == 16);
   CHECK(models.get("Fighter3") != nullptr);
@@ -102,7 +102,7 @@ void testTables(const std::string& root) {
   }
 
   LevelTable levels;
-  CHECK(levels.load(root + "/public/assets/levels", &err));
+  CHECK(levels.load(root + "/shared/assets/levels", &err));
   CHECK(levels.get("ctf-easy") != nullptr);
   CHECK(levels.get("tt-easy-01") != nullptr);
   CHECK(levels.get("kots-solo-easy") != nullptr);
@@ -115,11 +115,11 @@ int runLevel(const std::string& root, const std::string& key, int ticks, bool jo
   ModelTable models;
   LevelTable levels;
   std::string err;
-  if (!models.load(root + "/public/assets/models/SIM.json", &err)) {
+  if (!models.load(root + "/shared/assets/models/SIM.json", &err)) {
     std::printf("FAIL models: %s\n", err.c_str());
     return 1;
   }
-  if (!levels.load(root + "/public/assets/levels", &err)) {
+  if (!levels.load(root + "/shared/assets/levels", &err)) {
     std::printf("FAIL levels: %s\n", err.c_str());
     return 1;
   }
@@ -168,8 +168,8 @@ void testSim(const std::string& root) {
   ModelTable models;
   LevelTable levels;
   std::string err;
-  CHECK(models.load(root + "/public/assets/models/SIM.json", &err));
-  CHECK(levels.load(root + "/public/assets/levels", &err));
+  CHECK(models.load(root + "/shared/assets/models/SIM.json", &err));
+  CHECK(levels.load(root + "/shared/assets/levels", &err));
 
   // Determinism: same seed, same RNG stream.
   Game a(&models, 7);

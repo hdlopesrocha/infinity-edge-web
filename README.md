@@ -17,6 +17,12 @@ npm run build           # typecheck + production build (dist/)
 npm run preview         # serve the build
 npm run deploy          # build + publish to GitHub Pages (gh-pages)
 npm run typecheck       # vue-tsc only
+npm run shaders:validate # shared GLSL -> WebGL ES + Vulkan SPIR-V validation
+npm run config:validate  # shared/config schema + shader manifest validation
+npm run shared:validate  # config + shader validation
+npm run android:build   # native Android APK (GameActivity + NDK + Vulkan)
+npm run android:test    # Android unit tests
+node tools/perf-probe.mjs  # deterministic Web render-frame timing probe
 npm test                # unit tests (protocol+gzip, frustum/ocTree, models, physics)
 
 # authoritative game server (C++17, CMake + zlib)
@@ -66,7 +72,7 @@ Texture *file* names are resolved against
 `../IE3D_37_T/InfinityEdge3D/InfinityEdge/InfinityEdgeContent` (auto-detects
 the `IE3D_37_T/InfinityEdge/InfinityEdgeContent` layout too).
 `node tools/convert-xnb.mjs --check` parses without writing. Every output is
-recorded in `public/assets/models/MANIFEST.json`.
+recorded in `shared/assets/models/MANIFEST.json`.
 
 `tools/convert-fbx.mjs` (source-FBX path) is superseded: the FBX route missed
 the XNA axis conversion, the per-file unit scale and the local·parent bone
@@ -76,7 +82,8 @@ composition; the compiled XNB is exact. It is kept only for reference.
 
 | URL | Original |
 |---|---|
-| `#/` → `#/engine` → `#/start` | EngineScreen (floating-gear wheel + "Floating Gear" wordmark, 3 s) → StartScreen ("Infinity Edge" wordmark, 3 s) → MainMenu. The wordmarks are text in the bundled **Airstrike** face (`public/assets/fonts/airstrike.ttf`, by Daniel Zadorozny / Iconian Fonts), preloaded from `index.html` and started before the asset preload; the wheel model is fetched before the rest. Both boot screens show the Floating-Gear loading bar while every model, texture and level is preloaded; the sequence only advances to the menu once that finishes |
+| `#/` | **Main landing page**: game overview, modes, GitHub Releases Android APK download, and an **Open Web Version** button. The persistent game canvas preloads all models, textures and levels in the background while this page is open and shows the live preload progress |
+| `#/play` → `#/engine` → `#/start` | Web-version boot sequence: EngineScreen (floating-gear wheel + "Floating Gear" wordmark, 3 s) → StartScreen ("Infinity Edge" wordmark, 1.5 s) → MainMenu. Both boot screens show the Floating-Gear loading bar while every model, texture and level is preloaded; the sequence only advances to the menu once that finishes |
 | `#/menu` | MainMenu (SINGLE PLAYER / MULTIPLAYER / HANGAR / OPTIONS / ABOUT, one original icon each) |
 | `#/multiplayer` | Public rooms on Nostr + "create a room" — the whole view is painted into the WebGL frame (`src/game/mp/lobbyui.ts`), no HTML |
 | `#/room` | Browser-hosted waiting room: host-managed roster (teams, bot AI/add/remove, guest kick), chat, microphone toggle and the host's PLAY — painted into the same WebGL frame (`src/game/mp/roomui.ts`), no HTML |
@@ -405,7 +412,9 @@ ancestry for cold deep links. Reload rebuilds the stack.
   (`src/proto.h`), the ported simulation (`src/sim*.cpp`, `src/ai.cpp`), the
   single-player session and the dedicated WebRTC room; `--root` serves the
   client. Unit tests: simulation + BIP-340/events (`server/tests/`).
-- `tools/`, `public/assets/` — conversion scripts, verification tooling
+- `tools/` — conversion scripts, verification tooling
+- `shared/` — canonical shared assets, config, shader algorithms and C++ simulation core (`shared/engine`)
+- `android/` — native Android application (Kotlin/GameActivity/Compose shell + NDK/C++ Vulkan renderer)
   (screenshots/verify/probe/hangprobe), the asset server, converted content.
 - `docs/protocol.md`, `docs/asset-formats.md` — protocol and converted asset
   formats.

@@ -1,0 +1,708 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[margin=2.2cm]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage{booktabs}
+\usepackage{longtable}
+\usepackage{array}
+\usepackage{enumitem}
+\usepackage{xcolor}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,shapes.geometric,fit,calc}
+\usepackage{listings}
+\usepackage{hyperref}
+\hypersetup{colorlinks=true,linkcolor=blue!50!black,urlcolor=blue!50!black}
+\lstset{basicstyle=\ttfamily\small,breaklines=true,frame=single,columns=fullflexible}
+\setlist{itemsep=2pt,topsep=3pt}
+\newcommand{\code}[1]{\texttt{#1}}
+
+\title{Infinity Edge --- Native Android Migration,\\Shared Engine and High-Performance Rendering Architecture}
+\author{Phase 0 Repository Audit and Technical Plan}
+\date{2026-12-16}
+
+\begin{document}
+\maketitle
+\tableofcontents
+\newpage
+
+\section{Executive summary}
+
+This report is based on direct inspection of the repository at commit
+\code{6fa1a0c} (plus the Phase~0 documentation added in this change), not on
+README claims alone. The existing product is a complete Vue~3 + TypeScript +
+Vite + raw WebGL~2 recreation of \emph{InfinityEdge3D 3.7} (XNA~4.0/Windows
+Phone), with a C++17 authoritative server and dedicated multiplayer room. The
+Web application is 30{,}512 lines of TypeScript/Vue/CSS and source contains a
+full offline simulation, six-stage post-processed WebGL renderer, WebGL-rendered
+menus/HUD/VR panels, WebRTC + Nostr multiplayer, NWC Lightning wallet, and a
+C++17 simulation/protocol server (8{,}653 lines in \code{server/src}) that
+already implements a rendering-free port of the same gameplay rules.
+
+The most important architectural finding is that the C++ simulation in
+\code{server/src} (\code{sim\_*.cpp}, \code{ai.cpp}, \code{match.cpp},
+\code{proto.cpp}, \code{json.cpp}) is a reusable, tested shared-engine seed.
+It is compiled by CMake as \code{ie\_sim}, links into \code{ie-server} and the
+C++ unit tests, and is independent of sockets and WebRTC. The Android target
+will compile this core directly through the NDK on a shared engine target,
+while an incremental, measured migration brings the Web target onto the same
+C++ core via WebAssembly for the subsystems that benefit. The existing
+TypeScript simulation remains the Web reference until each subsystem is
+verified in parity tests; no second Android-only gameplay implementation will be
+created.
+
+The Web shaders are currently inline template strings in four TypeScript files
+(32 shader stages total: 20 exported/fragment programs in
+\code{src/engine/shaders.ts} plus 12 in \code{hud3d.ts}, \code{overlay.ts} and
+\code{vrpanel.ts}). Phase~1 extracts them to \code{shared/shaders/} as the single
+source of truth, with a Vite plugin for WebGL~2 and a build-time Vulkan GLSL /
+SPIR-V generator with interface manifests and \code{glslangValidator} +
+\code{spirv-val} validation.
+
+At audit time the content set was in \code{public/assets} (relocated to \code{shared/assets} in Phase 1). The set is 144
+files (12~MB): 29 model JSONs plus \code{MANIFEST.json}/\code{SIM.json} (all
+version-1 inline geometry, no \code{.bin} sidecars despite the v2 split
+described in \code{docs/asset-formats.md}), 27 level JSONs, 42 textures (plus
+16 object textures), 26 MP3 sounds and the Airstrike font. These files become
+the shared asset source consumed by the Web build and copied into the Android
+APK at build time.
+
+\section{Current repository architecture}
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[node distance=7mm and 8mm,box/.style={draw,rounded corners=2pt,align=center,font=\small,fill=blue!5,minimum height=8mm,text width=33mm},arrow/.style={-{Latex[length=2mm]},thick}]
+\node[box] (vue) {Vue 3 shell\\\code{src/views/*.vue}, router};
+\node[box,below=of vue] (game) {Gameplay TS\\\code{src/game/*}};
+\node[box,below=of game] (simts) {Offline simulation\\\code{instance.ts, map.ts, objects.ts, ai.ts}};
+\node[box,right=of game] (eng) {WebGL 2 engine\\\code{src/engine/*}};
+\node[box,right=of simts] (post) {6-stage post chain\\motion blur, flare, focus, UI};
+\node[box,below=of simts] (assets) {Content source\\\code{shared/assets} (144 files)};
+\node[box,below=of post] (web) {WebGL2 surface\\canvas + WebAudio + WebXR};
+\node[box,right=of vue] (mp) {Multiplayer TS\\Nostr + WebRTC + NWC};
+\node[box,right=of mp] (srv) {C++17 server \code{ie\_sim}\\sim + protocol + dedicated room};
+\draw[arrow] (vue) -- (game);
+\draw[arrow] (game) -- (simts);
+\draw[arrow] (game) -- (eng);
+\draw[arrow] (eng) -- (post);
+\draw[arrow] (simts) -- (assets);
+\draw[arrow] (post) -- (web);
+\draw[arrow] (game) -- (mp);
+\draw[arrow] (mp) -- (srv);
+\end{tikzpicture}
+\caption{As-built architecture of the repository before migration work.}
+\label{fig:current}
+\end{figure}
+
+\subsection{Web application}
+
+\begin{itemize}
+\item \textbf{Framework:} Vue 3.5, Vue Router 4 (hash history),
+  TypeScript 5.6 strict, Vite 6 (\code{base: './'}); \code{gl-matrix} for math
+  and \code{pako} for gzip in the asset channel. No game engine dependency.
+\item \textbf{Routes:} boot (\code{/}, \code{/engine}, \code{/start}), menus,
+  lobby/room, 30 level routes, settings, about, results. Every menu/route is
+  rendered into the WebGL frame through \code{overlay.ts} /
+  \code{ScreenUi}; DOM is only a thin Vue host and touch/settings chrome.
+\item \textbf{Simulation:} \code{GameInstance} owns \code{GameMap}, teams,
+  objects and AI; fixed 37\_T rules are implemented directly in TS
+  (\code{physics.ts}, \code{life.ts}, \code{objects.ts}, \code{map.ts},
+  \code{ai.ts}, \code{team.ts}). Multiplayer guests use \code{NetGame}, a
+  render-only subclass that applies Scene/Snapshot/Events/Hud frames from the
+  host or C++ server and streams input.
+\item \textbf{Content loading:} \code{RC} (\code{resources.ts}) preloads
+  models/textures/levels; \code{assetfetch.ts} tries an optional WebSocket
+  asset channel (\code{netclient.ts}) and falls back to HTTP; manifests avoid
+  candidate-probing 404s.
+\item \textbf{Persistence/security:} options in \code{localStorage}
+  (\code{options.ie3d} XML), ghost runs framed+gzipped in
+  \code{localStorage}, multiplayer identity and NWC URI in
+  \code{localStorage}. This is a browser security limitation to document and
+  improve; Android must use Keystore-backed storage.
+\end{itemize}
+
+\subsection{Rendering engine}
+
+\code{Renderer} (\code{src/engine/renderer.ts}) owns the WebGL2 context, camera,
+frustum, noise texture, \code{Draw} and \code{Post}. Per frame:
+\code{beginFrame()} $\rightarrow$ scene draw (sky, models, billboards/smoke)
+$\rightarrow$ \code{endFrame()} composites UI and post. Target layout and
+passes in \code{post.ts}:
+\begin{enumerate}
+\item \textbf{Sky} into \code{skyFbo} (RGBA8) with shared depth; unlit dome,
+  vertex shader recolours the single Sky1 texture using per-difficulty HSB.
+\item \textbf{Models} into \code{sceneFbo} (RGBA8, alpha coverage, shared
+  depth24); every lit/unlit/plume/glow shader writes velocity to an RG16F
+  target when \code{EXT\_color\_buffer\_float} exists, using previous
+  world/view-projection matrices for real per-object motion vectors.
+\item \textbf{Depth copy} (\code{depthTex}) blitted before transparent pass for
+  soft-particle smoke.
+\item \textbf{Billboards/smoke} into \code{bbFbo} (RGBA8): batched
+  camera-facing star/cloud/debris quads and Perlin 3D smoke quads, sorted
+  far-to-near in JS, depth-tested against the model depth.
+\item \textbf{Motion blur} via ping-pong \code{blurA/blurB} and disabled/live
+  option; \code{POST\_MB\_FRAG} performs adaptive 2--32 taps weighted by
+  view-depth similarity using interleaved gradient noise.
+\item \textbf{Lens flare} bright pass \code{POST\_BRIGHT\_FRAG} + blur targets
+  \code{flareA/flareB}, sampled in composite as five ghost taps.
+\item \textbf{Focus veil}: quarter-resolution \code{focusA/focusB} blurred
+  world copy, blended outside the UI island with player tint.
+\item \textbf{UI}: Canvas2D-painted HUD (\code{hud3d.ts}) and menu/lobby
+  (\code{overlay.ts}) into \code{uiFbo}; WebXR uses world-space panel shaders
+  in \code{vrpanel.ts}.
+\item \textbf{Final composite} (\code{POST\_COMPOSITE\_FRAG}) combines sky,
+  blurred models, sharp models, billboards, flare, zoom blur (up to 16 taps),
+  focus veil, UI, and border stroke.
+\end{enumerate}
+
+\paragraph{Culling and visibility.} \code{octree.ts} implements the original
+37\_T octree: root $\pm size/2$, fragment while X-extent $>32$, 10\% child
+overlap clamped to parent, typed lists (environment/uncollidable/interactive),
+counts, prune-on-empty, refresh reinsertion. \code{map.ts} draws through
+\code{octree.frustumSelect()} with a reusable \code{CullStats} counter; the
+HUD pointer projection uses a second ray/sphere pass. There is no occlusion
+culling, no GPU culling, no hierarchical Z; LOD is model-level
+(\code{selectLod} distance/detail formula) and automatic billboard
+distance-fade. \code{frustum.ts} extracts six planes and implements
+sphere/box/ray tests. \code{camera.ts} is an XNA-compatible chase/orbit camera
+(FOV $\pi/4$, near 0.1, far = options distance).
+
+\subsection{Game subsystems and dependency map}
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[node distance=6mm and 6mm,box/.style={draw,rounded corners=2pt,align=center,font=\tiny,fill=green!5,minimum height=7mm,text width=23mm},arrow/.style={-{Latex[length=1.6mm]},thick,font=\tiny}]
+\node[box] (inst) {GameInstance\\\code{instance.ts}};
+\node[box,right=of inst] (map) {GameMap\\\code{map.ts}};
+\node[box,right=of map] (obj) {Objects\\\code{objects.ts}};
+\node[box,right=of obj] (ai) {AI\\\code{ai.ts}};
+\node[box,below=of inst] (team) {Team/Rewards\\\code{team.ts}};
+\node[box,below=of map] (phys) {Physics/Life\\\code{physics.ts,life.ts}};
+\node[box,below=of obj] (oct) {Octree/Frustum\\\code{engine/octree.ts}};
+\node[box,below=of ai] (rc) {ResourceCenter\\\code{resources.ts}};
+\node[box,below=of team] (sub) {Subsystems};
+\node[box,below=of phys] (contr) {Controls\\\code{controls.ts}};
+\node[box,below=of oct] (draw) {Draw/Post/Shaders};
+\node[box,below=of rc] (audio) {Audio/UI/VR};
+\node[box,below=of sub] (store) {Store/Router/Views};
+\node[box,below=of contr] (levels) {Levels/Agents/Config};
+\node[box,below=of draw] (mp) {NetGame/Protocol};
+\node[box,below=of audio] (services) {Nostr/MP/Wallet/Scores};
+\foreach \a/\b in {inst/map,map/obj,obj/ai,inst/team,map/phys,obj/oct,ai/rc,inst/contr,contr/levels,rc/audio,obj/draw,draw/mp,ai/services,team/sub,phys/contr,oct/draw,audio/services,store/levels,mp/services} \draw[arrow] (\a)--(\b);
+\end{tikzpicture}
+\caption{Major game subsystem dependency map (arrows point to dependencies).}
+\label{fig:deps}
+\end{figure}
+
+\begin{longtable}{p{3.1cm}p{4.2cm}p{2.4cm}p{2.2cm}p{3.0cm}}
+\toprule
+Subsystem & Current implementation (files) & Web dependencies & Share status & Migration / adapter notes\\
+\midrule
+Physics & \code{game/physics.ts}; C++ \code{sim\_game.cpp} presets/\code{nextPosition} & gl-matrix, JS numbers & Shareable C++ core + TS parity & Android uses \code{ie\_sim}; Web stays TS until WASM step. Fixed dt 30\,Hz in server; JS display dt offline.\\
+Collision & \code{objects.ts} ray/sphere + \code{map.ts} octree queries; C++ \code{sim\_objects.cpp}, \code{sim\_octree.cpp} & gl-matrix & Shareable C++ core & Keep octree algorithm identical; add cross-language replay tests.\\
+AI & \code{game/ai.ts} command classes (\code{AIGoPoint}, \code{AIFlagCap}, \code{HILocal}, etc.); C++ \code{ai.cpp} & JS classes, team/objects & Shareable C++ core & Factory table must match; compare deterministic decision traces.\\
+Weapons/entities & \code{objects.ts} (1576 lines), \code{instance.ts}; C++ \code{sim.h} objects (SpaceShip/Bullet/HomingMissile/Flag/etc.) & renderer, RC, audio events & Shareable C++ core & C++ emits Sfx/Voice/Explosion events; native renderer maps events to visuals/audio.\\
+Game rules/goals & \code{team.ts}, \code{instance.ts}; C++ \code{match.cpp}, \code{sim\_game.cpp} & store, scores, ghost & Shareable C++ core & Level JSON parsed by both \code{levels.ts} and C++ \code{LevelTable}.\\
+Deterministic RNG & LCG in \code{RC.random}/map seed; C++ \code{Game::rng} (LCG) & Math.random default if unseeded & Shareable & Expose explicit seed/version; avoid platform float divergence in rules.\\
+Input & \code{controls.ts} (AnalogStick, AnalogAcel, TouchButton, keyboard, gamepad) & DOM Pointer/Keyboard/Gamepad APIs & Common actions + adapters & Native touch/gamepad bridge produces same stick/throttle/fire/homing/nitro/axis flags.\\
+Audio & \code{audio.ts} WebAudio buffers/analyser; 26 MP3s & AudioContext, fetch/decodeAudioData & Adapter (event names shared) & Android AAudio/Oboe mixer; preserve SFX/voice names and music loop.\\
+Save/settings & \code{resources.ts} XML in localStorage; ghosts; scores & localStorage, DOMParser & Shared data schema + adapter & Android SharedPreferences/DataStore; secure values in Keystore.\\
+Rendering & \code{engine/*} 10k lines WebGL2; 32 shader stages & WebGL2, Image, Canvas2D, ResizeObserver, WebXR & Shared shader algorithms + RHI & Native Vulkan backend; WebGL2 backend remains Web-first; capability-driven features.\\
+UI/HUD & \code{game/ui/*}, \code{hud3d.ts}, \code{overlay.ts}, \code{vrpanel.ts}; XML menu data & Canvas2D, DOM events, fonts & UI layout/state data shareable & Native engine UI painted to texture initially; Compose only for OS-level shell/settings.\\
+Multiplayer & \code{mp/*} (manager 2675 lines, host 910), \code{netgame.ts}, \code{protocol.ts}, \code{nostr/*} & WebSocket, RTCDataChannel, WebCrypto, localStorage & Protocol + crypto shared & Native WebSocket/WebRTC (libdatachannel) + native crypto; preserve wire protocol and room auth exactly.\\
+Asset channel & \code{netclient.ts}, \code{assetfetch.ts} & WebSocket, fetch & Shareable codec & Native HTTP/asset loading; optional WS asset channel.\\
+Wallet & \code{ln/nwc.ts}, \code{wallet.ts}, \code{shop.ts} & localStorage, WebSocket, URLSearchParams, fetch & Protocol shareable & Native NWC over relay; Keystore for URI/secret; never log secret.\\
+Security/auth & Nostr BIP-340, NIP-04, room cert P-256, channel challenge; C++ equivalents in \code{nostr*.cpp} & WebCrypto subtle & Shareable spec & Android Keystore for identity; constant-time checks; no plaintext key storage.\\
+\bottomrule
+\end{longtable}
+
+\section{Shader inventory}
+
+All shader sources were inspected. WebGL~2 GLSL ES 3.00 is used everywhere;
+there is a second copy of the UI shaders in \code{hud3d.ts} and
+\code{overlay.ts} (identical full-screen textured-quad shader, differing only
+in variable names/log messages), plus four world/screen UI programs in
+\code{vrpanel.ts}. This duplication motivates the shared shader extraction.
+
+\begin{longtable}{p{2.5cm}p{1.1cm}p{6.5cm}p{4.8cm}}
+\toprule
+Source / program & Stages & Features & Vulkan / backend notes\\
+\midrule
+\code{lit} & VS+FS & Vertex position/normal/UV; world, view, proj, inverse-transpose; FS BasicEffect lighting (ambient 0.001, white diffuse, LightBlue specular power 1024, per-pixel), texture bool, hue rotate HSV, tint, alpha; writes velocity via previous world/view-proj uniforms. & Requires UBO layout, sampler binding, winding handled in pipeline state.\\
+\code{unlit} & VS+FS & Sky/walls/UI 3D; HSB colour grading (hue/sat/val/contrast), texture bool; velocity output. & UBO + sampler.\\
+\code{bb} & VS+FS & Camera-facing billboard quad from center/size/right/up; single texture/color alpha. & UBO + sampler.\\
+\code{bbq} & VS+FS & Batched billboards: pos,UV,color,alpha; premultiplied additive output with zero coverage. & UBO + sampler; vertex layout shared.\\
+\code{smoke} & VS+FS & Per-particle seed/age/alpha/turbulence, tint; fragment samples 3D Perlin noise (two octaves), life/edge envelope, soft depth via copied scene depth + linear depth, alpha discard. & Needs sampler3D binding, depth sampler, UBO; mobile precision considerations.\\
+\code{plume} & VS+FS & Flare cone mesh in ship frame; normals/world pos; volumetric thickness, two noise octaves, blue-white core to team-colour tail, shock diamonds. & 3D texture + UBO; additive blend.\\
+\code{glow} & VS+FS (reuses PLUME\_VERT) & Additive spherical glow shell: pow(abs(dot(N,V)), softness) intensity. & UBO; additive blend.\\
+\code{fs} & VS & Full-screen triangle (-1..1) for post passes. & Vertex layout matches full-screen pass.\\
+\code{post\_mb} & FS & Adaptive 2--32 sample motion blur weighted by view-depth similarity; IGN jitter; max streak clamp. Most expensive full-res pass. & UBO (samplers); candidate for reduced resolution on mobile.\\
+\code{post\_velocity\_debug} & FS & Debug velocity visualisation. & Debug pipeline only.\\
+\code{post\_bright} & FS & Luminance threshold bright pass for lens flare source. & UBO + sampler.\\
+\code{post\_blur} & FS & 13-tap separable Gaussian (5 weights). & UBO + sampler.\\
+\code{post\_focus\_scene} & FS & Low-res world composite (sky+blurred models+sharp models+billboards) for focus veil. & Four samplers + UBO.\\
+\code{post\_composite} & FS & Final composite: sky, blurred models, sharp models, billboards, 5 flare ghost taps with shape texture, zoom blur 16 taps, UI sub-rect, focus veil (AABB or projected quad SDF) + feather + border stroke, exposure knee. & Large uniform set (>128 bytes) $\rightarrow$ must use UBO, not push constants; seven samplers.\\
+\code{hud} & VS+FS & Full-screen textured quad, discard alpha $\le 0.003$. Duplicated with \code{overlay}. & UBO + sampler; unified with overlay.\\
+\code{overlay} & VS+FS & Identical full-screen textured quad for menu/lobby. & Unified with HUD shader in shared source.\\
+\code{panel} & VS+FS & World-space ScreenUi quad (center/right/up/half extent, view/proj), textured alpha. & UBO + sampler.\\
+\code{border} & VS+FS & Convex quad signed-distance border stroke with per-segment distance; view/4 corners/colour/thickness. & UBO; no textures.\\
+\code{cursor} & VS+FS & World-space gaze cursor: ring/crosshair/dot, dwell arc via polar angle, optional icon texture. & UBO + optional icon sampler.\\
+\code{screen\_cursor} & VS+FS & Screen-space gaze cursor variant with icon mixing and dwell arc. & UBO + icon sampler.\\
+\bottomrule
+\end{longtable}
+
+\paragraph{Shader compatibility findings.}
+WebGL 2 uses default-block uniforms and name-matched varyings; Vulkan needs
+explicit descriptor set/binding layouts, explicit varying locations (or
+blocks), std140 UBO layout, and no \code{precision} qualifiers. Web uses
+\code{EXT\_color\_buffer\_float} for RG16F velocity targets; not guaranteed on
+all Android devices (need capability check/fallback). Web uses
+\code{sampler3D} for Perlin noise; Vulkan needs a 3D image + sampler binding.
+\code{discard} appears in smoke/glow/plume/UI fragment shaders, which affects
+early-Z on mobile tile GPUs and must be measured. All shared shaders are being
+made portable via preprocessor/macro and generated wrappers rather than
+duplicated files.
+
+\section{Asset inventory}
+
+\begin{longtable}{p{3.3cm}p{1.5cm}p{2.4cm}p{5.8cm}}
+\toprule
+Category & Count & Size & Details / discrepancies found\\
+\midrule
+Models & 29 + 2 manifests & 2.3\,MB & 29 game model JSONs (Fighter3, Asteroid1--4 + LOD1--3, Base, Bullet, HomingMissile2, Flag, Flag\_color, Sky1, Wheel, Ark, Addon*, Base\_color) plus \code{MANIFEST.json} and \code{SIM.json}. All are \textbf{version 1 inline arrays}; no \code{.bin} sidecars exist in the repo despite README/docs describing a v2 split. \\
+Levels & 27 + INDEX & 144\,KB & 14 original level XML conversions plus KOTS/SURV variants; \code{INDEX.json} catalogue.\\
+Textures & 42 + 16 object & 3.0\,MB & PNG/JPG UI icons, HUD/control art, \code{\_flare1/2}, \code{\_pixel}, \code{\_hexagon}, object textures under \code{objects/}; \code{MANIFEST.json} generated list.\\
+Sounds & 26 MP3 & 6.1\,MB & 8 SFX + 17 voice lines + \code{sound.mp3} music (5.8\,MB).\\
+Fonts & 1 TTF & 56\,KB & Airstrike (boot wordmarks).\\
+Source XNB & 43 files & 1.8\,MB & Vendored in \code{tools/xnb/Objects} for reproducibility of \code{convert-xnb.mjs}.\\
+\bottomrule
+\end{longtable}
+
+Per-platform conversion needs: Web currently loads PNG/JPG via \code{Image} and
+uploads RGBA8 + generated mips; Android will decode source PNG/JPG through
+\code{stb\_image} (or platform decoder) initially, with ASTC/KTX2/KTX
+compression and mipmaps evaluated as a build-time pipeline (Basis Universal /
+\texttt{ktx2}; fallback RGBA8 for unsupported devices). Models are inline JSON
+so a native JSON loader can consume them directly; a future build step can
+emit a binary model cache per platform (without duplicating source assets).
+Levels are already JSON and C++ \code{LevelTable} already parses them.
+
+\section{Browser-specific dependency inventory}
+
+\begin{longtable}{p{4.2cm}p{3.0cm}p{3.2cm}p{4.4cm}}
+\toprule
+Browser API / assumption & Where used & Why it cannot run natively & Android replacement / boundary\\
+\midrule
+WebGL2 context, extensions, VAOs, shader compile, FBOs & \code{src/engine/gl.ts, post.ts, draw.ts, texture.ts} & Browser graphics API & Vulkan RHI (native), optional GLES backend; capability query maps extensions to features.\\
+\code{HTMLCanvasElement}, Canvas2D, DOM, Pointer events, \code{ResizeObserver}, \code{devicePixelRatio} & \code{GameCanvas.vue}, \code{hud3d.ts}, \code{overlay.ts}, menus, input & No DOM in native app & Native surface + GameActivity input; Canvas2D painting replaced by native engine UI bitmap/texture pipeline (Skia/Android Canvas via JNI off hot path or software painter in C++).\\
+\code{window.location}, \code{URLSearchParams}, hash router, history/back guard & \code{main.ts}, \code{router}, \code{resources.ts} & Browser navigation & Native navigation state machine + Compose/intent handling; preserve option/config semantics.\\
+\code{localStorage}, \code{DOMParser}, \code{document.cookie}/storage & options, ghosts, scores, wallet, MP identity, lobby config & Browser storage & Android SharedPreferences/DataStore; secrets in Keystore; shared serialization schemas.\\
+\code{fetch}, \code{Image}, \code{WebSocket}, \code{RTCDataChannel}, \code{RTCPeerConnection} & assets, \code{netclient.ts}, \code{mp/}, \code{wallet}, \code{ln} & Browser networking & AAENative asset manager/HTTP; native WebSocket; libdatachannel WebRTC; NIP-47/Nostr native stack reusing shared protocol/crypto.\\
+\code{crypto.subtle}, WebCrypto & \code{nostr/crypto.ts}, \code{mp/cert.ts}, \code{mp/crypto.ts} & Browser crypto & OpenSSL/BoringSSL/mbedTLS via NDK; Keystore-backed identities; same wire formats.\\
+\code{AudioContext}, WebAudio decode/analyser & \code{audio.ts}, party mode & Browser audio & AAudio/Oboe output, native MP3/WAV decode (or pre-decoded PCM), shared sound event names; music beat analyser optional adapter.\\
+\code{requestAnimationFrame}, \code{performance.now} & \code{renderer.ts}, probes & Browser frame loop & GameActivity/Choreographer + NativeActivity frame callback; Vulkan present pacing (Swappy later).\\
+\code{navigator.getGamepads}, keyboard events, \code{touch pointers} & \code{controls.ts}, \code{gamepadwatch.ts}, HUD & Browser input & Android MotionEvent/KeyEvent/gamepad/gyro; inputs mapped into shared Control fields.\\
+\code{WebXR / XRSystem}, gyroscope & \code{xr.ts}, \code{vr.ts}, \code{vrpanel.ts} & WebXR not available natively & Optional native OpenXR later; touch/mouse drag fallback maps to same input actions; document parity gap.\\
+\code{navigator.getUserMedia}, microphone & \code{mp/voice.ts} & Browser media capture & Android RECORD\_AUDIO + AudioRecord, Opus/PCM framing per frozen wire format.\\
+\code{navigator.clipboard}, fullscreen & \code{ui/clipboard.ts}, \code{ui/fullscreen.ts} & Browser UI APIs & Android clipboard/intent; immersive system bars via WindowInsetsController.\\
+\bottomrule
+\end{longtable}
+
+\section{Existing C++ code reuse}
+
+\code{server/CMakeLists.txt} builds \code{ie\_sim} static library from
+\code{json.cpp}, \code{crypto.cpp}, \code{nostr\_crypto.cpp}, \code{nostr.cpp},
+\code{wsc.cpp}, \code{gzip.cpp}, \code{proto.cpp}, \code{ws.cpp},
+\code{sim\_octree.cpp}, \code{sim\_objects.cpp}, \code{sim\_game.cpp},
+\code{ai.cpp}, \code{match.cpp}, \code{session.cpp}. It links zlib and OpenSSL
+for the server executable and has two ctest binaries (\code{test\_sim},
+\code{test\_nostr}), currently passing. The \code{sim.h} header documents the
+deliberate deviations from TS (cosmetic asteroid tumble over all live objects,
+no client smoke, explosions as events).
+
+Reusable immediately for Android:
+\begin{itemize}
+\item simulation/physics/collision/octree/AI/objects/teams/goals (\code{sim\_*}, \code{ai}, \code{match});
+\item level/model metadata parsing (\code{json}, \code{LevelTable}, \code{ModelTable});
+\item binary protocol codec and frame streamer (\code{proto}, \code{match});
+\item Nostr BIP-340/NIP-04 and host-certificate crypto (\code{nostr\_crypto}, \code{crypto}) --- currently OpenSSL-backed server code, needs portable crypto backend for Android (OpenSSL NDK build or BoringSSL/mbedTLS with same test vectors).
+\item gzip framing (\code{gzip}) for protocol.
+\end{itemize}
+Not needed on Android client initially: \code{ws.cpp}/\code{wsc.cpp} (POSIX
+socket HTTP/WS server), \code{server.cpp}, \code{dedicated.cpp} (dedicated
+room host), unless Android is used as a dedicated host (not planned; phones
+are clients).
+
+\section{Proposed cross-platform architecture}
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[node distance=6mm and 7mm,box/.style={draw,rounded corners=2pt,align=center,font=\scriptsize,fill=orange!8,minimum height=9mm,text width=31mm},arrow/.style={-{Latex[length=2mm]},thick}]
+\node[box] (cfg) {shared/config/*.json\\gameplay, graphics, profiles};
+\node[box,right=of cfg] (assets) {shared/assets/\\models, levels, textures, sounds};
+\node[box,right=of assets] (shaders) {shared/shaders/\\GLSL algorithms + manifest};
+\node[box,below=of cfg] (eng) {shared/engine/include/ie\\RHI, input, audio, storage, game API};
+\node[box,right=of eng] (core) {shared/engine/src\\C++17 simulation + protocol};
+\node[box,right=of core] (wasm) {Emscripten/WASM future\\same core for Web};
+\node[box,below=of eng] (vk) {Android native\\Kotlin/GameActivity + Vulkan RHI};
+\node[box,right=of vk] (webgl) {Web existing\\Vue/TS + WebGL2 RHI};
+\node[box,below=of vk] (apk) {Android APK\\AAssetManager, Keystore, AAudio};
+\node[box,right=of apk] (browser) {Web build\\Vite, HTTP/WS, WebAudio};
+\foreach \a/\b in {cfg/eng,assets/eng,shaders/eng,eng/core,core/wasm,eng/vk,eng/webgl,vk/apk,webgl/browser} \draw[arrow] (\a)--(\b);
+\end{tikzpicture}
+\caption{Target cross-platform architecture: shared data/engine core with thin per-platform adapters.}
+\label{fig:target}
+\end{figure}
+
+\subsection{Shared engine and C++ migration strategy}
+
+\begin{enumerate}
+\item \textbf{Promote the existing C++ core} into \code{shared/engine/} (initial
+  move/copy of sim/protocol/json/match sources as a CMake library \code{ie\_core}),
+  keeping \code{server/} linking it. Server-only networking stays in
+  \code{server/src}.
+\item \textbf{Android runs the shared core directly} (no JNI per entity):
+  Kotlin passes lifecycle/surface/input/config; native engine owns
+  \code{ie::Game}, ticks it on a fixed 30\,Hz simulation clock and feeds the
+  renderer.\ JNI calls only for lifecycle, input batches, asset/config paths and
+  metrics snapshots.
+\item \textbf{Web stays TypeScript initially.} Evaluate WASM integration in a
+  measured phase: compile \code{ie\_core} (minus OpenSSL/zlib dependencies or
+  using WASM-compatible replacements) to \code{.wasm} with Emscripten and
+  compare bundle size, load time, debug complexity, deterministic parity and
+  performance on representative scenes. Migrate subsystem-by-subsystem
+  (physics/collision/AI first; rendering never moves to WASM).
+\item \textbf{No big-bang rewrite:} keep TS as reference oracle with shared
+  deterministic traces/replays; compare state hashes per tick.
+\end{enumerate}
+
+\subsection{Graphics backend abstraction}
+
+The RHI is intentionally thin: explicit capability struct (API, shader
+capabilities, texture formats, max texture dimensions/buffer sizes, compute,
+indirect draw, instancing, multiview, depth formats, float render targets,
+extensions, memory limits), immutable pipeline descriptions compiled/cached at
+load, command list/batching layer with no per-frame allocations in hot paths,
+and backend-specific resource handles. WebGL2 backend translates draws to
+existing Web renderer behavior without pretending to support Vulkan-only
+features. Vulkan backend owns descriptor sets, UBO ring buffers, render passes,
+barriers, swapchain recreation. A GLES backend can be added later behind the
+same interface only if device coverage measurements justify it.
+
+\subsection{Android native architecture}
+
+Kotlin \code{:app}: \code{GameActivity} (androidx.games) hosts the native
+surface + Compose OS-level shell (settings, permissions, account/security
+status, debug overlay toggle); game menus/HUD stay in the engine-rendered
+texture/UI layer to preserve design. CMake builds \code{app/src/main/cpp}
+with the shared engine static library, SPIR-V shaders generated at build time,
+and packages \code{shared/assets} into APK assets. Native code uses
+\code{android\_asset} (AAssetManager), \code{AAudio} (later Oboe), Android
+Keystore via JNI boundary for secret storage, \code{AAssetManager/asset
+streaming off render thread}, and a Vulkan device/feature query feeding
+\code{device-profiles.json} selectors. CPU simulation state is independent of
+GPU resources; surface loss recreates swapchain/RHI but not \code{ie::Game}.
+
+\section{Rendering optimization strategy}
+
+\paragraph{Baseline first.} Instrument both platforms with the shared metrics
+schema: FPS, avg/p50/p95/p99 frame times, CPU update/submission time, GPU time
+where available, draws, pipeline/shader switches, triangles/vertices, visible
+and culled objects, visible instances, LOD distribution, texture/buffer/target
+memory, shadow/post/physics/AI/particle times, network latency, dropped
+frames. Web baseline tool and Android debug overlay record
+\code{docs/RENDERING\_PERFORMANCE.md}.
+
+\paragraph{Android Vulkan priorities (tile-based GPUs).}
+\begin{itemize}
+\item Reduce attachment count and bandwidth: combine passes, avoid full-res
+  motion blur/flare/focus copying on low tiers; use \texttt{LOAD\_OP\_DONT\_CARE}
+  on depth/color where valid, transient attachments, discard stores for
+  untouched depth, correct image layouts with minimal barriers (avoid broad
+  \texttt{ALL\_COMMANDS}); exploit subpasses if measuring benefit.
+\item GPU-driven rendering when supported: compute culling/frustum/LOD with
+  indirect draws, instance compaction and per-instance buffers; keep CPU
+  fallback using octree/frustum and instancing for WebGL2-compatible path.
+  Never require Vulkan-only features for shared gameplay/visual semantics.
+\item Visibility: hierarchical frustum/sphere/box culling, spatial octree,
+  distance/small-object rejection, off-screen particle rejection, LOD-aware
+  visibility, shadow-caster/reflection visibility, safe visibility reuse;
+  evaluate HZB occlusion culling asynchronously without readbacks/sync stalls.
+\item LOD/instancing/batching: screen-space-error LODs with hysteresis,
+  impostors/billboards, shared geometry, material/texture batching, instances,
+  texture arrays where supported, static/dynamic batching.
+\item Lighting: existing scene has directional BasicEffect lighting (no
+  dynamic point-light workload found in level data); preserve visual meaning;
+  only add clustered/tiled forwarding if profiling shows many-light need.
+  Shadow-map work should be gated by actual scene need (no current shadows in
+  Web renderer; parity first).
+\item Materials/textures: mipmaps, ASTC/KTX2 with fallback, correct sRGB
+  handling, reduced sampling, appropriate precision; avoid texture loads at
+  unjustified resolution.
+\item Shaders: measure variants; limit highp selectively with vendor
+  validation; cache pipelines/programs; pre-warm important pipelines; reduce
+  discards/overdraw where safe.
+\item Post/upscaling: keep Web-equivalent output; provide reduced-resolution
+  blur/glow/volumetric/focus; dynamic resolution scaling and temporal/spatial
+  upscaling only after profiling shows fragment/bandwidth bottleneck; UI stays
+  native display resolution.
+\item Parallelism: separate game/render/asset threads as needed, async loading,
+  double/triple buffering, no GPU readbacks in normal loop.
+\end{itemize}
+
+\paragraph{WebGL2-compatible path.} Keep octree/frustum CPU culling and batched
+billboards, reuse shared shader algorithms (ES 3.00), optimizations that map
+cleanly to Web (instancing extension where available, reduced post quality,
+shader simplification) while Vulkan-only compute/indirect features remain
+optional accelerations with identical visible results.
+
+\section{Dynamic quality and hardware adaptation}
+
+Runtime capability + performance system chooses Low/Medium/High/Ultra/Custom
+using GPU features/formats/memory and measured timings (not GPU names alone).
+Controls: internal render resolution (dynamic resolution scaling with
+hysteresis/smoothing), shadow resolution/distance (when shadows exist), LOD
+distances, particle counts, reflection/post quality, texture streaming budget,
+draw distance, volumetric resolution, AA, frame target. Use GPU timing where
+available, CPU frame-time fallback; ignore single slow frames; prevent
+oscillation. Android: Android Game Development Kit integration where
+appropriate (Swappy frame pacing, ADPF thermal/performance hints, Game Mode
+API, Performance Tuner); adapt workload under thermal throttling rather than
+maximizing GPU continuously; target frame pacing not average FPS.
+
+\section{Multiplayer compatibility strategy}
+
+Protocol audited from \code{docs/protocol.md}, \code{docs/multiplayer.md},
+\code{server/src/proto.h}, \code{match.cpp}, \code{session.cpp},
+\code{dedicated.cpp}, and TS \code{protocol.ts}, \code{netgame.ts},
+\code{mp/*}. Wire format is frozen: 8-byte LE header (version=1, flags bit0
+gzip, u16 type, u32 length), gzip threshold 64 bytes game / 256 asset,
+quantised snapshots at 30\,Hz, message ids 100--105/110--113/121/122/65535,
+Nostr kinds 30333/1/25050/5, room certificate and channel challenge.
+
+Android strategy:
+\begin{itemize}
+\item Reuse shared C++ codec/serialization from \code{ie\_core} and keep exact
+  layout; add native protocol conformance tests against \code{docs/protocol.md}
+  and cross-decode frames produced by Web/Tests.
+\item Native WebSocket client to \code{ie-server} (same Join/Input/Frames/
+  HUD/Result semantics) first; then WebRTC via libdatachannel using the same
+  room-ceremony/certificate/challenge implementation shared with server crypto
+  port.
+\item Nostr discovery/identity/DMs over native WebSocket + shared BIP-340/
+  NIP-04 crypto; Android Keystore protects identity; room passwords
+  PBKDF2-SHA256 + AES-GCM identical to Web.
+\item Preserve browser-hosted and dedicated rooms; test matrix Web host +
+  Android guest, Android host + Web guest, Android + Android, dedicated server
+  + Web, dedicated server + Android, plus protocol version compatibility.
+\item Do not create Android-only protocol; do not silently alter message
+  layouts; document any versioned extension.
+\end{itemize}
+
+\section{Migration phases}
+
+\begin{longtable}{p{1.1cm}p{3.4cm}p{5.4cm}p{4.8cm}}
+\toprule
+Phase & Scope & Deliverables & Exit criteria\\
+\midrule
+0 & Audit \& architecture & This report (PDF), \code{AGENTS.md}, parity matrix, performance baseline & Repo inspected; docs compile; baseline recorded; decisions listed\\
+1 & Shared resources \& build infra & Extract \code{shared/shaders}, Vite shader plugin + Vulkan SPIR-V build/validation, shared config JSON + schema validation, shared asset source directory, C++ shared core CMake scaffold & Web builds/tests pass; shader validation (ES + SPIR-V) passes; C++ core builds/tests pass\\
+2 & Native Android foundation & Gradle/GameActivity/Compose project, NDK/CMake app, JNI boundaries, Vulkan instance/device/swapchain, capability query, lifecycle/surface recreation, basic frame \& diagnostics & APK builds (if NDK/SDK available); native app renders frame; lifecycle recovery implemented/tested\\
+3 & Native rendering pipeline & Progressive parity: swapchain/camera/depth/geometry, materials/lighting, sky, models/levels, billboards/smoke/flares, post, HUD/UI & Reference scenes compared; features tracked in parity doc\\
+4 & Shared game engine & C++ core into Android engine + incremental Web WASM evaluation; deterministic replay parity tests; config-driven data & Shared sim drives Android; Web tests unchanged; parity traces pass\\
+5 & Android game integration & Input/touch, audio, menus/settings/pause, persistence, loading/streaming, quality profiles & Playable native game; touch controls configurable\\
+6 & Multiplayer & Shared protocol, native WS + WebRTC/Nostr, dedicated server interop, room auth & All Web/Android/server combinations pass\\
+7 & Wallet \& services & Keystore secure storage, NWC over native relay, shop/scores & NWC functionality preserved or limitation documented; secrets never stored plaintext\\
+8 & Optimization & Profile scenes, GPU-driven visibility/instancing/LOD, tile-GPU/post tuning, dynamic quality, thermal & Measured before/after results in performance doc; targets assessed\\
+9 & Final validation & Web/Android builds, tests, shader tests, interop, visual regression, lifecycle, perf, security & All acceptance criteria evaluated honestly; untested configs documented\\
+\bottomrule
+\end{longtable}
+
+\section{Technical risks}
+
+\begin{longtable}{p{4.2cm}p{2.2cm}p{8.3cm}}
+\toprule
+Risk & Severity & Mitigation / validation\\
+\midrule
+NDK/Vulkan toolchain not available in CI/device & High & Report explicitly; host shader validation with glslangValidator/spirv-val; provide Gradle/CMake reproducible build; test emulator/device where available.\\
+Shader divergence WebGL2 vs Vulkan (precision, depth range, winding, Y-flip, discard, sRGB) & High & Single shared sources + generated wrappers; reference scenes with tolerance metrics; per-backend depth range/winding tests; profile precision on vendors.\\
+TS/C++ simulation drift (float behavior, AI, goals) & High & Deterministic seeds/replays, shared tests, state hashes per tick; keep TS as oracle during migration.\\
+WASM complexity/perf/debug cost & Medium & Evaluate after native/Web baseline; incremental subsystem migration; measure bundle/startup; do not move rendering.\\
+WebGL2 feature gaps (compute/indirect/3D texture?) & Medium & Capability abstraction; keep CPU culling/batched fallback; don't require Vulkan-only features for shared visuals.\\
+Vulkan capability fragmentation (float targets, ASTC, multiview, indirect) & High & Runtime feature/format queries; fallbacks RGBA8/CPU culling; device profiles from capabilities; test multiple GPUs.\\
+Tile-based GPU bandwidth/attachment overhead & High & Minimize targets/passes; reduced-res effects; load/store ops; profile GPU timers; quality profiles.\\
+Multiplayer compatibility/security regression & High & Freeze protocol; cross-platform e2e; shared crypto vectors; Keystore; no key logs; review cert/auth binding.\\
+Browser-hosted WebRTC from native (libdatachannel) interoperability & High & Validate libdatachannel data channel + SDP/ICE semantics with Web; reuse room cert/auth; fallback to dedicated server/WS tested first.\\
+Asset pipeline / text decoding on native (PNG/JPG, JSON) & Medium & stb\_image or platform decode; asset validation/hashes; tests; later KTX2/ASTC.\\
+Android lifecycle/context loss & Medium & Separate CPU/GPU state; recreate swapchain/RHI; test pause/resume/background/rotation during game/loading/MP.\\
+Security: secrets in native storage & High & Keystore-backed encryption; audit identity/NWC/signing; no plaintext; input validation/rate limiting on host/server.\\
+Performance claims/thermal throttling & Medium & Instrumentation, percentiles, ADPF/thermal; measure before/after; no unverified promises.\\
+\bottomrule
+\end{longtable}
+
+\section{Performance targets (initial objectives, to be validated)}
+
+\begin{itemize}
+\item Stable 60\,FPS on capable Android devices; stable 30\,FPS minimum on
+  supported lower-tier devices; consistent frame pacing (p95/p99 frame times).
+\item No persistent thermal throttling under the defined workload; no
+  unnecessary CPU/GPU synchronization; no uncontrolled GPU memory growth; no
+  avoidable full-resolution post-processing; no excessive draw calls; no
+  repeated pipeline compilation; efficient asset streaming.
+\item Measure percentiles (not just average FPS) on representative scenes
+  (CTF Easy with thousands of asteroids, TT Easy, menus). Define separate
+  quality profiles per capability class; never compromise gameplay behavior
+  for a rendering target.
+\end{itemize}
+
+\section{Testing strategy}
+
+\begin{enumerate}
+\item \textbf{Web existing:} \code{npm run typecheck}, \code{npm test}
+  (Vitest; 301 passed/1 skipped at baseline), \code{npm run build},
+  browser verification tools (\code{tools/verify.mjs}, e2e tools) as available.
+\item \textbf{C++/shared:} \code{ctest} (\code{test\_sim}, \code{test\_nostr});
+  new shared-engine tests; deterministic replay/state comparison between TS
+  and C++.
+\item \textbf{Shaders:} \code{npm run shaders:validate} compiling every shared
+  shader for GLSL ES 3.00 and Vulkan SPIR-V with \code{glslangValidator} +
+  \code{spirv-val}; interface consistency vs \code{shared/shaders/shaders.json};
+  WebGL program link check in browser test; required uniforms/resources.
+\item \textbf{Android:} Gradle unit tests, native compile checks, JNI boundary
+  tests, lifecycle/surface recreation, asset loader tests, shader pipeline
+  tests; device/emulator smoke tests when available.
+\item \textbf{Visual parity:} deterministic reference scenes (camera, seed,
+  fixed timestep), screenshots from WebGL2/Vulkan/optional GLES, compare
+  SSIM/PSNR/per-channel error/depth/object masks/edges with defined tolerances;
+  maintain visual regression scene collection; compare geometry, materials,
+  lighting, sky, effects, post, HUD, transparency.
+\item \textbf{Multiplayer:} protocol codec unit tests + 5 interoperability
+  combinations + version compatibility + room auth/password tests.
+\item \textbf{Performance/regression:} repeatable scenes, baseline/after
+  measurements, percentiles, memory budgets, thermal behavior; record in
+  \code{docs/RENDERING\_PERFORMANCE.md}.
+\end{enumerate}
+
+\section{Expected benefits}
+
+\begin{itemize}
+\item One native Android game with true native lifecycle, input, rendering
+  surface, audio and asset management --- no WebView.
+\item Single shader algorithms source across WebGL2 and Vulkan, reducing
+  divergence bugs while allowing backend-specific optimizations.
+\item Shared C++ simulation/protocol/config eliminates duplicated gameplay
+  rules and powers both the server and Android; future WASM path can converge
+  Web too.
+\item Shared content and data-driven configuration reduce asset duplication
+  and balance drift.
+\item Explicit capability/quality system and measured optimization plan
+  enable stable frame pacing across Android GPU tiers.
+\item Preserves the complete Web version and multiplayer/wallet ecosystem
+  throughout migration.
+\end{itemize}
+
+\section{Decisions requiring validation}
+
+\begin{enumerate}
+\item \textbf{NDK/Vulkan availability and device coverage:} confirm exact NDK
+  version/Gradle/AGP toolchain available in target environment and test on real
+  devices across GPU vendors; emulator/software Vulkan is not representative.
+\item \textbf{WASM migration threshold:} determine which shared C++ subsystems
+  deliver measurable benefit on Web without hurting load time, debuggability or
+  browser compatibility; evaluate after native baseline.
+\item \textbf{Vulkan GLES fallback:} decide whether a GLES backend is needed
+  based on measured Android API/Vulkan 1.1+ coverage; default remains Vulkan.
+\item \textbf{Texture compression format:} validate ASTC vs ETC2/KTX2 Basis
+  support and build pipeline cost; choose fallback policy per capability.
+\item \textbf{Native crypto stack:} choose OpenSSL NDK build vs BoringSSL vs
+  mbedTLS for BIP-340/P-256/PBKDF2/AES-GCM; must match Web/C++ test vectors.
+\item \textbf{WebRTC on Android:} libdatachannel build size/ABI compatibility,
+  SDP/ICE interoperability with browser hosts and data channel reliability;
+  fallback to dedicated server testing first.
+\item \textbf{UI rendering architecture on Android:} native canvas/texture UI
+  vs Compose overlay for game menus --- preserve visual fidelity of the
+  existing WebGL UI; Compose only for OS-level chrome unless measurement
+  justifies otherwise.
+\item \textbf{Shadow/lighting scope:} Web renderer has no shadow-map pass and
+  only directional BasicEffect lighting; confirm whether adding shadows is a
+  feature requirement or parity should match existing visuals first.
+\item \textbf{Post chain mobile fidelity:} decide which passes run at reduced
+  resolution/quality per profile while keeping visual parity tolerances.
+\item \textbf{Deterministic float parity:} validate TS/C++ results across
+  architectures for physics/AI rules; define tolerance/replay versioning.
+\item \textbf{Protocol versioning policy:} confirm backward-compatible
+  extension mechanism for future features without breaking existing Web
+  clients/server.
+\end{enumerate}
+
+\section{Phase 0 findings summary}
+
+\begin{itemize}
+\item Repository is a mature Web game with a real, working C++ simulation
+  server and duplicate-rendering-free protocol; baseline Web typecheck, unit
+  tests (301 passed, 1 skipped), production build and C++ ctest (2/2) pass.
+\item Shaders are centralized in four TS files but duplicated UI shader pairs;
+  extraction to shared sources + backend wrappers is feasible and preserves
+  behavior.
+\item Documentation has drift vs actual assets (v2 binary models described,
+  actual inline v1 JSON; counts/comments differ); docs and validation should
+  be treated as contract to fix alongside code.
+\item The old Android SDK exists with platform 35/build-tools but no NDK at
+  audit start; NDK is being provisioned for native builds. WebView is
+  explicitly excluded by project policy; native Vulkan is the target.
+\end{itemize}
+
+
+\appendix
+\section{Implementation update (after Phase 0 audit)}
+
+The audit above describes the repository at commit \code{6fa1a0c}. The
+following Phase~1--2 changes have been implemented and are reflected in
+\code{AGENTS.md}, \code{docs/PLATFORM\_PARITY.md}, \code{docs/SHADER\_ARCHITECTURE.md},
+\code{docs/BUILDING\_ANDROID.md} and \code{docs/RENDERING\_PERFORMANCE.md}:
+
+\begin{itemize}
+\item \textbf{Shared shaders:} all 32 shader stages (18 programs) were extracted
+  from \code{src/engine/{shaders,hud3d,overlay,vrpanel}.ts} into
+  \code{shared/shaders/} with common HSV functions and a manifest
+  (\code{shaders.json}). Web consumes them through a Vite plugin; Android
+  compiles them to Vulkan 1.1 SPIR-V with generated std140 UBO layout,
+  sampler bindings and varying locations; all programs validate with
+  \code{glslangValidator} and \code{spirv-val}. No inline GLSL remains in TS.
+\item \textbf{Shared assets:} \code{public/assets} moved to
+  \code{shared/assets}; Vite serves/copies it through a shared-assets plugin;
+  the Android Gradle build stages the same files into the APK. Conversion and
+  manifest tools and tests were updated to the new path.
+\item \textbf{Shared configuration:} gameplay tables, physics presets, graphics
+  defaults, audio tables, controls, protocol constants and device quality
+  profiles moved to versioned \code{shared/config/*.json}; Web
+  \code{config.ts}/\code{physics.ts} and the native C++ engine read them;
+  \code{validate-shared.mjs} and \code{test\_config} validate schemas and
+  physics parity.
+\item \textbf{Shared C++ engine:} the rendering-free simulation/protocol
+  sources from \code{server/src} (\code{json}, \code{gzip}, \code{proto},
+  \code{sim\_*}, \code{ai}, \code{match}, now plus \code{config\_loader}) moved
+  to \code{shared/engine/src} and build as \code{ie\_core}; the server links
+  the same library and \code{test\_sim}/\code{test\_nostr}/\code{test\_config}
+  pass. Shared headers define the thin \code{ie::rhi} capability/profile
+  interface and \code{ie} platform adapters (input/storage/audio).
+\item \textbf{Native Android foundation:} a Kotlin + GameActivity + Compose
+  diagnostics project plus NDK/CMake native host was created under
+  \code{android/}. It builds an APK (arm64-v8a + x86\_64), initializes Vulkan
+  through JNI-free native \code{android\_main}, queries capabilities and picks
+  a shared quality profile, loads shared assets/config/SPIR-V directly from
+  APK assets, ticks the shared \code{ie::Game} simulation at 30\,Hz, renders
+  the sky, lit models (frustum-culled) and a native HUD strip, and survives
+  HOME/resume surface destruction/recreation without restarting the CPU game.
+  Tested on an Android 15 x86\_64 emulator with SwiftShader Vulkan only
+  (physical devices unavailable in this environment). The Web build, unit
+  tests (313 passed + 1 skipped) and browser verification (16/17; headless FPS check 10\,FPS
+  under SwiftShader while synchronous frames measured 2.0--2.5\,ms) were run.
+\item \textbf{Remaining phases:} billboards/smoke/flares/glow and the full post
+  chain on Vulkan, native audio, in-engine menus/settings, native multiplayer
+  (WS/WebRTC/Nostr) and NWC/Keystore, visual parity scenes, optimization and
+  full validation remain to be implemented; see \code{docs/PLATFORM\_PARITY.md}.
+\end{itemize}
+
+\end{document}
+

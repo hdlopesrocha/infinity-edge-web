@@ -1,0 +1,34 @@
+{
+  "version": 1,
+  "protocolVersion": 1,
+  "frameHeaderBytes": 8,
+  "gzipThresholdAsset": 256,
+  "gzipThresholdGame": 64,
+  "snapshotHz": 30,
+  "gameMessages": {
+    "Scene": 100,
+    "Snapshot": 101,
+    "Events": 102,
+    "Hud": 103,
+    "Result": 104,
+    "Pong": 105,
+    "Join": 110,
+    "Input": 111,
+    "Leave": 112,
+    "Ping": 113,
+    "Auth": 120,
+    "Voice": 121,
+    "Room": 122,
+    "Error": 65535
+  },
+  "nostrKinds": {
+    "Room": 30333,
+    "Comment": 1,
+    "Signal": 25050,
+    "Deletion": 5,
+    "WalletRequest": 23194,
+    "WalletResponse": 23195,
+    "Scores": 30078
+  },
+  "roomBoardPubkey": "npub1g3lwkzwzz0h644spdsj52t8j7j8vwhg6299e57hhexvh0vfxnzesyvxla7"
+}

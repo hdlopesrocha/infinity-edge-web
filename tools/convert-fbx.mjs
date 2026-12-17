@@ -7,7 +7,7 @@
 // FBX -> JSON converter (IE3D_37_T source).
 // Reads:  <content>/Objects/*/model*.fbx + color*.fbx
 //         <content>/InfinityEdgeContent.contentproj (per-asset Scale/Rotation)
-// Writes: public/assets/models/<Alias>.json (+ _lodN, + _color[N].json), MANIFEST.json
+// Writes: shared/assets/models/<Alias>.json (+ _lodN, + _color[N].json), MANIFEST.json
 // Node Lcl bakes hierarchically (Scene root identity); the content-project
 // import transform (uniform Scale + single-axis Rotations about origin) then
 // applies to the whole assembly. Output names: modelN -> Alias/alias_lodN,
@@ -30,7 +30,7 @@ function findContentDir() {
 }
 const contentDir = findContentDir();
 const objectsDir = join(contentDir, 'Objects');
-const outDir = join(webRoot, 'public', 'assets', 'models');
+const outDir = join(webRoot, 'shared', 'assets', 'models');
 const CHECK = process.argv.includes('--check');
 
 function loadImportParams() {

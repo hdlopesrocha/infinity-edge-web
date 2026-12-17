@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "actions": [
+    "steerX",
+    "steerY",
+    "throttle",
+    "fire",
+    "homing",
+    "nitro",
+    "pause",
+    "back",
+    "fullscreen"
+  ],
+  "touch": {
+    "stickBackSize": 256,
+    "stickKnobSize": 96,
+    "stickAreaSize": 320,
+    "stickDeadzone": 0.1,
+    "throttleBackW": 16,
+    "throttleBackH": 304,
+    "throttleKnobSize": 96,
+    "buttonSize": 96,
+    "rightZoneThreshold": 0.6666667
+  }
+}

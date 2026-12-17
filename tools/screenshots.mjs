@@ -27,7 +27,8 @@ const EXTRA = Number(arg('--extra', '0'));
 
 // route, settle time (ms), label
 const SHOTS = [
-  ['/', 400, 'boot'],
+  ['/', 1400, 'home'],
+  ['/play', 400, 'boot'],
   ['/engine', 1200, 'engine'],
   ['/start', 1200, 'start'],
   ['/menu', 1500, 'menu'],

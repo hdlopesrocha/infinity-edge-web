@@ -3,6 +3,8 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { defineConfig } from 'vite'
 import vue from '@vitejs/plugin-vue'
+import { sharedShaderPlugin } from './tools/vite-shader-plugin.mjs'
+import { sharedAssetsPlugin } from './tools/vite-shared-assets-plugin.mjs'
 
 // HTTPS with the self-signed dev certificate when it exists (run
 // `npm run dev:https`, which generates certs/dev.{crt,key} first). Motion and
@@ -17,7 +19,7 @@ const https = existsSync(certFile) && existsSync(keyFile)
 
 export default defineConfig({
   base: './',
-  plugins: [vue()],
+  plugins: [vue(), sharedShaderPlugin(), sharedAssetsPlugin()],
   server: {
     host: true,
     port: 5173,

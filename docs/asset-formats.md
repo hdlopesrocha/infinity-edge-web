@@ -4,9 +4,9 @@ Everything the renderer consumes is produced by the scripts in `tools/` from
 the **original XNA build output**, and every output is reproducible:
 
 ```sh
-npm run copy:assets      # textures, sounds, icons  -> public/assets/{textures,sounds}
-npm run convert:models   # modelN.xnb / colorN.xnb  -> public/assets/models/*.json + *.bin
-npm run convert:levels   # Level.xml / Menu.xml     -> public/assets/levels/*.json
+npm run copy:assets      # textures, sounds, icons  -> shared/assets/{textures,sounds}
+npm run convert:models   # modelN.xnb / colorN.xnb  -> shared/assets/models/*.json + *.bin
+npm run convert:levels   # Level.xml / Menu.xml     -> shared/assets/levels/*.json
 node tools/convert-xnb.mjs --check   # parse + validate without writing
 ```
 
@@ -15,7 +15,7 @@ node tools/convert-xnb.mjs --check   # parse + validate without writing
 `tools/copy-assets.mjs` copies the original PNG/JPG/WAV/MP3 files with their
 `TextureConfig.xml` aliases (`_buttonLU` → `assets/textures/_buttonLU.png`, …)
 plus the per-object icons and the app icons, and writes
-`public/assets/textures/objects/` for reference. No re-encoding, so dimensions,
+`shared/assets/textures/objects/` for reference. No re-encoding, so dimensions,
 alpha and colour space are preserved exactly.
 
 ## 2. Models: `<Name>.json` + `<Name>.bin`
@@ -108,7 +108,7 @@ authored `position`: the engine calculates bases radially and initial ships on a
 Fibonacci sphere around their team base. Static dressing (asteroids, sun,
 region, …) keeps its `position`. XML comments are stripped first, because
 commented-out objects/actions never reach the original parser either.
-`public/assets/levels/INDEX.json` lists every converted level with its source
+`shared/assets/levels/INDEX.json` lists every converted level with its source
 path and object count.
 
 ## 4. Ghost recordings: framed binary

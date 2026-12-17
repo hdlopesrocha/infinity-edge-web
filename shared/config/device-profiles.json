@@ -1,0 +1,72 @@
+{
+  "version": 1,
+  "description": "Quality profiles derived from runtime capabilities/measurements, not GPU names alone.",
+  "profiles": {
+    "low": {
+      "renderScale": 0.65,
+      "targetFps": 30,
+      "msaa": 0,
+      "motionBlur": false,
+      "lensFlare": false,
+      "focusVeil": false,
+      "shadowResolution": 0,
+      "shadowDistance": 0,
+      "lodDistanceScale": 0.65,
+      "particleScale": 0.35,
+      "postQuality": "low",
+      "textureBudgetMb": 128,
+      "drawDistanceScale": 0.7
+    },
+    "medium": {
+      "renderScale": 0.8,
+      "targetFps": 60,
+      "msaa": 0,
+      "motionBlur": false,
+      "lensFlare": true,
+      "focusVeil": true,
+      "shadowResolution": 0,
+      "shadowDistance": 0,
+      "lodDistanceScale": 0.85,
+      "particleScale": 0.6,
+      "postQuality": "medium",
+      "textureBudgetMb": 256,
+      "drawDistanceScale": 0.85
+    },
+    "high": {
+      "renderScale": 1.0,
+      "targetFps": 60,
+      "msaa": 2,
+      "motionBlur": true,
+      "lensFlare": true,
+      "focusVeil": true,
+      "shadowResolution": 1024,
+      "shadowDistance": 192,
+      "lodDistanceScale": 1.0,
+      "particleScale": 1.0,
+      "postQuality": "high",
+      "textureBudgetMb": 384,
+      "drawDistanceScale": 1.0
+    },
+    "ultra": {
+      "renderScale": 1.0,
+      "targetFps": 60,
+      "msaa": 4,
+      "motionBlur": true,
+      "lensFlare": true,
+      "focusVeil": true,
+      "shadowResolution": 2048,
+      "shadowDistance": 256,
+      "lodDistanceScale": 1.25,
+      "particleScale": 1.0,
+      "postQuality": "ultra",
+      "textureBudgetMb": 512,
+      "drawDistanceScale": 1.2
+    }
+  },
+  "defaults": {
+    "lowTier": "low",
+    "midTier": "medium",
+    "highTier": "high",
+    "flagship": "ultra"
+  }
+}

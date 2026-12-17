@@ -4,7 +4,7 @@
 //
 //   node tools/asset-manifest.mjs
 //
-// The output is `public/assets/textures/MANIFEST.json`:
+// The output is `shared/assets/textures/MANIFEST.json`:
 //   { "generator": "...", "files": ["_flare1.png", "objects/Fighter3__metal.jpg", ...] }
 // Paths are relative to `assets/textures/`, exactly as the alias resolution and
 // the model material references use them.
@@ -13,7 +13,7 @@ import { readdirSync, statSync, writeFileSync, mkdirSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
 
 const root = process.cwd();
-const texDir = join(root, 'public/assets/textures');
+const texDir = join(root, 'shared/assets/textures');
 const out = join(texDir, 'MANIFEST.json');
 
 function walk(dir) {

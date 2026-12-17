@@ -31,17 +31,19 @@ std::unique_ptr<Life> stringToLife(const std::string& s) {
 // ----------------------------------------------------------------- models
 bool ModelTable::load(const std::string& path, std::string* err) {
   std::string text;
-  {
-    FILE* f = std::fopen(path.c_str(), "rb");
-    if (!f) {
-      if (err) *err = "cannot open " + path;
-      return false;
-    }
-    char buf[8192];
-    size_t n;
-    while ((n = std::fread(buf, 1, sizeof(buf), f)) > 0) text.append(buf, n);
-    std::fclose(f);
+  FILE* f = std::fopen(path.c_str(), "rb");
+  if (!f) {
+    if (err) *err = "cannot open " + path;
+    return false;
   }
+  char buf[8192];
+  size_t n;
+  while ((n = std::fread(buf, 1, sizeof(buf), f)) > 0) text.append(buf, n);
+  std::fclose(f);
+  return loadFromText(text, err);
+}
+
+bool ModelTable::loadFromText(const std::string& text, std::string* err) {
   Json root;
   try {
     root = Json::parse(text);
@@ -356,23 +358,30 @@ static const std::pair<const char*, const char*> kLevelFiles[] = {
 };
 
 bool LevelTable::load(const std::string& dir, std::string* err) {
-  for (const auto& kv : kLevelFiles) {
-    const std::string path = dir + "/" + kv.second;
-    std::string text;
+  return loadFromReader([&dir](const std::string& file, std::string* out) {
+    const std::string path = dir + "/" + file;
     FILE* f = std::fopen(path.c_str(), "rb");
-    if (!f) {
-      if (err) *err = "cannot open " + path;
-      return false;
-    }
+    if (!f) return false;
     char buf[8192];
     size_t n;
-    while ((n = std::fread(buf, 1, sizeof(buf), f)) > 0) text.append(buf, n);
+    while ((n = std::fread(buf, 1, sizeof(buf), f)) > 0) out->append(buf, n);
     std::fclose(f);
+    return true;
+  }, err);
+}
+
+bool LevelTable::loadFromReader(Reader reader, std::string* err) {
+  for (const auto& kv : kLevelFiles) {
+    std::string text;
+    if (!reader || !reader(kv.second, &text)) {
+      if (err) *err = std::string("cannot open level ") + kv.second;
+      return false;
+    }
     Json j;
     try {
       j = Json::parse(text);
     } catch (const std::exception& e) {
-      if (err) *err = path + ": " + e.what();
+      if (err) *err = std::string(kv.second) + ": " + e.what();
       return false;
     }
     Level lv;

@@ -17,6 +17,15 @@
 
 import { mat4, vec3 } from './math';
 import type { ScreenUi } from './overlay';
+import PANEL_VERT from '../../shared/shaders/ui/panel.vert';
+import PANEL_FRAG from '../../shared/shaders/ui/panel.frag';
+import BORDER_VERT from '../../shared/shaders/ui/border.vert';
+import BORDER_FRAG from '../../shared/shaders/ui/border.frag';
+import CURSOR_VERT from '../../shared/shaders/ui/cursor.vert';
+import CURSOR_FRAG from '../../shared/shaders/ui/cursor.frag';
+import SCREEN_CURSOR_VERT from '../../shared/shaders/ui/screen_cursor.vert';
+import SCREEN_CURSOR_FRAG from '../../shared/shaders/ui/screen_cursor.frag';
+
 
 /** Painted panel size: 16:9, the menus' design aspect (crisp in a headset). */
 export const PANEL_W = 1600;
@@ -527,28 +536,7 @@ function withOverlayState(gl: WebGL2RenderingContext, draw: () => void): void {
   gl.depthMask(true);
 }
 
-const PANEL_VERT = `#version 300 es
-layout(location=0) in vec2 aPos;
-uniform vec3 uCenter, uRight, uUp;
-uniform vec2 uHalf;
-uniform mat4 uView, uProj;
-out vec2 vUV;
-void main() {
-  vUV = aPos * 0.5 + 0.5;
-  vec3 p = uCenter + uRight * (aPos.x * uHalf.x) + uUp * (aPos.y * uHalf.y);
-  gl_Position = uProj * uView * vec4(p, 1.0);
-}`;
 
-const PANEL_FRAG = `#version 300 es
-precision mediump float;
-in vec2 vUV;
-uniform sampler2D uTex;
-out vec4 o;
-void main() {
-  vec4 c = texture(uTex, vUV);
-  if (c.a <= 0.003) discard;
-  o = c;
-}`;
 
 /**
  * The ScreenUi texture on a world-space quad. The texture is painted at a
@@ -722,50 +710,7 @@ export class WorldQuad {
   }
 }
 
-const BORDER_VERT = `#version 300 es
-layout(location=0) in vec2 aPos;
-out vec2 vUV;
-void main() {
-  vUV = aPos * 0.5 + 0.5;
-  gl_Position = vec4(aPos, 0.0, 1.0);
-}`;
 
-const BORDER_FRAG = `#version 300 es
-precision highp float;
-in vec2 vUV;
-uniform vec2 uView;
-uniform vec2 uP0, uP1, uP2, uP3;
-uniform vec3 uColor;
-uniform float uThickness;
-out vec4 o;
-
-float cross2(vec2 a, vec2 b) { return a.x * b.y - a.y * b.x; }
-float segDist(vec2 p, vec2 a, vec2 b) {
-  vec2 ab = b - a;
-  float len2 = dot(ab, ab);
-  float t = len2 > 1e-6 ? clamp(dot(p - a, ab) / len2, 0.0, 1.0) : 0.0;
-  return length(p - (a + ab * t));
-}
-
-void main() {
-  vec2 p = vUV * uView;
-  vec2 p0 = uP0 * uView;
-  vec2 p1 = uP1 * uView;
-  vec2 p2 = uP2 * uView;
-  vec2 p3 = uP3 * uView;
-  // Convex quad, either winding; the border is stroked inside its silhouette.
-  float c0 = cross2(p1 - p0, p - p0);
-  float c1 = cross2(p2 - p1, p - p1);
-  float c2 = cross2(p3 - p2, p - p2);
-  float c3 = cross2(p0 - p3, p - p3);
-  bool allPos = c0 >= 0.0 && c1 >= 0.0 && c2 >= 0.0 && c3 >= 0.0;
-  bool allNeg = c0 <= 0.0 && c1 <= 0.0 && c2 <= 0.0 && c3 <= 0.0;
-  if (!allPos && !allNeg) discard;
-  float d = min(min(segDist(p, p0, p1), segDist(p, p1, p2)),
-                min(segDist(p, p2, p3), segDist(p, p3, p0)));
-  if (d > uThickness) discard;
-  o = vec4(uColor, 1.0);
-}`;
 
 /**
  * Crisp screen-space focus stroke around a projected panel silhouette.
@@ -844,90 +789,9 @@ export class PanelBorder {
   }
 }
 
-const CURSOR_VERT = `#version 300 es
-layout(location=0) in vec2 aPos;
-uniform vec3 uCenter, uRight, uUp;
-uniform float uRadius;
-uniform float uAspect;
-uniform mat4 uView, uProj;
-out vec2 vUV;
-void main() {
-  vUV = aPos * 0.5 + 0.5;
-  vec3 p = uCenter + uRight * (aPos.x * uRadius * uAspect) + uUp * (aPos.y * uRadius);
-  gl_Position = uProj * uView * vec4(p, 1.0);
-}`;
 
-const CURSOR_FRAG = `#version 300 es
-precision mediump float;
-in vec2 vUV;
-uniform vec3 uColor;
-uniform float uProgress;
-uniform sampler2D uIcon;
-uniform float uUseIcon;
-out vec4 o;
-void main() {
-  if (uUseIcon > 0.5) {
-    vec4 icon = texture(uIcon, vUV);
-    if (icon.a <= 0.01) discard;
-    o = vec4(icon.rgb, icon.a * 0.95);
-    return;
-  }
-  vec2 p = vUV * 2.0 - 1.0;
-  float r = length(p);
-  float ring = smoothstep(0.10, 0.02, abs(r - 0.62));
-  float dot0 = smoothstep(0.16, 0.0, r);
-  float cross = 0.0;
-  if (abs(p.x) < 0.04 && abs(p.y) < 0.52) cross = 1.0;
-  if (abs(p.y) < 0.04 && abs(p.x) < 0.52) cross = 1.0;
-  float a = max(max(ring, cross * 0.85), dot0);
-  vec3 col = mix(uColor, vec3(1.0), dot0);
-  // Dwell arc: starts at the top and fills clockwise.
-  float ang = atan(p.x, p.y);
-  float frac = ang < 0.0 ? (ang + 6.2831853) / 6.2831853 : ang / 6.2831853;
-  float arc = (abs(r - 0.62) < 0.13 && uProgress > 0.001 && frac <= uProgress) ? 1.0 : 0.0;
-  col = mix(col, vec3(1.0, 0.83, 0.47), arc);
-  a = max(a, arc);
-  if (a < 0.01) discard;
-  o = vec4(col, a);
-}`;
 
-const SCREEN_CURSOR_VERT = `#version 300 es
-layout(location=0) in vec2 aPos;
-uniform vec2 uCenter;
-uniform vec2 uSize;
-out vec2 vUV;
-void main() {
-  vUV = aPos * 0.5 + 0.5;
-  gl_Position = vec4(uCenter + aPos * uSize, 0.0, 1.0);
-}`;
 
-const SCREEN_CURSOR_FRAG = `#version 300 es
-precision mediump float;
-in vec2 vUV;
-uniform sampler2D uIcon;
-uniform float uUseIcon;
-uniform vec3 uColor;
-uniform float uProgress;
-out vec4 o;
-void main() {
-  vec2 p = vUV * 2.0 - 1.0;
-  float r = length(p);
-  float ring = smoothstep(0.10, 0.02, abs(r - 0.62));
-  float ang = atan(p.x, p.y);
-  float frac = ang < 0.0 ? (ang + 6.2831853) / 6.2831853 : ang / 6.2831853;
-  float arc = (abs(r - 0.62) < 0.13 && uProgress > 0.001 && frac <= uProgress) ? 1.0 : 0.0;
-  // No target (or no dwell yet): no inner wheel, just the crosshair.
-  float wheel = uProgress > 0.001 ? max(ring, arc) : 0.0;
-  vec3 col = uColor;
-  float a = wheel;
-  if (uUseIcon > 0.5) {
-    vec4 icon = texture(uIcon, vUV);
-    col = mix(icon.rgb, uColor, wheel);
-    a = max(icon.a * 0.95, wheel);
-  }
-  if (a < 0.01) discard;
-  o = vec4(col, a);
-}`;
 
 /** Crosshair/dwell ring, billboarded at the gaze point of one eye. */
 export class GazeCursor {

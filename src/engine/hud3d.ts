@@ -7,6 +7,8 @@
 // viewport after the post composite. Same data the DOM overlay renders, so the
 // two can never disagree.
 import { store } from '../game/store';
+import HUD_VERT from '../../shared/shaders/ui/quad.vert';
+import HUD_FRAG from '../../shared/shaders/ui/quad.frag';
 import { cssColor, readableAccent } from '../game/ui/theme';
 import { WorldQuad } from './vrpanel';
 import type { vec3 } from './math';
@@ -171,22 +173,6 @@ function lifeColor(v: number, max: number): string {
   return `rgb(${r},${gg},${b})`;
 }
 
-const VERT = `#version 300 es
-layout(location=0) in vec2 aPos;
-out vec2 vUv;
-void main(){ vUv = aPos * 0.5 + 0.5; gl_Position = vec4(aPos, 0.0, 1.0); }
-`;
-const FRAG = `#version 300 es
-precision mediump float;
-in vec2 vUv;
-uniform sampler2D uTex;
-out vec4 o;
-void main(){
-  vec4 c = texture(uTex, vUv);
-  if (c.a <= 0.003) discard;
-  o = c;
-}
-`;
 
 function compile(gl: WebGL2RenderingContext, type: number, src: string): WebGLShader {
   const sh = gl.createShader(type)!;
@@ -227,8 +213,8 @@ export class HudOverlay {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
     gl.bindTexture(gl.TEXTURE_2D, null);
     const prog = gl.createProgram()!;
-    gl.attachShader(prog, compile(gl, gl.VERTEX_SHADER, VERT));
-    gl.attachShader(prog, compile(gl, gl.FRAGMENT_SHADER, FRAG));
+    gl.attachShader(prog, compile(gl, gl.VERTEX_SHADER, HUD_VERT));
+    gl.attachShader(prog, compile(gl, gl.FRAGMENT_SHADER, HUD_FRAG));
     gl.linkProgram(prog);
     if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error('hud link: ' + gl.getProgramInfoLog(prog));
     this.prog = prog;

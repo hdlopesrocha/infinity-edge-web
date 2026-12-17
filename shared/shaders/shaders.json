@@ -1,0 +1,289 @@
+{
+  "version": 1,
+  "description": "Shared GLSL shader algorithms. Source of truth for WebGL 2 and Vulkan generation.",
+  "programs": {
+    "lit": {
+      "vert": "lit.vert",
+      "frag": "lit.frag",
+      "uniforms": [
+        "uWorld",
+        "uView",
+        "uProj",
+        "uWorldInvT",
+        "uHasTex",
+        "uDiffuse",
+        "uEmissive",
+        "uAmbient",
+        "uLightDir",
+        "uLightDiffuse",
+        "uLightSpec",
+        "uShininess",
+        "uCamPos",
+        "uAlpha",
+        "uTint",
+        "uHue"
+      ],
+      "samplers": [
+        "uTex"
+      ]
+    },
+    "unlit": {
+      "vert": "unlit.vert",
+      "frag": "unlit.frag",
+      "uniforms": [
+        "uWorld",
+        "uView",
+        "uProj",
+        "uHasTex",
+        "uColor",
+        "uAlpha",
+        "uHue",
+        "uSat",
+        "uVal",
+        "uContrast"
+      ],
+      "samplers": [
+        "uTex"
+      ]
+    },
+    "bb": {
+      "vert": "bb.vert",
+      "frag": "bb.frag",
+      "uniforms": [
+        "uCenter",
+        "uSize",
+        "uRight",
+        "uUp",
+        "uView",
+        "uProj",
+        "uHasTex",
+        "uColor",
+        "uAlpha"
+      ],
+      "samplers": [
+        "uTex"
+      ]
+    },
+    "bbq": {
+      "vert": "bbq.vert",
+      "frag": "bbq.frag",
+      "uniforms": [
+        "uView",
+        "uProj"
+      ],
+      "samplers": [
+        "uTex"
+      ]
+    },
+    "smoke": {
+      "vert": "smoke.vert",
+      "frag": "smoke.frag",
+      "uniforms": [
+        "uView",
+        "uProj",
+        "uTime",
+        "uNear",
+        "uFar",
+        "uFreq",
+        "uSoftness",
+        "uDensity"
+      ],
+      "samplers": [
+        "uNoise",
+        "uDepth"
+      ]
+    },
+    "plume": {
+      "vert": "plume.vert",
+      "frag": "plume.frag",
+      "uniforms": [
+        "uWorld",
+        "uView",
+        "uProj",
+        "uCamPos",
+        "uColor",
+        "uTime",
+        "uIntensity"
+      ],
+      "samplers": [
+        "uNoise"
+      ]
+    },
+    "glow": {
+      "vert": "plume.vert",
+      "frag": "glow.frag",
+      "uniforms": [
+        "uWorld",
+        "uView",
+        "uProj",
+        "uCamPos",
+        "uColor",
+        "uIntensity",
+        "uSoftness"
+      ],
+      "samplers": []
+    },
+    "post_motion_blur": {
+      "vert": "post/fs.vert",
+      "frag": "post/motion_blur.frag",
+      "uniforms": [
+        "uShutter",
+        "uMaxLen",
+        "uNear",
+        "uFar",
+        "uDepthTol",
+        "uSamples"
+      ],
+      "samplers": [
+        "uColor",
+        "uVelocity",
+        "uDepth"
+      ]
+    },
+    "post_velocity_debug": {
+      "vert": "post/fs.vert",
+      "frag": "post/velocity_debug.frag",
+      "uniforms": [
+        "uScale"
+      ],
+      "samplers": [
+        "uVelocity"
+      ]
+    },
+    "post_bright": {
+      "vert": "post/fs.vert",
+      "frag": "post/bright.frag",
+      "uniforms": [
+        "uThreshold"
+      ],
+      "samplers": [
+        "uColor"
+      ]
+    },
+    "post_blur": {
+      "vert": "post/fs.vert",
+      "frag": "post/blur.frag",
+      "uniforms": [
+        "uDir"
+      ],
+      "samplers": [
+        "uTex"
+      ]
+    },
+    "post_focus_scene": {
+      "vert": "post/fs.vert",
+      "frag": "post/focus_scene.frag",
+      "uniforms": [],
+      "samplers": [
+        "uSky",
+        "uModels",
+        "uBloom",
+        "uBillboards"
+      ]
+    },
+    "post_composite": {
+      "vert": "post/fs.vert",
+      "frag": "post/composite.frag",
+      "uniforms": [
+        "uUIRect",
+        "uFocusRect",
+        "uFocusQuadOn",
+        "uFocusQuad0",
+        "uFocusQuad1",
+        "uFocusQuad2",
+        "uFocusQuad3",
+        "uFocusTint",
+        "uFocusAspect",
+        "uFocusFeather",
+        "uFocusStrength",
+        "uFocusView",
+        "uFocusBorderPx",
+        "uFlare",
+        "uExposureKnee",
+        "uZoomCenter",
+        "uZoom",
+        "uZoomSamples"
+      ],
+      "samplers": [
+        "uSky",
+        "uModels",
+        "uBloom",
+        "uFlareSrc",
+        "uBillboards",
+        "uUI",
+        "uSceneBlur",
+        "uFlareTex"
+      ]
+    },
+    "ui_quad": {
+      "vert": "ui/quad.vert",
+      "frag": "ui/quad.frag",
+      "uniforms": [],
+      "samplers": [
+        "uTex"
+      ]
+    },
+    "ui_panel": {
+      "vert": "ui/panel.vert",
+      "frag": "ui/panel.frag",
+      "uniforms": [
+        "uCenter",
+        "uRight",
+        "uUp",
+        "uHalf",
+        "uView",
+        "uProj"
+      ],
+      "samplers": [
+        "uTex"
+      ]
+    },
+    "ui_border": {
+      "vert": "ui/border.vert",
+      "frag": "ui/border.frag",
+      "uniforms": [
+        "uView",
+        "uP0",
+        "uP1",
+        "uP2",
+        "uP3",
+        "uColor",
+        "uThickness"
+      ],
+      "samplers": []
+    },
+    "ui_cursor": {
+      "vert": "ui/cursor.vert",
+      "frag": "ui/cursor.frag",
+      "uniforms": [
+        "uCenter",
+        "uRight",
+        "uUp",
+        "uRadius",
+        "uAspect",
+        "uView",
+        "uProj",
+        "uColor",
+        "uProgress",
+        "uUseIcon"
+      ],
+      "samplers": [
+        "uIcon"
+      ]
+    },
+    "ui_screen_cursor": {
+      "vert": "ui/screen_cursor.vert",
+      "frag": "ui/screen_cursor.frag",
+      "uniforms": [
+        "uCenter",
+        "uSize",
+        "uUseIcon",
+        "uColor",
+        "uProgress"
+      ],
+      "samplers": [
+        "uIcon"
+      ]
+    }
+  }
+}

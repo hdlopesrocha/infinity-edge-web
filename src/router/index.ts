@@ -7,10 +7,18 @@ import { armBackGuard } from '../game/backguard';
 // Every menu route renders through MenuView (the WebGL menu host); the match
 // keeps GameView (HUD), the lobby keeps MultiplayerView and browser-hosted
 // rooms wait in RoomView (the room menu: roster, teams, chat, voice).
+import HomeView from '../views/HomeView.vue';
+
 const menu = () => import('../views/MenuView.vue');
 
 const routes: RouteRecordRaw[] = [
-  { path: '/', name: 'boot', component: menu },
+  // Landing page: game description, Android APK download from GitHub Releases
+  // and a button into the Web version. GameCanvas preloads the game in the
+  // background while this page is open.
+  { path: '/', name: 'home', component: HomeView },
+  // Web-version boot sequence (engine -> start -> menu). Deep links to
+  // /engine, /start and /menu keep working directly.
+  { path: '/play', name: 'boot', component: menu },
   { path: '/engine', name: 'engine', component: menu },
   { path: '/start', name: 'start', component: menu },
   { path: '/menu', name: 'menu', component: menu },
@@ -66,8 +74,8 @@ router.afterEach((to) => {
   const name = String(to.name ?? 'notfound');
   const param = typeof to.params.level === 'string' ? to.params.level : undefined;
   syncSceneState(name, param);
-  // The boot screens are transient: they should not appear in the breadcrumb.
-  if (name === 'boot' || name === 'engine' || name === 'start') {
+  // The landing page and transient boot screens have no breadcrumb.
+  if (name === 'home' || name === 'boot' || name === 'engine' || name === 'start') {
     armBackGuard();
     return;
   }

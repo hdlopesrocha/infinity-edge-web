@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-const LEVELS = join(process.cwd(), 'public', 'assets', 'levels');
+const LEVELS = join(process.cwd(), 'shared', 'assets', 'levels');
 const COMPUTED = new Set(['spaceShip', 'spaceShipRespawn', 'base', 'flag']);
 
 describe('level JSON', () => {

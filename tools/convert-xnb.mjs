@@ -20,7 +20,7 @@
 //          original compiled content), or ../infinity-edge-mono/.../Content.
 //          Texture *file* names are resolved against the IE3D_37_T source
 //          content directory (same dir tools/copy-assets.mjs uses).
-// Outputs: public/assets/models/<Name>.json (+ _lodN, + _color[N].json).
+// Outputs: shared/assets/models/<Name>.json (+ _lodN, + _color[N].json).
 
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -49,7 +49,7 @@ const sourceContent = firstExisting([
 ], (p) => existsSync(p));
 const sourceObjects = join(sourceContent, 'Objects');
 
-const outDir = join(webRoot, 'public', 'assets', 'models');
+const outDir = join(webRoot, 'shared', 'assets', 'models');
 const sanitizeFile = (s) => s.replace(/[^a-zA-Z0-9_.-]/g, '_');
 
 // ---- XNB reader (v5, XNA Game Studio 4.0 model subset) --------------------

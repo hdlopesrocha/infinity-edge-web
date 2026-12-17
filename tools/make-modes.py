@@ -7,7 +7,7 @@ conditions (`MoreHillTime`, `MoreKills`).
 """
 import json, os
 
-OUT = os.path.join(os.path.dirname(__file__), '..', 'public', 'assets', 'levels')
+OUT = os.path.join(os.path.dirname(__file__), '..', 'shared', 'assets', 'levels')
 
 SKIES = ['Sky2', 'Sky1', 'Sky3']
 

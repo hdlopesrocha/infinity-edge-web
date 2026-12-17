@@ -1,0 +1,66 @@
+{
+  "version": 1,
+  "skyHsb": {
+    "Sky1": [
+      0.0,
+      1.0,
+      1.0
+    ],
+    "Sky2": [
+      -73.8,
+      0.99,
+      1.0
+    ],
+    "Sky3": [
+      168.2,
+      0.99,
+      1.0
+    ]
+  },
+  "textures": {
+    "_menubtn": "System/menubtn",
+    "_buttonRU": "System/buttonRU",
+    "_aim": "System/aim",
+    "_flare1": "System/flare1",
+    "_flare2": "System/flare2",
+    "_gold": "System/gold",
+    "_silver": "System/silver",
+    "_bronze": "System/bronze",
+    "_backWindow": "System/backWindow",
+    "_singlePlayer": "System/singlePlayer",
+    "_multiPlayer": "System/multiPlayer",
+    "_optionsIcon": "System/options",
+    "_about": "System/about",
+    "_back": "System/back",
+    "_timeTrial": "System/timeTrial",
+    "_ctf": "System/ctf",
+    "_easy": "System/easy",
+    "_normal": "System/normal",
+    "_hard": "System/hard",
+    "_key": "System/key",
+    "_over": "System/over",
+    "_backAnalog": "Control/backAnalog",
+    "_stickAnalog": "Control/stickAnalog",
+    "_fireButton": "Control/fire",
+    "_fireButtonHM": "Control/fireHM",
+    "_accelAnalog": "Control/accelAnalog",
+    "_nitro": "Control/nitro",
+    "_pixel": "System/pixel",
+    "_hexagon": "System/hexagon",
+    "_kots": "Web/kots",
+    "_survival": "Web/survival"
+  },
+  "renderDefaults": {
+    "detail": 2,
+    "distance": 192,
+    "maxDpr": 2,
+    "billboards": true,
+    "zoomBlur": true,
+    "motionBlur": true,
+    "flare": 0.9,
+    "focusFeather": 0.16,
+    "zoomBlurMaxRadiusUv": 0.1,
+    "zoomBlurSamples": 16,
+    "motionBlurMaxSamples": 32
+  }
+}

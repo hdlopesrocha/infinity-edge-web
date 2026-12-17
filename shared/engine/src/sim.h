@@ -26,7 +26,7 @@
 #include <vector>
 
 #include "json.h"
-#include "math.h"
+#include "ie_math.h"
 
 namespace ie {
 
@@ -154,6 +154,8 @@ struct ModelData {
 class ModelTable {
  public:
   bool load(const std::string& simManifestPath, std::string* err);
+  /** Same parse as load(), from an in-memory JSON string (Android assets). */
+  bool loadFromText(const std::string& text, std::string* err);
   const ModelData* get(const std::string& alias) const;
   /** Every alias, in table order (the wire model table indexes by position). */
   std::vector<std::string> aliases() const;
@@ -608,7 +610,11 @@ struct Level {
 /** Level catalogue over public/assets/levels/INDEX.json + LEVEL_FILES. */
 class LevelTable {
  public:
+  using Reader = std::function<bool(const std::string& file, std::string* out)>;
   bool load(const std::string& levelsDir, std::string* err);
+  /** Same parse as load(), reading each level file through `reader` (Android
+   * assets or an in-memory archive). The file name is e.g. "Background.json". */
+  bool loadFromReader(Reader reader, std::string* err);
   const Level* get(const std::string& key) const;
   std::vector<std::string> keys() const;
 

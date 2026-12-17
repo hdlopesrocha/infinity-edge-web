@@ -21,7 +21,7 @@ const arg = (name, def) => {
 };
 const PORT = Number(arg('--port', '8090'));
 const HOST = arg('--host', '127.0.0.1');
-const ROOT = resolve(arg('--root', 'public'));
+const ROOT = resolve(arg('--root', 'shared'));
 
 const PROTOCOL_VERSION = 1;
 const FLAG_GZIP = 0x01;

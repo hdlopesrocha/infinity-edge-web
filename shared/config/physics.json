@@ -1,0 +1,77 @@
+{
+  "version": 1,
+  "presets": {
+    "SSTT": {
+      "accelMax": 128,
+      "velMax": 32,
+      "maxAngular": 0.1,
+      "reSpawns": false,
+      "collector": true,
+      "objectType": "Interactive"
+    },
+    "SS1": {
+      "accelMax": 128,
+      "velMax": 64,
+      "maxAngular": 0.05,
+      "reSpawns": false,
+      "collector": true,
+      "objectType": "Interactive"
+    },
+    "SS1R": {
+      "accelMax": 128,
+      "velMax": 64,
+      "maxAngular": 0.05,
+      "reSpawns": true,
+      "collector": true,
+      "objectType": "Interactive"
+    },
+    "FRAG": {
+      "accelMax": 0,
+      "velMax": 30,
+      "maxAngular": 0,
+      "reSpawns": false,
+      "collector": false,
+      "objectType": "Uncollidable"
+    },
+    "STATIC": {
+      "accelMax": 0,
+      "velMax": 0,
+      "maxAngular": 0,
+      "reSpawns": false,
+      "collector": false,
+      "objectType": "Environment"
+    },
+    "ISTATIC": {
+      "accelMax": 0,
+      "velMax": 0,
+      "maxAngular": 0,
+      "reSpawns": false,
+      "collector": false,
+      "objectType": "Interactive"
+    },
+    "BULLET": {
+      "accelMax": 1024,
+      "velMax": 256,
+      "maxAngular": 0,
+      "reSpawns": false,
+      "collector": false,
+      "objectType": "Uncollidable"
+    },
+    "MISSILE": {
+      "accelMax": 512,
+      "velMax": 1024,
+      "maxAngular": 0.1,
+      "reSpawns": false,
+      "collector": false,
+      "objectType": "Uncollidable"
+    },
+    "EMPTY": {
+      "accelMax": 0,
+      "velMax": 0,
+      "maxAngular": 0,
+      "reSpawns": false,
+      "collector": false,
+      "objectType": "Uncollidable"
+    }
+  }
+}

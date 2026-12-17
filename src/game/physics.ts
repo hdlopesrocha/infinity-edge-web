@@ -1,10 +1,13 @@
-// Physics presets verbatim + NextPosition (vel>0 gate) + PreviewDirection.
+// Physics presets shared with the C++ engine (shared/config/physics.json) +
+// NextPosition (vel>0 gate) + PreviewDirection.
 
 import { ObKind } from '../engine/octree';
 import { vec3 } from '../engine/math';
+import physicsCfg from '../../shared/config/physics.json';
 
 export class Physics {
   constructor(
+    public name: string,
     public accelMax: number,
     public velMax: number,
     public maxAngular: number,
@@ -14,16 +17,36 @@ export class Physics {
   ) {}
 }
 
-export const P = {
-  SSTT: new Physics(128, 32, 0.1, false, true, ObKind.Interactive),
-  SS1: new Physics(128, 64, 0.05, false, true, ObKind.Interactive),
-  SS1R: new Physics(128, 64, 0.05, true, true, ObKind.Interactive),
-  FRAG: new Physics(0, 30, 0, false, false, ObKind.Uncollidable),
-  STATIC: new Physics(0, 0, 0, false, false, ObKind.Environment),
-  ISTATIC: new Physics(0, 0, 0, false, false, ObKind.Interactive),
-  BULLET: new Physics(1024, 256, 0, false, false, ObKind.Uncollidable),
-  MISSILE: new Physics(512, 1024, 0.1, false, false, ObKind.Uncollidable),
-  EMPTY: new Physics(0, 0, 0, false, false, ObKind.Uncollidable),
+interface PhysicsPresetJson {
+  accelMax: number;
+  velMax: number;
+  maxAngular: number;
+  reSpawns: boolean;
+  collector: boolean;
+  objectType: 'Interactive' | 'Environment' | 'Uncollidable';
+}
+
+const KINDS: Record<string, ObKind> = {
+  Uncollidable: ObKind.Uncollidable,
+  Environment: ObKind.Environment,
+  Interactive: ObKind.Interactive,
+};
+
+function preset(name: keyof typeof physicsCfg.presets): Physics {
+  const c = physicsCfg.presets[name] as PhysicsPresetJson;
+  return new Physics(name, c.accelMax, c.velMax, c.maxAngular, c.reSpawns, c.collector, KINDS[c.objectType]);
+}
+
+export const P: Record<string, Physics> = {
+  SSTT: preset('SSTT'),
+  SS1: preset('SS1'),
+  SS1R: preset('SS1R'),
+  FRAG: preset('FRAG'),
+  STATIC: preset('STATIC'),
+  ISTATIC: preset('ISTATIC'),
+  BULLET: preset('BULLET'),
+  MISSILE: preset('MISSILE'),
+  EMPTY: preset('EMPTY'),
 };
 
 export interface BodyState {

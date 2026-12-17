@@ -16,13 +16,13 @@
 // alias (`adShield`, see MODELS in src/game/config.ts): the server keeps the
 // alias table and strips the `.json`.
 //
-// Output: public/assets/models/SIM.json
+// Output: shared/assets/models/SIM.json
 
 import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 
 const root = process.cwd();
-const modelsDir = join(root, 'public/assets/models');
+const modelsDir = join(root, 'shared/assets/models');
 const out = join(modelsDir, 'SIM.json');
 
 /** Alias -> asset file base, verbatim from src/game/config.ts (MODELS.directory). */
