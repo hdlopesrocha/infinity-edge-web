@@ -421,7 +421,8 @@ pass while menus use the Web UI FBO response. Offscreen targets are
 single-buffered (\code{kFramesInFlight=1}) with per-slot HUD texture versioning to
 eliminate flicker. Audio output is a platform adapter: Kotlin
 \code{AudioEngine} uses SoundPool for 25 MP3 cues and MediaPlayer for the
-looping soundtrack, called from C++ over JNI. Platform services live in Kotlin
+looping soundtrack, called from C++ over JNI; \code{MainActivity} requests and
+abandons Android audio focus on resume/pause and drives pause/duck policy. Platform services live in Kotlin
 (\code{GameServices.kt}, \code{NostrCrypto.kt}, \code{RelayPool.kt},
 \code{SecureStore.kt}): Android Keystore AES-256-GCM encrypts the Nostr nsec
 and NWC URI, a dependency-free Kotlin BIP-340/NIP-19/NIP-04 port and OkHttp

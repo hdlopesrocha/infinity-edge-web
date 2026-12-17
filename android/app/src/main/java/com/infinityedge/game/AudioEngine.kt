@@ -3,6 +3,7 @@ package com.infinityedge.game
 import android.content.Context
 import android.content.res.AssetFileDescriptor
 import android.media.AudioAttributes
+import android.media.AudioManager
 import android.media.MediaPlayer
 import android.media.SoundPool
 import android.media.audiofx.Visualizer
@@ -27,6 +28,9 @@ object AudioEngine {
     private var visualizer: Visualizer? = null
     @Volatile private var visualizerLastMs = 0L
     @Volatile private var levelsStarted = false
+    @Volatile private var lifecyclePaused = false
+    @Volatile private var focusPaused = false
+    @Volatile private var focusDucked = false
 
     private external fun nativeSetMusicLevels(energy: Float, bass: Float)
 
@@ -95,10 +99,7 @@ object AudioEngine {
     @JvmStatic
     fun setMusicVolume(volume: Float) {
         musicVolume = volume.coerceIn(0f, 1f)
-        try {
-            music?.setVolume(musicVolume, musicVolume)
-        } catch (_: Throwable) {
-        }
+        applyMusicState()
     }
 
     @JvmStatic
@@ -138,8 +139,8 @@ object AudioEngine {
             mp.setOnPreparedListener { player ->
                 musicPreparing = false
                 try {
-                    player.start()
                     attachVisualizer(player.audioSessionId)
+                    applyMusicState()
                     Log.i(TAG, "music started (volume=$musicVolume)")
                 } catch (_: Throwable) {
                 }
@@ -167,14 +168,52 @@ object AudioEngine {
         startMusic()
     }
 
+    /** Native lifecycle pause (APP_CMD_PAUSE / APP_CMD_RESUME). */
     @JvmStatic
     fun pauseMusic(paused: Boolean) {
+        lifecyclePaused = paused
+        applyMusicState()
+    }
+
+    /** Android audio focus changes (calls, other media apps, ducking). */
+    @JvmStatic
+    fun onAudioFocusChange(focusChange: Int) {
+        when (focusChange) {
+            AudioManager.AUDIOFOCUS_GAIN -> {
+                focusPaused = false
+                focusDucked = false
+            }
+            AudioManager.AUDIOFOCUS_LOSS, AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
+                focusPaused = true
+                focusDucked = false
+            }
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
+                focusDucked = true
+            }
+            else -> return
+        }
+        Log.i(TAG, "audio focus change=$focusChange paused=$focusPaused ducked=$focusDucked")
+        applyMusicState()
+    }
+
+    @JvmStatic
+    fun resetAudioFocus() {
+        focusPaused = false
+        focusDucked = false
+        applyMusicState()
+    }
+
+    @Synchronized
+    private fun applyMusicState() {
         val mp = music ?: return
         try {
-            if (paused) {
-                if (mp.isPlaying) mp.pause()
-            } else if (musicStarted && !musicPreparing) {
+            val level = AudioFocusPolicy.volume(musicVolume, focusDucked)
+            mp.setVolume(level, level)
+            val shouldPlay = AudioFocusPolicy.shouldPlay(musicStarted, musicPreparing, lifecyclePaused, focusPaused)
+            if (shouldPlay) {
                 if (!mp.isPlaying) mp.start()
+            } else if (mp.isPlaying) {
+                mp.pause()
             }
         } catch (_: Throwable) {
         }

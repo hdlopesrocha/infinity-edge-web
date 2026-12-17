@@ -204,7 +204,10 @@ menus/HUD remain part of the engine rendering.
   player/team hue flash, ship tint, asteroid hue, bullet/missile glows, sky
   HSB/contrast, menu accent), with a synthetic 120 BPM fallback when no
   Visualizer data is available. Team colour Settings apply live to game teams.
-  (Emulator was launched with `-no-audio`; audible output untested.)
+  `MainActivity` requests/abandons Android audio focus on resume/pause and
+  pauses or ducks (0.25x) music on focus loss; emulator logs/dumpsys confirmed
+  request/abandon (transient focus event not triggered without another audio
+  app). (Emulator was launched with `-no-audio`; audible output untested.)
 - Kotlin platform services (`GameServices.kt`, `NostrCrypto.kt`,
   `RelayPool.kt`, `SecureStore.kt`): Android Keystore AES-256-GCM storage for
   the Nostr nsec and NWC URI, BIP-340/NIP-19/NIP-04 crypto (JVM unit tested),
@@ -261,7 +264,7 @@ menus/HUD remain part of the engine rendering.
 - Launcher icon: adaptive + legacy mipmaps generated from the shared ship
   artwork (`res/mipmap-*/ic_launcher*`, `mipmap-anydpi-v26/*.xml`,
   `@color/ic_launcher_background`); manifest sets `android:icon` and
-  `android:roundIcon`. Version 1.1.15 (versionCode 20).
+  `android:roundIcon`. Version 1.1.16 (versionCode 21).
 
 ## Current limitations / untested configurations
 

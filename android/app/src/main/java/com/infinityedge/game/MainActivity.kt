@@ -7,6 +7,9 @@ import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
 import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
@@ -50,6 +53,11 @@ class MainActivity : GameActivity(), SensorEventListener {
     private var padHatX = 0f
     private var padHatY = 0f
     private var thermalListener: Any? = null
+    private var audioManager: AudioManager? = null
+    private var audioFocusRequest: Any? = null
+    private val audioFocusListener = AudioManager.OnAudioFocusChangeListener { change ->
+        AudioEngine.onAudioFocusChange(change)
+    }
 
     init {
         System.loadLibrary("infinityedge")
@@ -62,6 +70,7 @@ class MainActivity : GameActivity(), SensorEventListener {
         AudioEngine.init(applicationContext)
         runCatching { nativeInitAudio() }
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        audioManager = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
         applyImmersiveMode()
         sensorManager = getSystemService(Context.SENSOR_SERVICE) as? SensorManager
         // Prefer TYPE_ORIENTATION (derived from the rotation vector on modern
@@ -78,12 +87,56 @@ class MainActivity : GameActivity(), SensorEventListener {
         rotationSensor?.let { sensorManager?.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME) }
         pushGamepad()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) startThermalMonitoringQ()
+        requestGameAudioFocus()
     }
 
     override fun onPause() {
         sensorManager?.unregisterListener(this)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) stopThermalMonitoringQ()
+        abandonGameAudioFocus()
         super.onPause()
+    }
+
+    /** Ask for game audio focus so music pauses/ducks for calls/other media. */
+    private fun requestGameAudioFocus() {
+        val am = audioManager ?: return
+        val result = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+                .setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_GAME)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                        .build(),
+                )
+                .setOnAudioFocusChangeListener(audioFocusListener)
+                .build()
+            audioFocusRequest = req
+            am.requestAudioFocus(req)
+        } else {
+            @Suppress("DEPRECATION")
+            am.requestAudioFocus(
+                audioFocusListener, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN,
+            )
+        }
+        if (result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
+            AudioEngine.onAudioFocusChange(AudioManager.AUDIOFOCUS_GAIN)
+            android.util.Log.i("InfinityEdge", "audio focus granted")
+        } else {
+            android.util.Log.i("InfinityEdge", "audio focus denied ($result)")
+            AudioEngine.onAudioFocusChange(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT)
+        }
+    }
+
+    private fun abandonGameAudioFocus() {
+        val am = audioManager ?: return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            (audioFocusRequest as? AudioFocusRequest)?.let { am.abandonAudioFocusRequest(it) }
+        } else {
+            @Suppress("DEPRECATION")
+            am.abandonAudioFocus(audioFocusListener)
+        }
+        audioFocusRequest = null
+        AudioEngine.resetAudioFocus()
     }
 
     private fun pushThermalStatus(status: Int) {
