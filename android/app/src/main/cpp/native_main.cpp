@@ -433,6 +433,22 @@ struct ServicesJni {
   jmethodID netDisconnect = nullptr;
   jmethodID netSend = nullptr;
   jmethodID netPollFrame = nullptr;
+  jmethodID mpJoin = nullptr;
+  jmethodID mpLeave = nullptr;
+  jmethodID mpSendChat = nullptr;
+  jmethodID mpSetTeam = nullptr;
+  jmethodID mpSetMic = nullptr;
+  jmethodID mpToggleBet = nullptr;
+  jmethodID mpHostCreate = nullptr;
+  jmethodID mpHostSetBots = nullptr;
+  jmethodID mpHostStart = nullptr;
+  jmethodID mpHostCycleBet = nullptr;
+  jmethodID mpHostSetTeam = nullptr;
+  jmethodID mpHostKick = nullptr;
+  jmethodID mpHostSettle = nullptr;
+  jmethodID mpHostSend = nullptr;
+  jmethodID mpHostPollFrame = nullptr;
+  jmethodID setUsername = nullptr;
 };
 ServicesJni gSvc;
 
@@ -480,6 +496,22 @@ ServicesJni* servicesJni(JNIEnv* env) {
   gSvc.netDisconnect = m("netDisconnect", "()V");
   gSvc.netSend = m("netSend", "([B)Z");
   gSvc.netPollFrame = m("netPollFrame", "()[B");
+  gSvc.mpJoin = m("mpJoin", "(Ljava/lang/String;Ljava/lang/String;)Z");
+  gSvc.mpLeave = m("mpLeave", "()V");
+  gSvc.mpSendChat = m("mpSendChat", "(Ljava/lang/String;)V");
+  gSvc.mpSetTeam = m("mpSetTeam", "(Ljava/lang/String;)V");
+  gSvc.mpSetMic = m("mpSetMic", "(Z)V");
+  gSvc.mpToggleBet = m("mpToggleBet", "()V");
+  gSvc.mpHostCreate = m("mpHostCreate", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ILjava/lang/String;Ljava/lang/String;Ljava/lang/String;)Z");
+  gSvc.mpHostSetBots = m("mpHostSetBots", "(Ljava/lang/String;)V");
+  gSvc.mpHostStart = m("mpHostStart", "()Z");
+  gSvc.mpHostCycleBet = m("mpHostCycleBet", "()V");
+  gSvc.mpHostSetTeam = m("mpHostSetTeam", "(ILjava/lang/String;)V");
+  gSvc.mpHostKick = m("mpHostKick", "(I)V");
+  gSvc.mpHostSettle = m("mpHostSettle", "(ZZ)V");
+  gSvc.mpHostSend = m("mpHostSend", "(Ljava/lang/String;[B)Z");
+  gSvc.mpHostPollFrame = m("mpHostPollFrame", "()Ljava/lang/String;");
+  gSvc.setUsername = m("setUsername", "(Ljava/lang/String;)V");
   return &gSvc;
 }
 
@@ -764,6 +796,173 @@ bool netPollFrame(std::vector<uint8_t>* out) {
   }
   env->DeleteLocalRef(arr);
   return true;
+}
+
+bool mpJoin(const std::string& roomKey, const std::string& password) {
+  JNIEnv* env = audioEnv();
+  if (!env) return false;
+  ServicesJni* svc = servicesJni(env);
+  if (!svc || !svc->mpJoin) return false;
+  jstring a = toJstr(env, roomKey);
+  jstring b = toJstr(env, password);
+  jboolean ok = env->CallStaticBooleanMethod(svc->cls, svc->mpJoin, a, b);
+  env->DeleteLocalRef(a); env->DeleteLocalRef(b);
+  if (env->ExceptionCheck()) { env->ExceptionClear(); return false; }
+  return ok == JNI_TRUE;
+}
+
+void mpLeave() {
+  JNIEnv* env = audioEnv(); ServicesJni* svc = servicesJni(env);
+  if (env && svc) callVoidNoArg(svc->mpLeave);
+}
+
+void mpSendChat(const std::string& text) {
+  JNIEnv* env = audioEnv();
+  if (!env) return;
+  ServicesJni* svc = servicesJni(env);
+  if (!svc || !svc->mpSendChat) return;
+  jstring a = toJstr(env, text);
+  env->CallStaticVoidMethod(svc->cls, svc->mpSendChat, a);
+  env->DeleteLocalRef(a);
+  if (env->ExceptionCheck()) env->ExceptionClear();
+}
+
+void mpSetTeam(const std::string& team) {
+  JNIEnv* env = audioEnv();
+  if (!env) return;
+  ServicesJni* svc = servicesJni(env);
+  if (!svc || !svc->mpSetTeam) return;
+  jstring a = toJstr(env, team);
+  env->CallStaticVoidMethod(svc->cls, svc->mpSetTeam, a);
+  env->DeleteLocalRef(a);
+  if (env->ExceptionCheck()) env->ExceptionClear();
+}
+
+void mpSetMic(bool on) {
+  JNIEnv* env = audioEnv();
+  if (!env) return;
+  ServicesJni* svc = servicesJni(env);
+  if (!svc || !svc->mpSetMic) return;
+  env->CallStaticVoidMethod(svc->cls, svc->mpSetMic, static_cast<jboolean>(on));
+  if (env->ExceptionCheck()) env->ExceptionClear();
+}
+
+void mpToggleBet() {
+  JNIEnv* env = audioEnv(); ServicesJni* svc = servicesJni(env);
+  if (env && svc) callVoidNoArg(svc->mpToggleBet);
+}
+
+bool mpHostCreate(const std::string& level, const std::string& title, const std::string& type,
+                  int maxPlayers, const std::string& password, const std::string& teamsCsv,
+                  const std::string& botsJson) {
+  JNIEnv* env = audioEnv();
+  if (!env) return false;
+  ServicesJni* svc = servicesJni(env);
+  if (!svc || !svc->mpHostCreate) return false;
+  jstring a = toJstr(env, level), b = toJstr(env, title), c = toJstr(env, type);
+  jstring d = toJstr(env, password), e = toJstr(env, teamsCsv), f = toJstr(env, botsJson);
+  jboolean ok = env->CallStaticBooleanMethod(svc->cls, svc->mpHostCreate, a, b, c,
+                                             static_cast<jint>(maxPlayers), d, e, f);
+  env->DeleteLocalRef(a); env->DeleteLocalRef(b); env->DeleteLocalRef(c);
+  env->DeleteLocalRef(d); env->DeleteLocalRef(e); env->DeleteLocalRef(f);
+  if (env->ExceptionCheck()) { env->ExceptionClear(); return false; }
+  return ok == JNI_TRUE;
+}
+
+void mpHostSetBots(const std::string& json) {
+  JNIEnv* env = audioEnv();
+  if (!env) return;
+  ServicesJni* svc = servicesJni(env);
+  if (!svc || !svc->mpHostSetBots) return;
+  jstring a = toJstr(env, json);
+  env->CallStaticVoidMethod(svc->cls, svc->mpHostSetBots, a);
+  env->DeleteLocalRef(a);
+  if (env->ExceptionCheck()) env->ExceptionClear();
+}
+
+bool mpHostStart() {
+  JNIEnv* env = audioEnv();
+  if (!env) return false;
+  ServicesJni* svc = servicesJni(env);
+  if (!svc || !svc->mpHostStart) return false;
+  jboolean ok = env->CallStaticBooleanMethod(svc->cls, svc->mpHostStart);
+  if (env->ExceptionCheck()) { env->ExceptionClear(); return false; }
+  return ok == JNI_TRUE;
+}
+
+void mpHostCycleBet() {
+  JNIEnv* env = audioEnv(); ServicesJni* svc = servicesJni(env);
+  if (env && svc) callVoidNoArg(svc->mpHostCycleBet);
+}
+
+void mpHostSetTeam(int index, const std::string& team) {
+  JNIEnv* env = audioEnv();
+  if (!env) return;
+  ServicesJni* svc = servicesJni(env);
+  if (!svc || !svc->mpHostSetTeam) return;
+  jstring a = toJstr(env, team);
+  env->CallStaticVoidMethod(svc->cls, svc->mpHostSetTeam, static_cast<jint>(index), a);
+  env->DeleteLocalRef(a);
+  if (env->ExceptionCheck()) env->ExceptionClear();
+}
+
+void mpHostKick(int index) {
+  JNIEnv* env = audioEnv();
+  if (!env) return;
+  ServicesJni* svc = servicesJni(env);
+  if (!svc || !svc->mpHostKick) return;
+  env->CallStaticVoidMethod(svc->cls, svc->mpHostKick, static_cast<jint>(index));
+  if (env->ExceptionCheck()) env->ExceptionClear();
+}
+
+void mpHostSettle(bool won, bool draw) {
+  JNIEnv* env = audioEnv();
+  if (!env) return;
+  ServicesJni* svc = servicesJni(env);
+  if (!svc || !svc->mpHostSettle) return;
+  env->CallStaticVoidMethod(svc->cls, svc->mpHostSettle,
+                            static_cast<jboolean>(won), static_cast<jboolean>(draw));
+  if (env->ExceptionCheck()) env->ExceptionClear();
+}
+
+bool mpHostSend(const std::string& pubkey, const std::vector<uint8_t>& bytes) {
+  JNIEnv* env = audioEnv();
+  if (!env || bytes.empty()) return false;
+  ServicesJni* svc = servicesJni(env);
+  if (!svc || !svc->mpHostSend) return false;
+  jstring a = toJstr(env, pubkey);
+  jbyteArray arr = env->NewByteArray(static_cast<jsize>(bytes.size()));
+  if (!arr) { env->DeleteLocalRef(a); return false; }
+  env->SetByteArrayRegion(arr, 0, static_cast<jsize>(bytes.size()),
+                          reinterpret_cast<const jbyte*>(bytes.data()));
+  jboolean ok = env->CallStaticBooleanMethod(svc->cls, svc->mpHostSend, a, arr);
+  env->DeleteLocalRef(a); env->DeleteLocalRef(arr);
+  if (env->ExceptionCheck()) { env->ExceptionClear(); return false; }
+  return ok == JNI_TRUE;
+}
+
+bool mpHostPollFrame(std::string* outJson) {
+  JNIEnv* env = audioEnv();
+  if (!env) return false;
+  ServicesJni* svc = servicesJni(env);
+  if (!svc || !svc->mpHostPollFrame) return false;
+  jstring js = static_cast<jstring>(env->CallStaticObjectMethod(svc->cls, svc->mpHostPollFrame));
+  if (env->ExceptionCheck()) { env->ExceptionClear(); if (js) env->DeleteLocalRef(js); return false; }
+  if (!js) return false;
+  if (outJson) *outJson = jstr(env, js);
+  env->DeleteLocalRef(js);
+  return true;
+}
+
+void setUsername(const std::string& name) {
+  JNIEnv* env = audioEnv();
+  if (!env) return;
+  ServicesJni* svc = servicesJni(env);
+  if (!svc || !svc->setUsername) return;
+  jstring a = toJstr(env, name);
+  env->CallStaticVoidMethod(svc->cls, svc->setUsername, a);
+  env->DeleteLocalRef(a);
+  if (env->ExceptionCheck()) env->ExceptionClear();
 }
 
 }  // namespace ieandroid

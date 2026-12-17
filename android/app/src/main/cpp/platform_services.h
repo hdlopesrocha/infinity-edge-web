@@ -41,4 +41,24 @@ void netDisconnect();
 bool netSend(const std::vector<uint8_t>& bytes);
 bool netPollFrame(std::vector<uint8_t>* out);
 
+// Native WebRTC room session (browser/dedicated rooms via Nostr signalling).
+bool mpJoin(const std::string& roomKey, const std::string& password);
+void mpLeave();
+void mpSendChat(const std::string& text);
+void mpSetTeam(const std::string& team);
+void mpSetMic(bool on);
+void mpToggleBet();
+bool mpHostCreate(const std::string& level, const std::string& title, const std::string& type,
+                  int maxPlayers, const std::string& password, const std::string& teamsCsv,
+                  const std::string& botsJson);
+void mpHostSetBots(const std::string& json);
+bool mpHostStart();
+void mpHostCycleBet();
+void mpHostSetTeam(int index, const std::string& team);
+void mpHostKick(int index);
+void mpHostSettle(bool won, bool draw);
+bool mpHostSend(const std::string& pubkey, const std::vector<uint8_t>& bytes);
+bool mpHostPollFrame(std::string* outJson);
+void setUsername(const std::string& name);
+
 }  // namespace ieandroid

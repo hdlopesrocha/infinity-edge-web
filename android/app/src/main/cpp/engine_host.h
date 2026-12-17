@@ -11,7 +11,9 @@
 #include <string>
 #include <vector>
 
+#include "ai.h"
 #include "asset_loader.h"
+#include "match.h"
 #include "ie/platform.hpp"
 #include "ie/rhi.hpp"
 #include "sim.h"
@@ -83,7 +85,7 @@ class EngineHost {
  private:
   enum class UiScreen {
     MainMenu, SinglePlayer, ModeCTF, ModeTT, ModeTracks, ModeKOTS, ModeSURV,
-    Briefing, Settings, About, Message, Hangar, Social, Shop, Multiplayer,
+    Briefing, Settings, About, Message, Hangar, Social, Shop, Multiplayer, Room,
     Game, Paused, Result,
   };
   struct ServiceHighScore {
@@ -99,6 +101,29 @@ class EngineHost {
     long long created = 0;
     bool srv = false;
     bool protectedRoom = false;
+  };
+  struct ServiceRoomPlayer {
+    std::string name, pubkey, team, lud16;
+    bool mic = false, host = false, betAccepted = false;
+  };
+  struct ServiceRoomBot {
+    std::string name, team, ai;
+  };
+  struct ServiceRoomChat {
+    std::string from, text;
+    long long at = 0;
+    bool system = false;
+  };
+  struct HostGuest {
+    std::string pubkey, name, team;
+    ie::PlayerInput input;
+    ie::PlayerView view;
+    ie::SpaceShip* ship = nullptr;
+    bool joined = false;
+    bool spawned = false;
+    bool inputNitro = false;
+    int64_t lastInputMs = 0;
+    std::unique_ptr<ie::Command> savedIntelligence;
   };
   struct UiRegion {
     std::string id;
@@ -201,6 +226,21 @@ class EngineHost {
   void netApplyResult(const std::vector<uint8_t>& payload);
   void netSendInput();
   void netSendJoin();
+  void handleMpRoomTick();
+  void beginMpJoin(const std::string& key, const std::string& password);
+  void beginHostRoom();
+  bool loadRosterForLevel(const std::string& levelKey);
+  void syncHostBots();
+  void leaveMpRoom();
+  void clearMpRoomLocal();
+  void startHostMatch();
+  void endHostMatch(bool sendResult, bool closeRoom);
+  void processHostFrames();
+  void hostStreamStep();
+  void hostHandleJoin(struct HostGuest& g, const std::vector<uint8_t>& payload);
+  void hostSendFrame(const std::string& pubkey, uint16_t type, const std::vector<uint8_t>& payload);
+  void hostSendError(const std::string& pubkey, const std::string& message);
+  void hostReleaseShip(struct HostGuest& g);
   void addLocalScore(const std::string& type, const std::string& save, const std::string& name,
                      int points, int timeMs, int score, bool control);
   struct GhostRecord {
@@ -352,6 +392,39 @@ class EngineHost {
   std::string socialTo_, socialBody_, identityInput_;
   std::string lobbyStatus_, relayStatus_, relaysCsv_;
   std::vector<ServiceRoom> lobbyRooms_;
+  // Native WebRTC room session mirrored from Kotlin MpClient status.
+  bool mpInRoom_ = false;
+  bool mpMatchStarted_ = false;
+  bool mpConnected_ = false;
+  bool mpSrv_ = false;
+  bool mpHost_ = false;
+  bool mpPaused_ = false;
+  bool mpMicOn_ = false;
+  bool mpProtected_ = false;
+  bool mpBetAccepted_ = false;
+  int mpStartCounter_ = 0;
+  int mpMeIndex_ = 0;
+  int mpMaxPlayers_ = 8;
+  int mpBetAmount_ = 0;
+  float mpMicLevel_ = 0.0f;
+  std::string mpPhase_, mpStatus_, mpError_, mpRoomTitle_, mpRoomLevel_;
+  std::string mpBetError_, mpPausedBy_, mpSettlement_;
+  std::vector<std::string> mpTeams_;
+  std::vector<ServiceRoomPlayer> mpPlayers_;
+  std::vector<ServiceRoomBot> mpBots_;
+  std::vector<ServiceRoomChat> mpChat_;
+  std::string pendingRoomKey_;
+  // Host room creation form + native host match streamer.
+  std::string mpCreateLevel_ = "ctf-easy";
+  int mpCreateMax_ = 4;
+  std::string mpCreatePassword_;
+  bool mpHostingMatch_ = false;
+  bool mpHostResultSent_ = false;
+  bool applyHostRoster_ = false;
+  std::unique_ptr<ie::MatchStream> hostStream_;
+  ie::PlayerHooks hostHooks_;
+  ie::TickEvents hostTickEvents_;
+  std::map<std::string, HostGuest> hostGuests_;
   std::string netUrl_ = "ws://10.0.2.2:8091/game";
   std::string netLevel_ = "ctf-easy";
   // Prompt result wait state.

@@ -334,6 +334,24 @@ simulation (it fails if the guest's HUD speed does not rise). Screenshots of
 the lobby and of the guest's match are written to `/tmp/opencode/shots`
 (override with `MP_E2E_SHOTS`).
 
+### Native Android parity (1.1.7)
+
+The Android app implements the same browser-room protocol natively with
+`MpClient.kt` + `MpCrypto.kt` + `MpProtocol.kt` and libdatachannel + mbedTLS
+(via `WebRtcNative` JNI / `webrtc_guest.cpp`; Gradle fetches the dependencies
+with `tools/prepare-android-webrtc.mjs`). It supports host-node joining of
+open and password-protected browser rooms (offer comment, NIP-04 answer/ICE,
+P-256 certificate + BIP-340 channel auth, PBKDF2/AES-GCM sealing), the waiting
+room (roster, teams, bots, chat, mic, bets), following PLAY into the shared
+`NetGame` renderer, dedicated-server rooms, and native hosting (create room,
+heartbeat, offer pool, waiting-room state/chat/bot edits/teams/mic/bets, PLAY
+streaming the shared C++ `ie::Game` through `MatchStream`, per-guest HILocal
+input). Known differences: leaving a native-hosted waiting room via Back
+closes the room instead of keeping it alive for `RETURN TO ROOM`; the local
+emulator host→browser validation used a coturn relay via the `iceServers`
+preference because of emulator NAT; audible voice and live bet payouts were
+not verified.
+
 `tools/room-e2e.mjs` focuses on the waiting room and uses **real input** only
 (CDP mouse/key events): the host creates a CTF room and does not start the
 match, the guest joins the same room menu, chat text and mic PCM travel over

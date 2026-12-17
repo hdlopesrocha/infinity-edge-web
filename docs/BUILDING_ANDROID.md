@@ -17,6 +17,7 @@ the OS-level diagnostics/settings Activity.
 | AGP / Kotlin | 8.8.1 / 2.1.0 + Compose compiler plugin 2.1.0 | |
 | Node.js | 22.x | Gradle runs `tools/shader-build.mjs` for SPIR-V |
 | glslangValidator + spirv-val | glslang 15.3.0 (validated) | needed by `tools/shader-build.mjs` to compile/validate SPIR-V |
+| git + network (first build only) | — | Gradle runs `tools/prepare-android-webrtc.mjs` to fetch mbedTLS v3.6.8 and libdatachannel v0.23.2 (+ deps libjuice/plog/usrsctp, with the upstream ReadCallback patch) into `android/app/build/webrtc-deps`; cached afterwards |
 
 The Android Gradle build packs:
 
@@ -37,6 +38,17 @@ npm run android:build
 
 Output: `android/app/build/outputs/apk/debug/app-debug.apk` (arm64-v8a and
 x86_64 by default).
+
+The first native configure/prepare step fetches the WebRTC sources into
+`android/app/build/webrtc-deps` via `tools/prepare-android-webrtc.mjs`; no
+third-party WebRTC binaries are committed. mbedTLS v3.6.8 is required (modern
+browsers fragment their DTLS ClientHello; older mbedTLS cannot act as a WebRTC
+DTLS server) and libdatachannel v0.23.2 is patched in its fetched source with
+upstream PR #1564 (`ReadCallback` returns the received datagram length). For
+emulator/LAN tests a local TURN relay can be supplied through the
+`ie_prefs.xml` `iceServers` preference (for example
+`turn:user:pass@host:3478?transport=udp`); normal devices use the room's STUN
+ICE list.
 
 Shared validation used by the build/test workflow:
 
@@ -189,18 +201,35 @@ menus/HUD remain part of the engine rendering.
   server URL/level picker and public Nostr room list). Native text entry uses
   an Android dialog and suspends GPU rendering while open so the IME stays
   responsive on software-rendered emulators.
-- Native multiplayer joins an authoritative C++ `ie-server` over WebSocket
-  (`ws://<host>:8091/game`, `ws://10.0.2.2:8091/game` on the emulator) using
-  the shared binary protocol: Scene/Snapshot/Events/Hud/Result are decoded in
-  C++, a synthetic render world is built from shared models/teams, and native
-  Join/Input/Ping/Leave frames drive the player ship. Verified end-to-end on
-  the emulator against a local `ie-server` (thrust SPD 64, 30 Hz snapshots,
-  HUD, pause/leave). Browser-hosted WebRTC rooms are listed from Nostr but not
-  joinable natively yet.
+- Native multiplayer:
+  - Direct authoritative C++ `ie-server` join over WebSocket
+    (`ws://<host>:8091/game`, `ws://10.0.2.2:8091/game` on the emulator) using
+    the shared binary protocol (Scene/Snapshot/Events/Hud/Result/Pong/Error)
+    and a synthetic render world from shared models/teams.
+  - **WebRTC rooms (libdatachannel + mbedTLS via `WebRtcNative`/`webrtc_guest.cpp`)**
+    with `MpClient.kt`/`MpCrypto.kt`/`MpProtocol.kt`: native guest join
+    (host-offer comment + NIP-04 DM answer/ICE, host P-256 certificate/BIP-340
+    auth, password-protected PBKDF2/AES-GCM signalling, dedicated-server
+    guest-offer fallback), waiting room (roster, teams, bots, chat, mic,
+    bets), follow-the-host PLAY into the shared C++ match renderer; native
+    host create room (level/max/password), room event publish/heartbeat,
+    offer-comment pool, host certificate/offer signatures, NIP-04 answer/ICE
+    handling, auth-ack, roster/chat/team/bot-edit/mic/bet state broadcast, PLAY
+    starts the local shared `ie::Game` and streams Scene/Snapshot/Events/Hud/
+    Result via shared `MatchStream` with per-guest `HILocal` ships and input
+    timeout; host bot roster edits (team/AI/remove/+ADD BOT) sync to guests and
+    apply to the simulation on PLAY. Voice uses the frozen 16 kHz PCM wire
+    frame with Android `AudioRecord`/`AudioTrack` (`RECORD_AUDIO` runtime
+    permission). Verified on the emulator + Chrome headless against a local
+    NIP-01 relay (Android host↔browser guest open/password rooms, chat, team,
+    bet 50 accept, bot add, MIC state, PLAY match streaming + guest thrust
+    SPD 64; Android guest joining browser open/password room and following
+    PLAY to NetGame Scene/HUD). Emulator host→browser testing used a local
+    coturn relay via the `iceServers` preference because of emulator NAT.
 - Launcher icon: adaptive + legacy mipmaps generated from the shared ship
   artwork (`res/mipmap-*/ic_launcher*`, `mipmap-anydpi-v26/*.xml`,
   `@color/ic_launcher_background`); manifest sets `android:icon` and
-  `android:roundIcon`. Version 1.1.6 (versionCode 11).
+  `android:roundIcon`. Version 1.1.7 (versionCode 12).
 
 ## Current limitations / untested configurations
 
@@ -211,12 +240,17 @@ menus/HUD remain part of the engine rendering.
   sharp-ships overlay after zoom blur, and GPU timestamp instrumentation are
   future optimizations. SwiftShader multi-pass emulator FPS is ~10-14 at
   1280x640 (hardware GPU measurement pending).
-- Multiplayer: direct authoritative `ie-server` join works; browser-hosted
-  WebRTC room hosting/joining, waiting-room chat/voice/bets, native room
-  creation and WebRTC signalling are not implemented (rooms are display-only
-  in the native lobby; `ie-server --room` uses WebRTC for guests too). Voice
-  chat is not implemented.
-- Social: relay list is fixed (no relay configuration UI); live DM/profile
+- Multiplayer: WebRTC host/guest and direct `ie-server` join work. Known
+  gaps: leaving a hosted room via back closes it instead of Web's leave-alive
+  "RETURN TO ROOM" behavior; host bot editing uses inline team/AI/remove chips
+  rather than the Web dropdown overlay; audible voice playback/capture and
+  physical-device LAN WebRTC without TURN were not verified (`-no-audio`
+  emulator; mic permission/state and frame path tested); live Lightning bet
+  payouts need a linked NWC wallet/LNURL and were not exercised; host
+  back-to-lobby doesn't preserve a room across app restarts. The Web app's
+  WebXR/OpenXR headset session equivalent remains unavailable in this
+  environment.
+- Social: relay list is editable through a native prompt; live DM/profile
   polling works when relays are reachable; no contact picker/history paging.
 - NWC wallet: NIP-47 encryption/relay flow, Keystore persistence and UI were
   verified on the emulator against the local NIP-01 relay and a protocol-

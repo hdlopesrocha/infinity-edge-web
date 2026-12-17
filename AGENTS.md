@@ -57,9 +57,14 @@ server/                       C++17 authoritative game server + dedicated room
   src/nostr*.cpp, ws*.cpp, crypto.*  Relay/WebRTC/HTTP/crypto stack (server-only)
   tests/                      test_sim, test_nostr (ctest)
 android/                      Native Android application (Kotlin + C++/Vulkan)
-  app/src/main/java/...       GameActivity + Compose shell + JNI boundary
-  app/src/main/cpp/           Native engine host, Vulkan backend, JNI bridge
+  app/src/main/java/...       GameActivity + Compose shell + JNI boundary;
+                              GameServices/Nostr/RelayPool/NWC, MpClient/MpCrypto/
+                              MpProtocol/VoiceChat, WebRtcNative JNI wrapper
+  app/src/main/cpp/           Native engine host, Vulkan backend, JNI bridge,
+                              shared MatchStream host/guest multiplayer, webrtc_guest
   app/src/main/assets/        Packaged copy of shared/assets + SPIR-V + config
+  app/build/webrtc-deps/      Generated cache: mbedTLS v3.6.8 + libdatachannel
+                              v0.23.2 (fetched by tools/prepare-android-webrtc.mjs)
 tests/                        Vitest unit/integration tests (TS)
 tools/                        Conversion, manifests, e2e/browser probes, shader build
 docs/                         Architecture, parity, performance, protocol docs

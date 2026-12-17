@@ -98,12 +98,7 @@ object GameServices {
     private val dmSeen = HashSet<String>()
 
     // Lobby
-    private data class RoomInfo(
-        val id: String, val hostPubkey: String, val host: String, val game: String,
-        val type: String, val title: String, val players: Int, val maxPlayers: Int,
-        val created: Long, val updated: Long, val srv: Boolean, val protected: Boolean,
-    )
-    private val roomsByKey = LinkedHashMap<String, RoomInfo>()
+    private val roomsByKey = LinkedHashMap<String, MpRoomInfo>()
     @Volatile private var lobbyStatus: String = "offline"
     private val fetchIds = AtomicInteger(0)
 
@@ -113,6 +108,8 @@ object GameServices {
     @Volatile private var netError: String = ""
     @Volatile private var netStatus: String = "idle"
     private val netQueue = ConcurrentLinkedQueue<ByteArray>()
+    private var mpClient: MpClient? = null
+    private var voiceChat: VoiceChat? = null
 
     // Android text prompt
     @Volatile private var promptResult: String? = null
@@ -135,6 +132,24 @@ object GameServices {
             .ifEmpty { DEFAULT_RELAYS.split(',') }
         val p = RelayPool(relayList)
         pool = p
+        val vc = VoiceChat(ctx.applicationContext)
+        voiceChat = vc
+        mpClient = MpClient(
+            poolProvider = { pool },
+            secretKeyProvider = { secretKey },
+            pubkeyProvider = { pubkeyHex },
+            nameProvider = { currentName() },
+            lud16Provider = { walletLud16.ifEmpty { nwc?.lud16 ?: "" } },
+            enqueueNetFrame = { frame -> netQueue.add(frame) },
+            voice = vc,
+            log = { msg -> android.util.Log.i("InfinityEdge", msg) },
+            payBetWinners = { winners, perWinner, done ->
+                executor.execute {
+                    val res = payBetWinnersBlocking(winners, perWinner)
+                    done(res)
+                }
+            },
+        )
         p.start()
         p.subscribeRooms()
         p.subscribeDms()
@@ -265,7 +280,13 @@ object GameServices {
         val game = content.get("game")?.takeIf { it.isJsonPrimitive }?.asString ?: return
         val title = content.get("title")?.takeIf { it.isJsonPrimitive }?.asString ?: return
         val host = content.get("host")?.takeIf { it.isJsonPrimitive }?.asString ?: return
-        val room = RoomInfo(
+        val ice = ArrayList<String>()
+        content.getAsJsonArray("ice")?.forEach { if (it.isJsonPrimitive) ice.add(it.asString) }
+        val certObj = content.get("cert")?.takeIf { it.isJsonObject }?.asJsonObject
+        val certKey = certObj?.get("key")?.takeIf { it.isJsonPrimitive }?.asString ?: ""
+        val salt = content.get("salt")?.takeIf { it.isJsonPrimitive }?.asString ?: ""
+        val pwFlag = content.get("pw")?.takeIf { it.isJsonPrimitive }?.asBoolean ?: false
+        val room = MpRoomInfo(
             id = id,
             hostPubkey = evt.pubkey,
             host = host,
@@ -276,9 +297,17 @@ object GameServices {
             maxPlayers = (content.get("max")?.takeIf { it.isJsonPrimitive }?.asInt ?: 8).coerceAtLeast(2),
             created = content.get("created")?.takeIf { it.isJsonPrimitive }?.asLong ?: evt.created_at,
             updated = evt.created_at,
+            ice = ice,
+            certKey = certKey,
+            certCreated = certObj?.get("created")?.takeIf { it.isJsonPrimitive }?.asLong ?: 0,
+            certExpires = certObj?.get("expires")?.takeIf { it.isJsonPrimitive }?.asLong ?: 0,
+            certSig = certObj?.get("sig")?.takeIf { it.isJsonPrimitive }?.asString ?: "",
             srv = content.get("srv")?.takeIf { it.isJsonPrimitive }?.asBoolean ?: false,
-            protected = (content.get("pw")?.takeIf { it.isJsonPrimitive }?.asBoolean ?: false) &&
-                content.get("salt")?.takeIf { it.isJsonPrimitive }?.asString?.isNotEmpty() == true,
+            protectedRoom = pwFlag && salt.isNotEmpty(),
+            salt = salt,
+            sid = content.get("sid")?.takeIf { it.isJsonPrimitive }?.asString ?: "",
+            eventId = evt.id,
+            raw = evt,
         )
         val key = "${evt.pubkey}:$id"
         synchronized(stateLock) {
@@ -293,6 +322,7 @@ object GameServices {
         if (!evt.tagValues("p").contains(pubkeyHex)) return
         if (!NostrCrypto.verifyEvent(evt)) return
         val plain = NostrCrypto.nip04Decrypt(secretKey, evt.pubkey, evt.content) ?: return
+        if (mpClient?.onDm(evt.id, evt.pubkey, plain) == true) return
         addInbox(InboxMessage(evt.id, evt.pubkey, plain, evt.created_at))
     }
 
@@ -325,12 +355,12 @@ object GameServices {
     @JvmStatic
     fun statusJson(): String {
         val o = JsonObject()
-        val rooms: List<RoomInfo>
+        val rooms: List<MpRoomInfo>
         val owned: List<String>
         val scores = highScores
         val msgs = inbox
         synchronized(stateLock) {
-            rooms = roomsByKey.values.sortedWith(compareBy<RoomInfo> { if (it.hostPubkey == pubkeyHex) 0 else 1 }.thenByDescending { it.created })
+            rooms = roomsByKey.values.sortedWith(compareBy<MpRoomInfo> { if (it.hostPubkey == pubkeyHex) 0 else 1 }.thenByDescending { it.created })
             owned = ownedItems.toList()
         }
         o.addProperty("identityNpub", npub)
@@ -376,13 +406,15 @@ object GameServices {
                 addProperty("id", r.id); addProperty("hostPubkey", r.hostPubkey); addProperty("host", r.host)
                 addProperty("game", r.game); addProperty("type", r.type); addProperty("title", r.title)
                 addProperty("players", r.players); addProperty("max", r.maxPlayers)
-                addProperty("created", r.created); addProperty("srv", r.srv); addProperty("protected", r.protected)
+                addProperty("created", r.created); addProperty("srv", r.srv); addProperty("protected", r.protectedRoom)
             })
         }
         o.add("rooms", ra)
         o.addProperty("netOpen", netOpen)
         o.addProperty("netError", netError)
         o.addProperty("netStatus", netStatus)
+        val mp = mpClient
+        if (mp != null) mp.appendStatus(o)
         return o.toString()
     }
 
@@ -590,6 +622,22 @@ object GameServices {
         val preimage = res.takeIf { it.isJsonObject }?.asJsonObject?.get("preimage")?.takeIf { it.isJsonPrimitive }?.asString
         walletStatus = ""
         return preimage != null
+    }
+
+    private fun payBetWinnersBlocking(winners: List<Pair<String, String>>, perWinner: Int): String? {
+        val conn = nwc
+        if (conn == null || !walletConnected) return "connect a Lightning wallet to pay the bet"
+        if (perWinner <= 0) return null
+        var paid = 0
+        for ((_, lud16) in winners) {
+            if (lud16.isEmpty()) continue
+            val invoice = try { lnurlPayInvoice(lud16, perWinner, "Infinity Edge bet") } catch (_: Exception) { null }
+            if (invoice == null) continue
+            try {
+                if (payInvoiceBlocking(conn, invoice)) paid++
+            } catch (_: Exception) { }
+        }
+        return if (paid > 0) "paid $paid winner(s) $perWinner sats" else "could not pay the bet"
     }
 
     // ------------------------------------------------------------------ shop
@@ -973,6 +1021,7 @@ object GameServices {
     // ------------------------------------------------------- game net socket
     @JvmStatic
     fun netConnect(url: String) {
+        mpLeave()
         netDisconnect()
         netError = ""
         netStatus = "connecting"
@@ -1018,6 +1067,7 @@ object GameServices {
         netSocket = null
         netOpen = false
         if (s != null) { try { s.close(1000, "bye") } catch (_: Exception) { } }
+        if (mpClient?.isActive() == true) mpClient?.leave()
         netStatus = "idle"
         netQueue.clear()
         netError = ""
@@ -1025,6 +1075,8 @@ object GameServices {
 
     @JvmStatic
     fun netSend(bytes: ByteArray): Boolean {
+        val mp = mpClient
+        if (mp != null && mp.isActive()) return mp.sendFrame(bytes)
         val s = netSocket ?: return false
         if (!netOpen) return false
         return s.send(ByteString.of(*bytes))
@@ -1032,6 +1084,130 @@ object GameServices {
 
     @JvmStatic
     fun netPollFrame(): ByteArray? = netQueue.poll()
+
+    // ---------------------------------------------------- native WebRTC rooms
+    private fun currentName(): String {
+        val n = appContext?.getSharedPreferences("ie_prefs", Context.MODE_PRIVATE)
+            ?.getString("username", "")?.trim().orEmpty()
+        return if (n.isEmpty()) "Infinity Fan" else n.take(12)
+    }
+
+    /** Set by native settings when the username changes (mirrors Web store.options.username). */
+    @JvmStatic
+    fun setUsername(name: String) {
+        appContext?.getSharedPreferences("ie_prefs", Context.MODE_PRIVATE)?.edit()
+            ?.putString("username", name.trim().take(12))?.apply()
+    }
+
+    @JvmStatic
+    fun mpJoin(key: String, password: String): Boolean {
+        val room = synchronized(stateLock) { roomsByKey[key] } ?: return false
+        val mp = mpClient ?: return false
+        netQueue.clear()
+        netOpen = false
+        netError = ""
+        netStatus = "room connecting"
+        mp.join(room, password)
+        return true
+    }
+
+    @JvmStatic
+    fun mpLeave() {
+        mpClient?.leave()
+        netQueue.clear()
+        netOpen = false
+        netStatus = "idle"
+        netError = ""
+    }
+
+    @JvmStatic
+    fun mpSendChat(text: String) { mpClient?.sendChat(text) }
+
+    @JvmStatic
+    fun mpSetTeam(team: String) { mpClient?.setTeam(team) }
+
+    @JvmStatic
+    fun mpSetMic(on: Boolean) {
+        if (on) {
+            val ctx = appContext
+            if (ctx != null && ctx.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) !=
+                android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                activity?.let { act ->
+                    mainHandler.post {
+                        try { act.requestPermissions(arrayOf(android.Manifest.permission.RECORD_AUDIO), 4202) }
+                        catch (_: Exception) { }
+                    }
+                }
+                return
+            }
+        }
+        mpClient?.setMic(on)
+    }
+
+    @JvmStatic
+    fun onMicPermissionResult(granted: Boolean) {
+        if (granted) mpClient?.setMic(true)
+    }
+
+    @JvmStatic
+    fun mpToggleBet() { mpClient?.toggleBetAccept() }
+
+    @JvmStatic
+    fun mpLeaveMatch() { mpClient?.leave() }
+
+    @JvmStatic
+    fun mpHostCreate(level: String, title: String, type: String, maxPlayers: Int,
+                     password: String, teamsCsv: String, botsJson: String): Boolean {
+        val mp = mpClient ?: return false
+        netQueue.clear()
+        netOpen = false
+        netError = ""
+        netStatus = "room connecting"
+        val ice = appContext?.getSharedPreferences("ie_prefs", Context.MODE_PRIVATE)
+            ?.getString("iceServers", "")?.trim().orEmpty()
+        mp.hostCreate(level, title, type, maxPlayers, password, teamsCsv, ice, botsJson)
+        return true
+    }
+
+    @JvmStatic
+    fun mpHostSetBots(json: String) { mpClient?.hostSetBots(json) }
+
+    @JvmStatic
+    fun mpHostStart(): Boolean = mpClient?.hostStartMatch() ?: false
+
+    @JvmStatic
+    fun mpHostCycleBet() { mpClient?.hostCycleBet() }
+
+    @JvmStatic
+    fun mpHostSetTeam(index: Int, team: String) { mpClient?.hostSetTeam(index, team) }
+
+    @JvmStatic
+    fun mpHostKick(index: Int) { mpClient?.hostKick(index) }
+
+    @JvmStatic
+    fun mpHostSend(pubkey: String, bytes: ByteArray): Boolean {
+        val mp = mpClient ?: return false
+        return mp.hostSendTo(pubkey, bytes)
+    }
+
+    @JvmStatic
+    fun mpHostPollFrame(): String? {
+        val f = mpClient?.pollHostFrame() ?: return null
+        val o = JsonObject()
+        o.addProperty("from", f.from)
+        o.addProperty("data", MpCrypto.b64(f.data))
+        return o.toString()
+    }
+
+    @JvmStatic
+    fun mpHostSettle(won: Boolean, draw: Boolean) { mpClient?.hostSettle(won, draw) }
+
+    @JvmStatic
+    fun mpHostSendRoom(pubkey: String, json: String): Boolean {
+        val mp = mpClient ?: return false
+        val o = try { JsonParser.parseString(json).asJsonObject } catch (_: Exception) { return false }
+        return mp.hostSendRoomFrame(pubkey, o)
+    }
 
     // ---------------------------------------------------------- text prompts
     @JvmStatic

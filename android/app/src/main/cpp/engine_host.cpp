@@ -703,6 +703,40 @@ struct PointerMark {
 }  // namespace
 
 // ============================================================================
+namespace {
+bool decodeBase64(const std::string& in, std::vector<uint8_t>* out) {
+  static int8_t table[256];
+  static bool init = false;
+  if (!init) {
+    std::fill(std::begin(table), std::end(table), static_cast<int8_t>(-1));
+    const char* chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    for (int i = 0; i < 64; ++i) table[static_cast<unsigned char>(chars[i])] = static_cast<int8_t>(i);
+    init = true;
+  }
+  out->clear();
+  if (in.empty()) return true;
+  out->reserve(in.size() * 3 / 4);
+  int value = 0, bits = -8;
+  for (unsigned char c : in) {
+    if (c == '=') break;
+    const int8_t d = table[c];
+    if (d < 0) continue;
+    value = (value << 6) | d;
+    bits += 6;
+    if (bits >= 0) {
+      out->push_back(static_cast<uint8_t>((value >> bits) & 0xff));
+      bits -= 8;
+    }
+  }
+  return true;
+}
+
+int64_t hostNowMs() {
+  using namespace std::chrono;
+  return duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count();
+}
+}  // namespace
+
 EngineHost::EngineHost() : assets_(nullptr) {}
 EngineHost::~EngineHost() { shutdown(); }
 
@@ -890,6 +924,7 @@ void EngineHost::saveSettings() {
   if (dataDir_.empty()) return;
   FILE* f = std::fopen((dataDir_ + "/ie_settings.txt").c_str(), "w");
   if (!f) return;
+  ieandroid::setUsername(username_);
   std::fprintf(f, "username=%s\n", username_.c_str());
   std::fprintf(f, "distance=%.0f\n", distance_);
   std::fprintf(f, "detail=%d\n", detailLevel_);
@@ -953,6 +988,7 @@ bool EngineHost::inMenu() const {
     case UiScreen::Social:
     case UiScreen::Shop:
     case UiScreen::Multiplayer:
+    case UiScreen::Room:
       return true;
     default:
       return false;
@@ -971,7 +1007,7 @@ void EngineHost::startLevel(const std::string& key, bool menuBackground) {
   // Apply Briefing roster edits (removed bots, retagged teams, added bots and
   // per-bot AI brains) to the shared simulation level, mirroring Web
   // agents.applyRoster + instance.start. Only when starting from Briefing.
-  const bool applyRoster = !menuBackground && screen_ == UiScreen::Briefing &&
+  const bool applyRoster = !menuBackground && (screen_ == UiScreen::Briefing || applyHostRoster_) &&
                            briefingLevel_ == key && !briefingRoster_.empty();
   ie::Level effectiveLevel;
   const ie::Level* levelToCreate = level;
@@ -1091,14 +1127,9 @@ void EngineHost::startBackgroundMenu() {
   }
 }
 
-void EngineHost::openBriefing(const std::string& levelKey) {
+bool EngineHost::loadRosterForLevel(const std::string& levelKey) {
   const ie::Level* level = levels_.get(levelKey);
-  if (!level) return;
-  // Briefing screens always sit over the menu backdrop scene (Web routes them
-  // to the Background level); leaving a match must restore it.
-  if (!game_ || game_->gameType != ie::GameType::BACK || levelKey_ != "background") {
-    startLevel("background", true);
-  }
+  if (!level) return false;
   briefingLevel_ = levelKey;
   briefingText_.clear();
   briefingRoster_.clear();
@@ -1117,7 +1148,6 @@ void EngineHost::openBriefing(const std::string& levelKey) {
       if (briefingScoreType_.empty()) briefingScoreType_ = root["scoreBoard"]["type"].asString();
       const std::string cam = root["camara"]["value"].asString();
       const std::string playerName = cam.empty() ? "HS1" : cam;
-      // Raw AI action per level ship (HILocal identifies the player).
       std::map<std::string, std::string> actionByShip;
       for (const ie::Json& a : root["actions"].items()) {
         const std::string from = a["from"].asString();
@@ -1172,7 +1202,17 @@ void EngineHost::openBriefing(const std::string& levelKey) {
   if (briefingRoster_.empty()) {
     briefingRoster_.push_back(BriefingEntry{"HS1", "team1", "", "", "Fighter3", "100|100|100", true, false, false});
   }
-  briefingFilter_ = 1;  // Web briefing defaults to the player's team filter
+  return true;
+}
+
+void EngineHost::openBriefing(const std::string& levelKey) {
+  const ie::Level* level = levels_.get(levelKey);
+  if (!level) return;
+  if (!game_ || game_->gameType != ie::GameType::BACK || levelKey_ != "background") {
+    startLevel("background", true);
+  }
+  if (!loadRosterForLevel(levelKey)) return;
+  briefingFilter_ = 1;
   briefingScroll_ = 0;
   enterScreen(UiScreen::Briefing);
 }
@@ -1261,6 +1301,13 @@ bool EngineHost::activateRegion(const std::string& id) {
   }
   if (id == "pause:leave") {
     gameFrozen_ = false;
+    if (mpHostingMatch_) {
+      endHostMatch(false, true);
+      startBackgroundMenu();
+      enterScreen(UiScreen::Multiplayer);
+      ieandroid::lobbyRefresh();
+      return true;
+    }
     if (netActive_ || netJoining_) {
       stopNetGame(true);
       startBackgroundMenu();
@@ -1501,6 +1548,126 @@ bool EngineHost::activateRegion(const std::string& id) {
     return true;
   }
   if (id == "lobby-refresh") { ieandroid::lobbyRefresh(); return true; }
+  if (id.rfind("room-join:", 0) == 0) {
+    const std::string key = id.substr(10);
+    bool found = false, locked = false;
+    for (const auto& r : lobbyRooms_) {
+      if (r.key == key) { found = true; locked = r.protectedRoom; break; }
+    }
+    if (found) {
+      if (locked) { pendingRoomKey_ = key; beginPrompt("room-password", "Room password", "", 80); }
+      else beginMpJoin(key, "");
+    }
+    return true;
+  }
+  if (id.rfind("room-team:", 0) == 0) {
+    const int idx = std::atoi(id.substr(10).c_str());
+    if ((mpHost_ || idx == mpMeIndex_) && idx >= 0 && idx < static_cast<int>(mpPlayers_.size())) {
+      const std::string cur = mpPlayers_[static_cast<size_t>(idx)].team;
+      std::vector<std::string> opts;
+      opts.push_back("");
+      for (const auto& t : mpTeams_) opts.push_back(t);
+      int at = 0;
+      for (size_t i = 0; i < opts.size(); ++i) if (opts[i] == cur) at = static_cast<int>(i);
+      const std::string next = opts[(at + 1) % opts.size()];
+      if (mpHost_) ieandroid::mpHostSetTeam(idx, next);
+      else ieandroid::mpSetTeam(next);
+    }
+    return true;
+  }
+  if (id.rfind("room-kick:", 0) == 0) {
+    if (mpHost_) ieandroid::mpHostKick(std::atoi(id.substr(10).c_str()));
+    return true;
+  }
+  if (id == "room-bot-add" && mpHost_) {
+    if (!loadRosterForLevel(mpRoomLevel_.empty() ? mpCreateLevel_ : mpRoomLevel_)) return true;
+    int n = 1; std::string name = "BOT1";
+    for (;;) {
+      bool taken = false;
+      for (const auto& e : briefingRoster_) if (e.name == name) { taken = true; break; }
+      if (!taken) break;
+      ++n; name = "BOT" + std::to_string(n);
+    }
+    BriefingEntry e;
+    e.name = name;
+    e.team = mpTeams_.empty() ? "team1" : mpTeams_[0];
+    e.aiLabel = "Skirmisher";
+    e.aiAction = "AIGoRandomOffensive";
+    e.model = "Fighter3"; e.life = "100|100|100";
+    e.you = false; e.removable = true; e.added = true;
+    briefingRoster_.push_back(e);
+    syncHostBots(); paintMenu(); renderer_.setHudImage(hudImage_);
+    return true;
+  }
+  if (id.rfind("room-bot-team:", 0) == 0 && mpHost_) {
+    const int idx = std::atoi(id.substr(14).c_str());
+    int curIdx = 0;
+    for (auto& e : briefingRoster_) {
+      if (e.you) continue;
+      if (curIdx++ == idx) {
+        std::string cur = e.team;
+        int at = 0;
+        for (size_t i = 0; i < mpTeams_.size(); ++i) if (mpTeams_[i] == cur) at = static_cast<int>(i);
+        e.team = mpTeams_.empty() ? "team1" : mpTeams_[(at + 1) % mpTeams_.size()];
+        break;
+      }
+    }
+    syncHostBots(); paintMenu(); renderer_.setHudImage(hudImage_);
+    return true;
+  }
+  if (id.rfind("room-bot-ai:", 0) == 0 && mpHost_) {
+    const int idx = std::atoi(id.substr(12).c_str());
+    int curIdx = 0;
+    for (auto& e : briefingRoster_) {
+      if (e.you) continue;
+      if (curIdx++ == idx) {
+        int cur = 0;
+        for (int i = 0; i < kBotAiCount; ++i) if (e.aiAction == kBotAiIds[i]) cur = i;
+        const int next = (cur + 1) % kBotAiCount;
+        e.aiAction = kBotAiIds[next];
+        e.aiLabel = kBotAiLabels[next];
+        break;
+      }
+    }
+    syncHostBots(); paintMenu(); renderer_.setHudImage(hudImage_);
+    return true;
+  }
+  if (id.rfind("room-bot-remove:", 0) == 0 && mpHost_) {
+    const int idx = std::atoi(id.substr(16).c_str());
+    int curIdx = 0;
+    for (auto it = briefingRoster_.begin(); it != briefingRoster_.end(); ++it) {
+      if (it->you) continue;
+      if (curIdx++ == idx) { briefingRoster_.erase(it); break; }
+    }
+    syncHostBots(); paintMenu(); renderer_.setHudImage(hudImage_);
+    return true;
+  }
+  if (id == "room-play") { startHostMatch(); return true; }
+  if (id == "room-bet") {
+    if (mpHost_) ieandroid::mpHostCycleBet();
+    else ieandroid::mpToggleBet();
+    return true;
+  }
+  if (id == "room-mic") { ieandroid::mpSetMic(!mpMicOn_); return true; }
+  if (id == "room-chat") { startPromptForRegion("room-chat"); return true; }
+  if (id == "room-level") {
+    static const char* kLevels[] = {"ctf-easy", "ctf-normal", "ctf-hard", "tt-easy-01", "kots-teams-easy", "surv-teams-easy"};
+    int cur = 0;
+    for (int i = 0; i < 6; ++i) if (mpCreateLevel_ == kLevels[i]) cur = i;
+    mpCreateLevel_ = kLevels[(cur + 1) % 6];
+    paintMenu(); renderer_.setHudImage(hudImage_);
+    return true;
+  }
+  if (id == "room-max") {
+    mpCreateMax_ = mpCreateMax_ == 4 ? 8 : (mpCreateMax_ == 8 ? 16 : 4);
+    paintMenu(); renderer_.setHudImage(hudImage_);
+    return true;
+  }
+  if (id == "room-pass") {
+    startPromptForRegion("room-pass");
+    return true;
+  }
+  if (id == "room-create") { beginHostRoom(); return true; }
   if (id == "row:music") { ieandroid::pickMusicFile(); return true; }
   if (id == "row:music-reset") { ieandroid::resetMusicFile(); return true; }
   if (id == "vr-toggle") {
@@ -1658,6 +1825,9 @@ void EngineHost::goBackScreen() {
       break;
     case UiScreen::Message:
       enterScreen(returnScreen_);
+      break;
+    case UiScreen::Room:
+      leaveMpRoom();
       break;
     case UiScreen::Game:
       screen_ = UiScreen::Paused;
@@ -2157,19 +2327,84 @@ void EngineHost::refreshServiceState() {
       r.srv = it["srv"].asBool(false); r.protectedRoom = it["protected"].asBool(false);
       lobbyRooms_.push_back(r);
     }
-    const ie::Json& no = j["netOpen"];
-    if (no.isBool()) {
-      if (!no.asBool() && netOpen_) netOpen_ = false;
-      else if (no.asBool()) netOpen_ = true;
-    } else if (netJoining_) {
-      netOpen_ = false;
+
+    // Native WebRTC room session snapshot (from Kotlin MpClient).
+    const bool mpActive = j["mpActive"].asBool(false);
+    if (j.has("mpPhase")) {
+      mpPhase_ = j["mpPhase"].asString();
+      mpStatus_ = j["mpStatus"].asString();
+      mpError_ = j["mpError"].asString();
+      mpConnected_ = j["mpConnected"].asBool(false);
+      mpSrv_ = j["mpSrv"].asBool(false);
+      mpHost_ = j["mpIsHost"].asBool(false);
+      mpPaused_ = j["mpPaused"].asBool(false);
+      mpPausedBy_ = j["mpPausedBy"].asString();
+      mpStartCounter_ = j["mpStartCounter"].asInt(0);
+      mpMicOn_ = j["mpMicOn"].asBool(false);
+      mpMicLevel_ = static_cast<float>(j["mpMicLevel"].asNumber(0));
+      const ie::Json& room = j["mpRoom"];
+      if (room.isObject()) {
+        mpRoomLevel_ = room["level"].asString();
+        mpRoomTitle_ = room["title"].asString();
+        mpProtected_ = room["protected"].asBool(false);
+        mpMaxPlayers_ = room["maxPlayers"].asInt(8);
+        mpMeIndex_ = room["meIndex"].asInt(0);
+        mpBetAmount_ = room["betAmount"].asInt(0);
+        mpBetAccepted_ = room["betAccepted"].asBool(false);
+        mpBetError_ = room["betError"].asString();
+        mpSettlement_ = room["settlement"].asString();
+        mpTeams_.clear();
+        for (const ie::Json& t : room["teams"].items()) if (t.isString()) mpTeams_.push_back(t.asString());
+        mpPlayers_.clear();
+        for (const ie::Json& it : room["players"].items()) {
+          ServiceRoomPlayer pl;
+          pl.name = it["name"].asString(); pl.pubkey = it["pubkey"].asString();
+          pl.team = it["team"].asString(); pl.lud16 = it["lud16"].asString();
+          pl.mic = it["mic"].asBool(false); pl.host = it["host"].asBool(false);
+          pl.betAccepted = it["betAccepted"].asBool(false);
+          mpPlayers_.push_back(pl);
+        }
+        mpBots_.clear();
+        for (const ie::Json& it : room["bots"].items()) {
+          ServiceRoomBot b;
+          b.name = it["name"].asString(); b.team = it["team"].asString(); b.ai = it["ai"].asString();
+          mpBots_.push_back(b);
+        }
+        mpChat_.clear();
+        for (const ie::Json& it : room["chat"].items()) {
+          ServiceRoomChat c;
+          c.from = it["from"].asString(); c.text = it["text"].asString();
+          c.system = it["system"].asBool(false);
+          c.at = static_cast<long long>(it["at"].asNumber(0));
+          mpChat_.push_back(c);
+        }
+      }
     }
-    if (!netActive_) {
-      const std::string ne = j["netError"].asString();
-      if (!ne.empty()) netError_ = ne;
-      else if (netJoining_ && netOpen_) netError_.clear();
-      const std::string st = j["netStatus"].asString();
-      if (!st.empty() && st != "idle") netStatus_ = st;
+
+    if (mpActive) {
+      // While a room session drives the match, netOpen mirrors its data
+      // channel; the dedicated-server path uses the WebSocket flag below.
+      if (netJoining_ || netActive_) netOpen_ = mpConnected_;
+      else netOpen_ = false;
+      if (!netActive_ && (netJoining_ || mpInRoom_)) {
+        if (!mpError_.empty()) netError_ = mpError_;
+        else if (netJoining_ && mpConnected_) netError_.clear();
+      }
+    } else {
+      const ie::Json& no = j["netOpen"];
+      if (no.isBool()) {
+        if (!no.asBool() && netOpen_) netOpen_ = false;
+        else if (no.asBool()) netOpen_ = true;
+      } else if (netJoining_) {
+        netOpen_ = false;
+      }
+      if (!netActive_) {
+        const std::string ne = j["netError"].asString();
+        if (!ne.empty()) netError_ = ne;
+        else if (netJoining_ && netOpen_) netError_.clear();
+        const std::string st = j["netStatus"].asString();
+        if (!st.empty() && st != "idle") netStatus_ = st;
+      }
     }
     if (identityRevealed_) identityNsecCache_ = ieandroid::identityNsec();
   } catch (const std::exception& e) {
@@ -2191,6 +2426,8 @@ void EngineHost::startPromptForRegion(const std::string& id) {
   else if (id == "social-to") beginPrompt("social-to", "Message to (npub or hex)", socialTo_, 80);
   else if (id == "social-body") beginPrompt("social-body", "Message", socialBody_, 200);
   else if (id == "net-url") beginPrompt("net-url", "Game server URL", netUrl_, 200);
+  else if (id == "room-chat") beginPrompt("room-chat", "Chat message", "", 200);
+  else if (id == "room-pass") beginPrompt("room-pass", "Room password (empty for open)", "", 80);
 }
 
 void EngineHost::pollPromptResult() {
@@ -2203,8 +2440,19 @@ void EngineHost::pollPromptResult() {
 
 void EngineHost::applyPromptResult(const std::string& value) {
   if (value != std::string("\x01", 1)) {
-    if (promptAction_ == "username") username_ = value.substr(0, 12);
+    if (promptAction_ == "username") { username_ = value.substr(0, 12); ieandroid::setUsername(username_); }
     else if (promptAction_ == "nwc-uri") nwcUriInput_ = value;
+    else if (promptAction_ == "room-password") {
+      const std::string key = pendingRoomKey_;
+      pendingRoomKey_.clear();
+      if (!key.empty()) beginMpJoin(key, value.substr(0, 80));
+    }
+    else if (promptAction_ == "room-chat") {
+      if (!value.empty()) ieandroid::mpSendChat(value);
+    }
+    else if (promptAction_ == "room-pass") {
+      mpCreatePassword_ = value.substr(0, 80);
+    }
     else if (promptAction_ == "nwc-uri-connect") { nwcUriInput_ = value; ieandroid::walletConnect(value); }
     else if (promptAction_ == "identity-input") {
       identityInput_ = value;
@@ -2351,6 +2599,501 @@ void EngineHost::updateVrCamera(RenderCamera* cam) {
 }
 
 // ============================================================================
+// Native WebRTC room session glue: EngineHost keeps the waiting-room UI and
+// match handoff while Kotlin MpClient owns Nostr/WebRTC signalling/state.
+void EngineHost::clearMpRoomLocal() {
+  mpConnected_ = false;
+  mpSrv_ = false;
+  mpHost_ = false;
+  mpPaused_ = false;
+  mpPausedBy_.clear();
+  mpMicOn_ = false;
+  mpMicLevel_ = 0.0f;
+  mpProtected_ = false;
+  mpBetAccepted_ = false;
+  mpStartCounter_ = 0;
+  mpMeIndex_ = 0;
+  mpMaxPlayers_ = 8;
+  mpBetAmount_ = 0;
+  mpBetError_.clear();
+  mpSettlement_.clear();
+  mpRoomTitle_.clear();
+  mpRoomLevel_.clear();
+  mpTeams_.clear();
+  mpPlayers_.clear();
+  mpBots_.clear();
+  mpChat_.clear();
+  mpStatus_.clear();
+  mpError_.clear();
+  mpPhase_.clear();
+}
+
+void EngineHost::beginMpJoin(const std::string& key, const std::string& password) {
+  if (netActive_ || netJoining_) stopNetGame(false);
+  ieandroid::mpLeave();
+  mpInRoom_ = true;
+  mpMatchStarted_ = false;
+  clearMpRoomLocal();
+  mpPhase_ = "connecting";
+  mpStatus_ = "connecting\xE2\x80\xA6";
+  pendingRoomKey_.clear();
+  ieandroid::setUsername(username_);
+  enterScreen(UiScreen::Room);
+  if (!ieandroid::mpJoin(key, password)) {
+    mpError_ = "room is no longer listed";
+    mpPhase_ = "error";
+    mpStatus_.clear();
+  } else {
+    refreshServiceState();
+  }
+  paintMenu();
+  renderer_.setHudImage(hudImage_);
+  LOGI("mp: joining room %s", key.c_str());
+}
+
+void EngineHost::leaveMpRoom() {
+  if (netActive_ || netJoining_ || netOpen_) {
+    stopNetGame(true);
+  } else {
+    ieandroid::mpLeave();
+  }
+  mpInRoom_ = false;
+  mpMatchStarted_ = false;
+  clearMpRoomLocal();
+  enterScreen(UiScreen::Multiplayer);
+  ieandroid::lobbyRefresh();
+  paintMenu();
+  renderer_.setHudImage(hudImage_);
+}
+
+void EngineHost::syncHostBots() {
+  std::vector<ie::Json> arr;
+  for (const auto& e : briefingRoster_) {
+    if (e.you) continue;
+    ie::Json o = ie::Json::object();
+    o.set("name", ie::Json(e.name));
+    o.set("team", ie::Json(e.team));
+    o.set("ai", ie::Json(e.aiAction.empty() ? "AIGoRandomOffensive" : e.aiAction));
+    arr.push_back(std::move(o));
+  }
+  ie::Json root(std::move(arr));
+  ieandroid::mpHostSetBots(root.dump());
+}
+
+void EngineHost::beginHostRoom() {
+  if (netActive_ || netJoining_) stopNetGame(false);
+  ieandroid::mpLeave();
+  const ie::Level* lv = levels_.get(mpCreateLevel_);
+  if (!lv) { statusMessage_ = "unknown level"; return; }
+  const std::string title = lv->name.empty() ? lv->key : lv->name;
+  const std::string type = lv->type.empty() ? "CTF" : lv->type;
+  std::vector<std::string> teams;
+  for (const auto& o : lv->objects) {
+    if (o.team.empty() || o.team == "ambient") continue;
+    if (std::find(teams.begin(), teams.end(), o.team) == teams.end()) teams.push_back(o.team);
+  }
+  if (teams.empty()) teams.push_back("team1");
+  std::string teamsCsv;
+  for (size_t i = 0; i < teams.size(); ++i) {
+    if (i) teamsCsv += ",";
+    teamsCsv += teams[i];
+  }
+  mpInRoom_ = true;
+  mpMatchStarted_ = false;
+  mpHostingMatch_ = false;
+  clearMpRoomLocal();
+  mpHost_ = true;
+  mpConnected_ = true;
+  mpPhase_ = "connecting";
+  mpStatus_ = "publishing room\xE2\x80\xA6";
+  mpRoomLevel_ = lv->key;
+  mpRoomTitle_ = title;
+  mpProtected_ = !mpCreatePassword_.empty();
+  mpMaxPlayers_ = mpCreateMax_;
+  mpTeams_.clear();
+  for (const auto& t : teams) mpTeams_.push_back(t);
+  pendingRoomKey_.clear();
+  loadRosterForLevel(mpCreateLevel_);
+  std::vector<ie::Json> botArr;
+  for (const auto& e : briefingRoster_) {
+    if (e.you) continue;
+    ie::Json bo = ie::Json::object();
+    bo.set("name", ie::Json(e.name));
+    bo.set("team", ie::Json(e.team));
+    bo.set("ai", ie::Json(e.aiAction.empty() ? "AIGoRandomOffensive" : e.aiAction));
+    botArr.push_back(std::move(bo));
+  }
+  ie::Json botsRoot(std::move(botArr));
+  ieandroid::setUsername(username_);
+  enterScreen(UiScreen::Room);
+  if (!ieandroid::mpHostCreate(mpCreateLevel_, title, type, mpCreateMax_, mpCreatePassword_, teamsCsv,
+                               botsRoot.dump())) {
+    mpError_ = "could not create the room";
+    mpPhase_ = "error";
+  }
+  refreshServiceState();
+  paintMenu();
+  renderer_.setHudImage(hudImage_);
+  LOGI("mp host: creating room level=%s max=%d protected=%d", mpCreateLevel_.c_str(), mpCreateMax_,
+       mpCreatePassword_.empty() ? 0 : 1);
+}
+
+void EngineHost::hostSendFrame(const std::string& pubkey, uint16_t type,
+                               const std::vector<uint8_t>& payload) {
+  const std::vector<uint8_t> frame = ie::proto::encodeFrame(type, payload.data(), payload.size(), true);
+  ieandroid::mpHostSend(pubkey, frame);
+}
+
+void EngineHost::hostSendError(const std::string& pubkey, const std::string& message) {
+  ie::proto::Writer w;
+  w.str(message);
+  hostSendFrame(pubkey, ie::proto::Error, std::vector<uint8_t>(w.data().begin(), w.data().end()));
+}
+
+void EngineHost::hostReleaseShip(HostGuest& g) {
+  ie::SpaceShip* ship = g.ship;
+  if (!ship) return;
+  ship->intelligence.reset();
+  if (!g.spawned && g.savedIntelligence) {
+    ship->intelligence = std::move(g.savedIntelligence);
+    ship->isPlayer = false;
+  } else if (g.spawned && ship->team) {
+    auto& objs = ship->team->objects;
+    objs.erase(std::remove(objs.begin(), objs.end(), ship), objs.end());
+    if (game_) game_->map.removeObject(ship);
+  }
+  g.ship = nullptr;
+  g.savedIntelligence.reset();
+  g.view.ship = nullptr;
+}
+
+void EngineHost::hostHandleJoin(HostGuest& g, const std::vector<uint8_t>& payload) {
+  if (!game_ || !hostStream_) return;
+  if (g.joined) { hostSendError(g.pubkey, "already joined"); return; }
+  ie::proto::Reader r(payload.data(), payload.size());
+  std::string levelKey;
+  uint8_t flags = 0;
+  float distance = 0;
+  uint8_t axisXb = 0, axisYb = 0;
+  try {
+    levelKey = r.str();
+    flags = r.u8();
+    distance = r.f32();
+    axisXb = r.u8();
+    axisYb = r.u8();
+  } catch (...) {
+    hostSendError(g.pubkey, "bad Join frame");
+    return;
+  }
+  (void)flags; (void)distance;
+  if (!levelKey.empty() && levelKey != game_->levelKey) {
+    hostSendError(g.pubkey, "room is playing " + game_->levelKey);
+    return;
+  }
+  std::string teamName = g.team;
+  for (const auto& pl : mpPlayers_) {
+    if (pl.pubkey == g.pubkey) { teamName = pl.team; break; }
+  }
+  if (teamName.empty()) teamName = mpTeams_.empty() ? "team1" : mpTeams_[0];
+  ie::Team* team = game_->team(teamName);
+  if (!team) team = game_->team("team1");
+  if (!team && game_->selected) team = game_->selected->team;
+  if (!team && !game_->teams.empty()) team = game_->teams.begin()->second.get();
+  if (!team) { hostSendError(g.pubkey, "no team available"); return; }
+
+  std::vector<ie::SpaceShip*> taken;
+  for (const auto& kv : hostGuests_) if (kv.second.ship) taken.push_back(kv.second.ship);
+  auto isTaken = [&](ie::SpaceShip* s) {
+    return std::find(taken.begin(), taken.end(), s) != taken.end();
+  };
+  ie::SpaceShip* ship = nullptr;
+  for (ie::SpaceObject* obj : team->objects) {
+    auto* cand = dynamic_cast<ie::SpaceShip*>(obj);
+    if (!cand || !cand->active || cand->isPlayer || cand == game_->selected || isTaken(cand)) continue;
+    if (!cand->intelligence) continue;
+    g.savedIntelligence = std::move(cand->intelligence);
+    cand->intelligence = ie::makeHILocal(*game_, cand, &g.input, axisXb != 0, axisYb != 0);
+    cand->isPlayer = true;
+    ship = cand;
+    g.spawned = false;
+    break;
+  }
+  if (!ship) {
+    ie::SpaceShip* host = game_->selected;
+    if (!host) { hostSendError(g.pubkey, "no ship available"); return; }
+    ie::Vec3 pos = ie::vadd(host->pos, ie::vadd(ie::vscale(host->side, 14.0f),
+                                                ie::vscale(host->dir, -6.0f)));
+    pos.y += 2;
+    if (team->base) {
+      pos = team->base->pos;
+      pos.x += 24.0f;
+      pos.y += 6.0f;
+    }
+    std::unique_ptr<ie::Life> life;
+    if (auto* l3 = dynamic_cast<ie::Life3*>(host->life.get())) {
+      life = std::make_unique<ie::Life3>(l3->maxLeft(), l3->maxCenter(), l3->maxRight());
+    } else if (auto* l1 = dynamic_cast<ie::Life1*>(host->life.get())) {
+      life = std::make_unique<ie::Life1>(l1->maxCenter());
+    } else {
+      life = std::make_unique<ie::Life1>(100);
+    }
+    auto* created = new ie::SpaceShip(host->physics, *game_, team, pos, host->model,
+                                      std::move(life), host->shieldModel);
+    game_->own(created);
+    created->rot = host->rot;
+    created->isPlayer = true;
+    created->intelligence = ie::makeHILocal(*game_, created, &g.input, axisXb != 0, axisYb != 0);
+    created->update();
+    ship = created;
+    g.spawned = true;
+  }
+  if (!ship) { hostSendError(g.pubkey, "no ship available"); return; }
+  g.ship = ship;
+  g.joined = true;
+  g.lastInputMs = hostNowMs();
+  g.inputNitro = false;
+  hostStream_->bindPlayer(g.view, ship);
+  hostSendFrame(g.pubkey, ie::proto::Scene, hostStream_->scene(g.view));
+  hostSendFrame(g.pubkey, ie::proto::Snapshot, hostStream_->snapshot(g.view));
+  ie::TickEvents empty;
+  const std::vector<uint8_t> ev = hostStream_->events(g.view, empty);
+  if (!ev.empty()) hostSendFrame(g.pubkey, ie::proto::Events, ev);
+  hostSendFrame(g.pubkey, ie::proto::Hud, hostStream_->hud(g.view));
+  LOGI("mp host: guest %s (%s) joined as ship %u", g.pubkey.c_str(), g.name.c_str(), g.view.shipId);
+}
+
+void EngineHost::processHostFrames() {
+  if (!mpHostingMatch_ || !game_ || !hostStream_) return;
+  const int64_t now = hostNowMs();
+  for (auto& kv : hostGuests_) {
+    HostGuest& g = kv.second;
+    if (!g.joined || !g.ship) continue;
+    if (now - g.lastInputMs > 1200) g.input = ie::PlayerInput{};
+    if (g.inputNitro && g.ship->active) g.ship->launchNitro(1000.0f / 30.0f);
+  }
+  std::string js;
+  int guard = 0;
+  while (guard++ < 128 && ieandroid::mpHostPollFrame(&js)) {
+    try {
+      const ie::Json j = ie::Json::parse(js);
+      const std::string from = j["from"].asString();
+      if (from.empty()) continue;
+      std::vector<uint8_t> bytes;
+      if (!decodeBase64(j["data"].asString(), &bytes) || bytes.size() < ie::proto::HEADER_SIZE) continue;
+      ie::proto::DecodedFrame df = ie::proto::decodeFrame(bytes.data(), bytes.size());
+      auto it = hostGuests_.find(from);
+      if (it == hostGuests_.end()) {
+        HostGuest g;
+        g.pubkey = from;
+        g.name = from.substr(0, 8);
+        g.team = mpTeams_.empty() ? "team1" : mpTeams_[0];
+        for (const auto& pl : mpPlayers_) {
+          if (pl.pubkey == from) { g.name = pl.name; g.team = pl.team; break; }
+        }
+        it = hostGuests_.emplace(from, std::move(g)).first;
+      }
+      HostGuest& g = it->second;
+      switch (df.type) {
+        case ie::proto::Join:
+          hostHandleJoin(g, df.payload);
+          break;
+        case ie::proto::Input: {
+          if (!g.joined) break;
+          ie::proto::Reader r(df.payload.data(), df.payload.size());
+          g.input.stickX = r.f32();
+          g.input.stickY = r.f32();
+          g.input.throttle = r.f32();
+          const uint8_t bits = r.u8();
+          g.input.fire = (bits & 0x01) != 0;
+          g.input.homing = (bits & 0x02) != 0;
+          g.input.nitro = (bits & 0x04) != 0;
+          g.inputNitro = g.input.nitro;
+          g.lastInputMs = now;
+          break;
+        }
+        case ie::proto::Ping: {
+          ie::proto::Reader r(df.payload.data(), df.payload.size());
+          const uint32_t echo = r.u32();
+          ie::proto::Writer w;
+          w.u32(echo);
+          w.u32(static_cast<uint32_t>(now & 0xffffffff));
+          hostSendFrame(from, ie::proto::Pong,
+                        std::vector<uint8_t>(w.data().begin(), w.data().end()));
+          break;
+        }
+        case ie::proto::Leave: {
+          hostReleaseShip(g);
+          hostGuests_.erase(it);
+          return;
+        }
+        default: break;
+      }
+    } catch (const std::exception& e) {
+      LOGI("mp host frame error: %s", e.what());
+    }
+  }
+}
+
+void EngineHost::hostStreamStep() {
+  if (!mpHostingMatch_ || !hostStream_ || !game_) return;
+  for (auto& kv : hostGuests_) {
+    HostGuest& g = kv.second;
+    if (!g.joined) continue;
+    hostSendFrame(g.pubkey, ie::proto::Snapshot, hostStream_->snapshot(g.view));
+    const std::vector<uint8_t> ev = hostStream_->events(g.view, hostTickEvents_);
+    if (!ev.empty()) hostSendFrame(g.pubkey, ie::proto::Events, ev);
+    hostSendFrame(g.pubkey, ie::proto::Hud, hostStream_->hud(g.view));
+  }
+  hostTickEvents_ = ie::TickEvents{};
+  if (game_->finished && !mpHostResultSent_) {
+    mpHostResultSent_ = true;
+    const std::vector<uint8_t> res = hostStream_->result();
+    for (auto& kv : hostGuests_) {
+      if (kv.second.joined) hostSendFrame(kv.second.pubkey, ie::proto::Result, res);
+    }
+  }
+  hostStream_->advanceTick();
+}
+
+void EngineHost::endHostMatch(bool sendResult, bool closeRoom) {
+  if (!mpHostingMatch_) return;
+  if (sendResult && hostStream_ && !mpHostResultSent_) {
+    mpHostResultSent_ = true;
+    const std::vector<uint8_t> res = hostStream_->result();
+    for (auto& kv : hostGuests_) {
+      if (kv.second.joined) hostSendFrame(kv.second.pubkey, ie::proto::Result, res);
+    }
+  }
+  if (game_) game_->hooks = nullptr;
+  hostStream_.reset();
+  hostGuests_.clear();
+  hostHooks_ = ie::PlayerHooks{};
+  hostTickEvents_ = ie::TickEvents{};
+  mpHostingMatch_ = false;
+  mpMatchStarted_ = false;
+  if (closeRoom) {
+    ieandroid::mpLeave();
+    mpInRoom_ = false;
+    mpConnected_ = false;
+  }
+  LOGI("mp host: match ended");
+}
+
+void EngineHost::startHostMatch() {
+  if (!mpInRoom_ || !mpHost_ || mpHostingMatch_) return;
+  if (!ieandroid::mpHostStart()) {
+    refreshServiceState();
+    paintMenu();
+    renderer_.setHudImage(hudImage_);
+    return;
+  }
+  std::string lvl = mpRoomLevel_.empty() ? mpCreateLevel_ : mpRoomLevel_;
+  if (!levels_.get(lvl)) lvl = netLevel_;
+  mpInRoom_ = false;
+  mpMatchStarted_ = true;
+  applyHostRoster_ = true;
+  briefingLevel_ = lvl;
+  startLevel(lvl, false);
+  applyHostRoster_ = false;
+  if (!game_) { endHostMatch(false, true); return; }
+  if (!mpPlayers_.empty() && game_->selected) {
+    std::string hostTeam;
+    for (const auto& pl : mpPlayers_) if (pl.host) { hostTeam = pl.team; break; }
+    if (hostTeam.empty()) hostTeam = mpTeams_.empty() ? "team1" : mpTeams_[0];
+    ie::Team* team = game_->team(hostTeam);
+    ie::SpaceShip* ship = game_->selected;
+    if (team && ship->team && team != ship->team) {
+      auto& oldObjs = ship->team->objects;
+      oldObjs.erase(std::remove(oldObjs.begin(), oldObjs.end(), ship), oldObjs.end());
+      ship->team = team;
+      team->objects.push_back(ship);
+      if (team->base) {
+        ship->pos = team->base->pos;
+        ship->pos.x += 24.0f;
+        ship->pos.y += 6.0f;
+        ship->vel = ie::v3(0, 0, 0);
+        ship->update();
+      }
+    }
+  }
+  hostGuests_.clear();
+  hostTickEvents_ = ie::TickEvents{};
+  mpHostResultSent_ = false;
+  hostStream_ = std::make_unique<ie::MatchStream>(*game_, &models_);
+  auto findGuest = [this](const ie::SpaceObject* ship) -> HostGuest* {
+    if (!ship) return nullptr;
+    for (auto& kv : hostGuests_) if (kv.second.ship == ship) return &kv.second;
+    return nullptr;
+  };
+  hostHooks_.shipSfx = [this, findGuest](ie::SpaceObject* ship, const std::string& name,
+                                         float volume, float pan) {
+    if (HostGuest* g = findGuest(ship)) {
+      g->view.sfx.push_back(ie::SfxEvent{name, volume, pan});
+    } else if (game_ && ship == game_->selected) {
+      game_->sfx.push_back(ie::SfxEvent{name, volume, pan});
+    }
+  };
+  hostHooks_.shipNotification = [this, findGuest](ie::SpaceObject* ship, const std::string& field) {
+    if (HostGuest* g = findGuest(ship)) g->view.voices.push_back(field);
+    else if (game_ && (ship == game_->selected || !game_->selected)) game_->setNotification(field);
+  };
+  hostHooks_.explosionSfx = [this, findGuest](ie::SpaceObject* obj) {
+    if (!game_) return;
+    auto emit = [&](ie::SpaceShip* viewer, ie::PlayerView* view, bool local) {
+      if (!viewer || viewer == obj || !viewer->active) return;
+      const ie::Vec3 v = ie::vsub(obj->pos, viewer->pos);
+      const float dist = ie::vlen(v) == 0 ? 1.0f : ie::vlen(v);
+      const float vol = clampf(1.0f - dist / std::max(1.0f, game_->playerDistance), 0.0f, 1.0f);
+      if (vol <= 0) return;
+      const char* name = dynamic_cast<ie::Ark*>(obj) ? "addonSound"
+                          : dist < game_->playerDistance / 2 ? "closeExplosion"
+                                                              : "farExplosion";
+      const float pan = clampf(-8.0f * (viewer->side.x * v.x + viewer->side.y * v.y +
+                                        viewer->side.z * v.z) / dist, -1.0f, 1.0f);
+      if (local) game_->sfx.push_back(ie::SfxEvent{name, vol, pan});
+      else if (view) view->sfx.push_back(ie::SfxEvent{name, vol, pan});
+    };
+    if (dynamic_cast<ie::Ark*>(obj) && game_->selected == obj) {
+      game_->sfx.push_back(ie::SfxEvent{"addonSound", 1.0f, 0.0f});
+    }
+    emit(game_->selected, nullptr, true);
+    for (auto& kv : hostGuests_) {
+      HostGuest& g = kv.second;
+      if (g.joined) emit(g.ship, &g.view, false);
+    }
+  };
+  game_->hooks = &hostHooks_;
+  mpHostingMatch_ = true;
+  LOGI("mp host: match started level=%s", lvl.c_str());
+}
+
+void EngineHost::handleMpRoomTick() {
+  if (!mpInRoom_) return;
+  if (!mpConnected_ || mpMatchStarted_) return;
+  if (!(mpPhase_ == "playing" || mpSrv_)) return;
+  if (netJoining_ || netActive_ || netSceneReady_) return;
+  // Guest follow-the-host PLAY (or dedicated-server immediate join): the
+  // data channel is already open and authenticated; just send Join and wait
+  // for the host's Scene frame.
+  mpMatchStarted_ = true;
+  if (!mpRoomLevel_.empty()) netLevel_ = mpRoomLevel_;
+  netJoining_ = true;
+  netJoinSent_ = false;
+  netOpen_ = true;
+  netOpenSeen_ = false;
+  netSceneReady_ = false;
+  netFinished_ = false;
+  netResultShown_ = false;
+  netError_.clear();
+  netStatus_ = "joining\xE2\x80\xA6";
+  netJoinTimer_ = 0.0;
+  netInputTimer_ = 0.0;
+  netPingTimer_ = 0.0;
+  netPingId_ = 1;
+  LOGI("mp: match starting level=%s", netLevel_.c_str());
+}
+
+// ============================================================================
 // Native multiplayer client for the shared C++17 authoritative server. The
 // Kotlin adapter only carries the WebSocket binary frames; protocol decoding,
 // the synthetic render world, HUD mapping and input encoding live here so the
@@ -2450,6 +3193,8 @@ void EngineHost::stopNetGame(bool sendLeave) {
   netHasOutside_ = netHasRespawn_ = false;
   netMissileWarn_ = netLockOn_ = false;
   netStatus_ = "idle";
+  mpInRoom_ = false;
+  mpMatchStarted_ = false;
 }
 
 void EngineHost::netApplyScene(const std::vector<uint8_t>& payload) {
@@ -2988,11 +3733,21 @@ void EngineHost::tick(float dtSeconds) {
       return;
     }
   }
+  if (screen_ == UiScreen::Room) {
+    handleMpRoomTick();
+    if (netActive_ || netJoining_) {
+      updateNet(dtSeconds);
+    } else {
+      gameTime_ += dtSeconds;
+    }
+    return;
+  }
   if (netActive_ || netJoining_) {
     updateNet(dtSeconds);
     return;
   }
   if (screen_ == UiScreen::Paused || gameFrozen_) return;
+  if (mpHostingMatch_) processHostFrames();
   if (screen_ == UiScreen::Game) {
     auto padAxis = [](float v) {
       const float dz = 0.15f;
@@ -3028,18 +3783,34 @@ void EngineHost::tick(float dtSeconds) {
   int steps = 0;
   bool finishedNow = false;
   while (accumulator_ >= step && steps < 4) {
+    const bool hostStep = mpHostingMatch_ && hostStream_ != nullptr;
+    if (hostStep) processHostFrames();
     game_->update(static_cast<float>(step * 1000.0));
     if (game_ && game_->gameType == ie::GameType::BACK && screen_ != UiScreen::Game)
       spinBackdropObjects(*game_, static_cast<float>(step * 1000.0));
+    if (hostStep) {
+      hostTickEvents_.voices = game_->voices;
+      hostTickEvents_.sfx = game_->sfx;
+      hostTickEvents_.explosions = game_->explosions;
+    }
     if (screen_ == UiScreen::Game) {
-      if (game_->finished && game_->resultSet) { finishedNow = true; break; }
+      if (game_->finished && game_->resultSet) {
+        if (hostStep) hostStreamStep();
+        finishedNow = true;
+        break;
+      }
       captureGhost();
       consumeGameEvents();
     }
+    if (hostStep) hostStreamStep();
     accumulator_ -= step;
     ++steps;
   }
   if (finishedNow) {
+    if (mpHostingMatch_) {
+      ieandroid::mpHostSettle(game_->resultWon, game_->resultReward == "Draw");
+      endHostMatch(true, true);
+    }
     resultWon_ = game_->resultWon;
     resultReward_ = game_->resultReward;
     resultMessage_ = game_->resultMessage;
@@ -4323,6 +5094,7 @@ void EngineHost::paintMenu() {
     case UiScreen::Social: crumbs = {"MAIN MENU", "SOCIAL"}; break;
     case UiScreen::Shop: crumbs = {"MAIN MENU", "HANGAR", "SHOP"}; break;
     case UiScreen::Multiplayer: crumbs = {"MAIN MENU", "MULTIPLAYER"}; break;
+    case UiScreen::Room: crumbs = {"MAIN MENU", "MULTIPLAYER", mpRoomTitle_.empty() ? "ROOM" : mpRoomTitle_}; break;
     default: crumbs = {"MAIN MENU"}; break;
   }
 
@@ -5130,8 +5902,16 @@ void EngineHost::paintMenu() {
       textMid("server over the binary WebSocket game protocol (30 Hz", leftX + 20, ly, 12, 255, 255, 255, 153, 0, false, false); ly += 18;
       textMid("snapshots, Hud, Events, Result). On the Android emulator", leftX + 20, ly, 12, 255, 255, 255, 153, 0, false, false); ly += 18;
       textMid("use ws://10.0.2.2:8091/game; on a device use your host IP.", leftX + 20, ly, 12, 255, 255, 255, 153, 0, false, false); ly += 22;
-      textMid("Nostr-announced browser-hosted rooms still use WebRTC;", leftX + 20, ly, 12, 255, 255, 255, 153, 0, false, false); ly += 18;
-      textMid("they are listed on the right and joinable from Web.", leftX + 20, ly, 12, 255, 255, 255, 153, 0, false, false);
+      textMid("Public Nostr rooms on the right join over native WebRTC", leftX + 20, ly, 12, 255, 255, 255, 153, 0, false, false); ly += 18;
+      textMid("(libdatachannel + mbedTLS): waiting room, chat, voice, bets.", leftX + 20, ly, 12, 255, 255, 255, 153, 0, false, false);
+      ly += 30;
+      textMid("CREATE WEBRTC ROOM", leftX + 20, ly, 15, accent[0], accent[1], accent[2], 255, 0, false, true);
+      ly += 20;
+      rowButton("room-level", "Level", mpCreateLevel_, leftX + 20, ly, leftW - 40, 34); ly += 40;
+      rowButton("room-max", "Room size", std::to_string(mpCreateMax_) + " pilots", leftX + 20, ly, leftW - 40, 34); ly += 40;
+      rowButton("room-pass", "Password", mpCreatePassword_.empty() ? "open room" : "protected (tap to change)",
+                leftX + 20, ly, leftW - 40, 34); ly += 40;
+      rowButton("room-create", "Host on this device", "CREATE ROOM", leftX + 20, ly, leftW - 40, 38); ly += 44;
       // Right: public rooms from Nostr.
       textMid("PUBLIC ROOMS", rightX + 20, colY + 22 + 4, 19, 255, 255, 255, 255, 0, false, true);
       float ry = colY + 22 + 34;
@@ -5151,12 +5931,17 @@ void EngineHost::paintMenu() {
           if (r.protectedRoom) tag += " \xC2\xB7 LOCKED";
           textMid(tag, rightX + 20, ry, 11, 255, 200, 120, 235, 0, false, true);
           ry += 16;
-          textMid(r.title.substr(0, 42), rightX + 20, ry, 15, 255, 255, 255, 255, 0, false, true);
+          textMid(r.title.substr(0, 36), rightX + 20, ry, 15, 255, 255, 255, 255, 0, false, true);
           if (own) {
             p.fillRect(rightX + rightW - 80, ry - 14, 60, 28, 70, 18, 18, 120);
             p.strokeRect(rightX + rightW - 80, ry - 14, 60, 28, 255, 122, 82, 150);
             textMid("DELETE", rightX + rightW - 50, ry, 11, 255, 176, 160, 255, 1, false, true);
             addRegion("room-del:" + r.key, rightX + rightW - 80, ry - 14, 60, 28);
+          } else {
+            p.fillRect(rightX + rightW - 80, ry - 14, 60, 28, 18, 54, 58, 160);
+            p.strokeRect(rightX + rightW - 80, ry - 14, 60, 28, accent[0], accent[1], accent[2], 150);
+            textMid(r.protectedRoom ? "LOCK" : "JOIN", rightX + rightW - 50, ry, 11, accent[0], accent[1], accent[2], 255, 1, false, true);
+            addRegion("room-join:" + r.key, rightX + rightW - 80, ry - 14, 60, 28);
           }
           ry += 20;
           char sub[96];
@@ -5165,6 +5950,178 @@ void EngineHost::paintMenu() {
           ry += 24;
           ++shown;
         }
+      }
+      break;
+    }
+    case UiScreen::Room: {
+      if (mpHost_) {
+        primaryLabel = mpPhase_ == "playing" ? "STARTING" : "PLAY";
+        primaryId = "room-play";
+      } else {
+        primaryLabel = (mpPhase_ == "playing" && !mpSrv_) ? "STARTING" : "";
+        primaryId = "";
+      }
+      const float colY = 56, colH = 664;
+      const float leftX = 14, leftW = 520, rightX = 560, rightW = 546;
+      // Header.
+      const std::string heading = (mpProtected_ ? "LOCKED ROOM" : "ROOM");
+      textMid(heading + (mpRoomTitle_.empty() ? "" : "  \xC2\xB7  " + mpRoomTitle_.substr(0, 30)),
+              leftX + 10, colY + 22, 18, 255, 255, 255, 255, 0, false, true);
+      textMid(mpRoomLevel_, leftX + leftW, colY + 22, 13, accent[0], accent[1], accent[2], 230, 2, false, true);
+      std::string stat = !mpError_.empty() ? mpError_ : (!mpStatus_.empty() ? mpStatus_ : "waiting");
+      if (!mpPaused_ || mpPausedBy_.empty()) stat += "";
+      else stat += "  (paused: " + mpPausedBy_ + ")";
+      textMid(stat.substr(0, 88), leftX + 10, colY + 44, 12,
+              mpError_.empty() ? uint8_t(200) : uint8_t(255),
+              mpError_.empty() ? uint8_t(230) : uint8_t(160),
+              mpError_.empty() ? uint8_t(240) : uint8_t(120), 230, 0, false, false);
+
+      // Players list.
+      p.fillRect(leftX, colY + 58, leftW, 360, 8, 13, 22, 150);
+      p.strokeRect(leftX, colY + 58, leftW, 360, accent[0], accent[1], accent[2], 55);
+      textMid("PLAYERS  " + std::to_string(mpPlayers_.size()) + "/" + std::to_string(mpMaxPlayers_),
+              leftX + 14, colY + 78, 13, 255, 255, 255, 220, 0, false, true);
+      float py = colY + 98;
+      if (mpPlayers_.empty()) {
+        textMid(mpError_.empty() ? "connecting to room\xE2\x80\xA6" : "no roster",
+                leftX + 14, py + 6, 13, 255, 255, 255, 150, 0, false, false);
+        py += 24;
+      }
+      for (size_t i = 0; i < mpPlayers_.size() && i < 8; ++i) {
+        const auto& pl = mpPlayers_[i];
+        const bool me = static_cast<int>(i) == mpMeIndex_;
+        if (me) {
+          p.fillRect(leftX + 6, py - 14, leftW - 12, 34, accent[0], accent[1], accent[2], 26);
+          p.strokeRect(leftX + 6, py - 14, leftW - 12, 34, accent[0], accent[1], accent[2], 90);
+        }
+        std::string nm = pl.name.substr(0, 16);
+        if (pl.host) nm += "  [HOST]";
+        if (pl.mic) nm += "  [MIC]";
+        if (pl.betAccepted && mpBetAmount_ > 0) nm += "  [BET]";
+        textMid(nm, leftX + 16, py, 14, 255, 255, 255, me ? 255 : 220, 0, false, true);
+        std::string teamLabel = pl.team.empty() ? "auto" : pl.team;
+        const bool canPickTeam = mpHost_ || me;
+        const float chipX = leftX + leftW - (mpHost_ && !pl.host ? 166.0f : 116.0f);
+        if (canPickTeam) {
+          p.fillRect(chipX, py - 12, 104, 24, 10, 14, 22, 210);
+          p.strokeRect(chipX, py - 12, 104, 24, accent[0], accent[1], accent[2], 130);
+          textMid(teamLabel + "  \xE2\x96\xBE", chipX + 52, py, 12, accent[0], accent[1], accent[2], 255, 1, false, true);
+          addRegion("room-team:" + std::to_string(i), chipX, py - 12, 104, 24);
+        } else {
+          textMid(teamLabel, leftX + leftW - 14, py, 12, 255, 255, 255, 170, 2, false, false);
+        }
+        if (mpHost_ && !pl.host) {
+          const float kx = leftX + leftW - 58;
+          p.fillRect(kx, py - 12, 46, 24, 64, 18, 18, 140);
+          p.strokeRect(kx, py - 12, 46, 24, 255, 122, 82, 150);
+          textMid("KICK", kx + 23, py, 10, 255, 176, 160, 255, 1, false, true);
+          addRegion("room-kick:" + std::to_string(i), kx, py - 12, 46, 24);
+        }
+        py += 38;
+      }
+      // Bots list (host edits the same roster the match applies on PLAY).
+      if (!mpBots_.empty() || mpHost_) {
+        py += 2;
+        textMid("BOTS", leftX + 14, py + 4, 11, 255, 255, 255, 150, 0, false, true);
+        if (mpHost_) {
+          p.fillRect(leftX + leftW - 104, py - 7, 90, 22, 10, 18, 24, 190);
+          p.strokeRect(leftX + leftW - 104, py - 7, 90, 22, accent[0], accent[1], accent[2], 110);
+          textMid("+ ADD BOT", leftX + leftW - 59, py + 4, 10, accent[0], accent[1], accent[2], 240, 1, false, true);
+          addRegion("room-bot-add", leftX + leftW - 104, py - 7, 90, 22);
+        }
+        py += 18;
+        for (size_t i = 0; i < mpBots_.size() && py < colY + 398 && i < 7; ++i) {
+          const auto& bot = mpBots_[i];
+          textMid(bot.name.substr(0, 12), leftX + 18, py, 11, 255, 255, 255, 190, 0, false, true);
+          if (mpHost_) {
+            const float teamX = leftX + 108, aiX = leftX + 190, aiW = leftW - 190 - 76;
+            p.fillRect(teamX, py - 9, 76, 18, 10, 14, 22, 190);
+            p.strokeRect(teamX, py - 9, 76, 18, accent[0], accent[1], accent[2], 90);
+            textMid(bot.team.empty() ? "team1" : bot.team, teamX + 38, py, 10, accent[0], accent[1], accent[2], 230, 1, false, true);
+            addRegion("room-bot-team:" + std::to_string(i), teamX, py - 9, 76, 18);
+            p.fillRect(aiX, py - 9, aiW, 18, 10, 14, 22, 190);
+            p.strokeRect(aiX, py - 9, aiW, 18, accent[0], accent[1], accent[2], 90);
+            textMid(bot.ai.substr(0, 18), aiX + aiW * 0.5f, py, 10, accent[0], accent[1], accent[2], 230, 1, false, true);
+            addRegion("room-bot-ai:" + std::to_string(i), aiX, py - 9, aiW, 18);
+            const float rx = leftX + leftW - 34;
+            p.fillRect(rx, py - 9, 24, 18, 64, 18, 18, 150);
+            p.strokeRect(rx, py - 9, 24, 18, 255, 122, 82, 140);
+            textMid("\xC3\x97", rx + 12, py, 11, 255, 176, 160, 255, 1, false, true);
+            addRegion("room-bot-remove:" + std::to_string(i), rx, py - 9, 24, 18);
+          } else {
+            char line[128];
+            std::snprintf(line, sizeof(line), "\xC2\xB7 %s \xC2\xB7 %s",
+                          bot.team.empty() ? "team1" : bot.team.c_str(),
+                          bot.ai.empty() ? "AIGoRandomOffensive" : bot.ai.c_str());
+            textMid(line, leftX + 106, py, 11, 255, 255, 255, 160, 0, false, false);
+          }
+          py += 20;
+        }
+      }
+      // Bet control.
+      {
+        const float by = colY + colH - 68;
+        std::string bl = mpBetAmount_ > 0 ? ("BET \xC2\xB7 " + std::to_string(mpBetAmount_) + " sats") : "BET \xC2\xB7 OFF";
+        if (!mpHost_) {
+          bl = mpBetAmount_ <= 0 ? "NO BET" : (mpBetAccepted_ ? "BET ACCEPTED" : "ACCEPT BET");
+        }
+        p.fillRect(leftX + 10, by, leftW - 20, 32, 10, 14, 22, 200);
+        p.strokeRect(leftX + 10, by, leftW - 20, 32, accent[0], accent[1], accent[2], 120);
+        textMid(bl, leftX + leftW * 0.5f, by + 16, 13, accent[0], accent[1], accent[2], 255, 1, false, true);
+        addRegion("room-bet", leftX + 10, by, leftW - 20, 32);
+        const std::string hint = !mpBetError_.empty() ? mpBetError_
+            : (mpHost_ ? "host sets the bet stake" : (mpBetAmount_ > 0 ? "tap to accept the stakes" : "host may set a bet"));
+        textMid(hint.substr(0, 64), leftX + 14, by - 14, 11,
+                mpBetError_.empty() ? uint8_t(255) : uint8_t(255),
+                mpBetError_.empty() ? uint8_t(255) : uint8_t(140),
+                mpBetError_.empty() ? uint8_t(255) : uint8_t(110), 170, 0, false, false);
+      }
+      // Chat panel.
+      p.fillRect(rightX, colY + 58, rightW, 520, 8, 13, 22, 150);
+      p.strokeRect(rightX, colY + 58, rightW, 520, accent[0], accent[1], accent[2], 55);
+      textMid("CHAT", rightX + 14, colY + 78, 13, 255, 255, 255, 220, 0, false, true);
+      float cy = colY + 100;
+      int shownLines = 0;
+      const int maxLines = 24;
+      // Build wrapped lines from the tail so recent chat stays visible.
+      std::vector<std::pair<std::string, bool>> lines;
+      for (const auto& c : mpChat_) {
+        std::string full = c.system ? c.text : (c.from + ": " + c.text);
+        std::string cur;
+        for (size_t k = 0; k < full.size(); ++k) {
+          char ch = full[k];
+          cur.push_back(ch == '\n' ? ' ' : ch);
+          if (cur.size() >= 62) { lines.push_back({cur, c.system}); cur.clear(); }
+        }
+        if (!cur.empty()) lines.push_back({cur, c.system});
+        if (lines.size() > 200) lines.erase(lines.begin(), lines.begin() + (lines.size() - 200));
+      }
+      const int first = std::max(0, static_cast<int>(lines.size()) - maxLines);
+      for (int i = first; i < static_cast<int>(lines.size()) && shownLines < maxLines; ++i, ++shownLines) {
+        const auto& ln = lines[static_cast<size_t>(i)];
+        textMid(ln.first, rightX + 16, cy, 12, 255, 255, 255, ln.second ? uint8_t(120) : uint8_t(225), 0, false, !ln.second);
+        cy += 18;
+      }
+      if (lines.empty()) {
+        textMid("room chat is shared with every pilot", rightX + 16, cy, 12, 255, 255, 255, 120, 0, false, false);
+      }
+      // Chat send + mic controls.
+      {
+        const float sy = colY + colH - 82;
+        p.fillRect(rightX + 8, sy, 210, 34, 10, 14, 22, 200);
+        p.strokeRect(rightX + 8, sy, 210, 34, accent[0], accent[1], accent[2], 120);
+        textMid("SEND MESSAGE", rightX + 113, sy + 17, 13, accent[0], accent[1], accent[2], 255, 1, false, true);
+        addRegion("room-chat", rightX + 8, sy, 210, 34);
+        const float my = colY + colH - 40;
+        p.fillRect(rightX + 8, my, 150, 30, mpMicOn_ ? 22 : 10, mpMicOn_ ? 60 : 14, mpMicOn_ ? 56 : 22, 200);
+        p.strokeRect(rightX + 8, my, 150, 30, accent[0], accent[1], accent[2], 130);
+        textMid(mpMicOn_ ? "MIC ON" : "MIC OFF", rightX + 83, my + 15, 12, accent[0], accent[1], accent[2], 255, 1, false, true);
+        addRegion("room-mic", rightX + 8, my, 150, 30);
+        const float mx = rightX + 174, mw = rightW - 190;
+        p.fillRect(mx, my + 9, mw, 8, 255, 255, 255, 36);
+        const float lvl = std::max(0.0f, std::min(1.0f, mpMicLevel_));
+        if (mpMicOn_ && lvl > 0.001f) p.fillRect(mx, my + 9, mw * lvl, 8, accent[0], accent[1], accent[2], 230);
+        textMid(mpMicOn_ ? "voice live (WebRTC PCM)" : "tap to talk", mx, my + 26, 10, 255, 255, 255, 150, 0, false, false);
       }
       break;
     }

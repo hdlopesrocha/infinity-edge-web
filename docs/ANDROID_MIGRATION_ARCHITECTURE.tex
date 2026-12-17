@@ -442,11 +442,18 @@ GhostData format, rendered at 50\% alpha; the Social screen edits/persists the
 Nostr relay list and requests receive invoices, and Settings can copy a custom
 soundtrack via Android DocumentsUI (AudioEngine reloads it). The launcher icon
 uses adaptive + legacy mipmap resources generated from the shared ship
-artwork. Browser-hosted WebRTC rooms are listed from Nostr but not
-joinable natively, VR has a gyro stereo split-view path with per-eye HUD and
-touch mapping (no WebXR/OpenXR headset session), and live wallet/shop payments
-and physical-device/audio checks remain untested;
-these gaps are listed honestly in \code{docs/PLATFORM\_PARITY.md}.
+artwork. Native WebRTC multiplayer (libdatachannel + mbedTLS via JNI,
+\code{MpClient}/\code{MpCrypto}/\code{MpProtocol}) supports both guest join
+(open/password browser-hosted rooms, waiting room, following PLAY) and native
+hosting (room create/publish/heartbeat, offer comments, NIP-04 answer/ICE,
+waiting-room chat/teams/bots/bets/mic, shared \code{ie::Game} + \code{MatchStream}
+streaming to guests); direct \code{ie-server} WebSocket join remains. Host
+back-to-lobby closes the room rather than keeping it alive, audible voice and
+physical-device LAN WebRTC without TURN are untested, VR has a gyro stereo
+split-view path with per-eye HUD and touch mapping (no WebXR/OpenXR headset
+session), and live wallet/shop/payout payments and physical-device/audio checks
+remain untested; these gaps are listed honestly in
+\code{docs/PLATFORM\_PARITY.md}.
 
 \section{Rendering optimization strategy}
 
@@ -577,7 +584,7 @@ WebGL2 feature gaps (compute/indirect/3D texture?) & Medium & Capability abstrac
 Vulkan capability fragmentation (float targets, ASTC, multiview, indirect) & High & Runtime feature/format queries; fallbacks RGBA8/CPU culling; device profiles from capabilities; test multiple GPUs.\\
 Tile-based GPU bandwidth/attachment overhead & High & Minimize targets/passes; reduced-res effects; load/store ops; profile GPU timers; quality profiles.\\
 Multiplayer compatibility/security regression & High & Freeze protocol; cross-platform e2e; shared crypto vectors; Keystore; no key logs; review cert/auth binding.\\
-Browser-hosted WebRTC from native (libdatachannel) interoperability & High & Validate libdatachannel data channel + SDP/ICE semantics with Web; reuse room cert/auth; fallback to dedicated server/WS tested first.\\
+Browser-hosted WebRTC from native (libdatachannel) interoperability & High & Completed 1.1.7: mbedTLS 3.6.8 + libdatachannel v0.23.2 (ReadCallback patch), guest/host rooms, cert/auth, password sealing, waiting room, shared MatchStream host streaming; emulator+Chrome verified.\\
 Asset pipeline / text decoding on native (PNG/JPG, JSON) & Medium & stb\_image or platform decode; asset validation/hashes; tests; later KTX2/ASTC.\\
 Android lifecycle/context loss & Medium & Separate CPU/GPU state; recreate swapchain/RHI; test pause/resume/background/rotation during game/loading/MP.\\
 Security: secrets in native storage & High & Keystore-backed encryption; audit identity/NWC/signing; no plaintext; input validation/rate limiting on host/server.\\

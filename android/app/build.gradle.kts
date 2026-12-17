@@ -6,6 +6,8 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+val webrtcDeps = layout.buildDirectory.dir("webrtc-deps")
+
 android {
     namespace = "com.infinityedge.game"
     compileSdk = 35
@@ -15,8 +17,8 @@ android {
         applicationId = "com.infinityedge.game"
         minSdk = 26
         targetSdk = 35
-        versionCode = 11
-        versionName = "1.1.6"
+        versionCode = 12
+        versionName = "1.1.7"
         val shopSeller = (System.getenv("VITE_IE_SHOP_LUD16") ?: "").replace("\"", "")
         buildConfigField("String", "SHOP_LUD16", "\"$shopSeller\"")
         ndk {
@@ -25,7 +27,10 @@ android {
         externalNativeBuild {
             cmake {
                 cppFlags += listOf("-std=c++17")
-                arguments += listOf("-DANDROID_STL=c++_static")
+                arguments += listOf(
+                    "-DANDROID_STL=c++_static",
+                    "-DIE_WEBRTC_DEPS=${webrtcDeps.get().asFile.absolutePath}",
+                )
             }
         }
     }
@@ -71,6 +76,19 @@ val buildShaders by tasks.registering(Exec::class) {
     val outDir = layout.buildDirectory.dir("shader-out").get().asFile
     commandLine("node", "tools/shader-build.mjs", "--out", outDir.absolutePath)
     doFirst { outDir.deleteRecursively() }
+}
+
+val prepareWebRtcDeps by tasks.registering(Exec::class) {
+    commandLine(
+        "node",
+        rootProject.projectDir.resolve("../tools/prepare-android-webrtc.mjs").absolutePath,
+        webrtcDeps.get().asFile.absolutePath,
+    )
+}
+tasks.configureEach {
+    if (name.startsWith("configureCMake") || name.startsWith("buildCMake")) {
+        dependsOn(prepareWebRtcDeps)
+    }
 }
 
 val packageShaders by tasks.registering(Sync::class) {
