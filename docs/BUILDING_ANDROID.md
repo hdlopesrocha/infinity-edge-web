@@ -153,10 +153,11 @@ menus/HUD remain part of the engine rendering.
 
 - Validated on Android 15 x86_64 emulator with SwiftShader Vulkan only; no
   physical arm64 device test was run in this environment.
-- The full Web 6-stage post chain (motion blur, lens flare, real focus veil,
-  bloom/zoom blur) is not implemented natively; current compensating
-  approximations are documented in `docs/PLATFORM_PARITY.md` and
-  `docs/RENDERING_PERFORMANCE.md`.
+- Native post chain runs single-buffered (`kFramesInFlight=1`) to keep shared
+  offscreen targets race-free; double-buffered post targets, separate
+  sharp-ships overlay after zoom blur, and GPU timestamp instrumentation are
+  future optimizations. SwiftShader multi-pass emulator FPS is ~10-14 at
+  1280x640 (hardware GPU measurement pending).
 - Multiplayer (native WebSocket/WebRTC/Nostr, room auth, voice), Social
   (Nostr identity/DMs), Hangar/Aimbot, Shop and NWC Lightning wallet/Android
   Keystore are not implemented; those main-menu entries show an honest porting

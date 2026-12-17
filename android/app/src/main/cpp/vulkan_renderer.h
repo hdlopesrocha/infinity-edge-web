@@ -35,8 +35,8 @@ struct DrawModelParams {
 };
 
 /** Native Vulkan renderer consuming the shared SPIR-V shaders and shared
- * assets. One forward render pass initially (sky, models, UI); post chain and
- * instancing are tracked in docs/PLATFORM_PARITY.md. */
+ * assets. Six-stage offscreen pipeline (sky, models, billboards, blur, UI
+ * composite, final composite) matching the Web renderer. */
 class VulkanRenderer {
  public:
   VulkanRenderer();
@@ -56,6 +56,24 @@ class VulkanRenderer {
   bool preloadModel(const std::string& name, std::string* err = nullptr);
   bool hasModel(const std::string& name) const { return models_.count(name) > 0; }
   void preloadTexture(const std::string& pathOrKey) { ensureTexture(pathOrKey); }
+
+  struct PostSettings {
+    float flare = 0.45f;
+    float zoom = 0.0f;
+    float zoomCenterX = 0.5f;
+    float zoomCenterY = 0.5f;
+    bool hasFocus = false;
+    float focusRect[4] = {0.0f, 0.0f, 1.0f, 1.0f};  // top-left normalized
+    float focusTint[3] = {64 / 255.0f, 224 / 255.0f, 208 / 255.0f};
+    float focusFeather = 0.16f;
+    float focusStrength = 0.0f;
+    float focusBorderPx = 0.0f;
+  };
+  void setPostSettings(const PostSettings& settings) { post_ = settings; }
+  /** true: menus/pause/result painted into the Web-style UI FBO and mixed by
+   *  the final composite. false: live-game HUD drawn straight over the final
+   *  frame (matching Web's HudOverlay.draw after endFrame). */
+  void setUiOverlayMode(bool overlay) { uiOverlayMode_ = overlay; }
 
   void setCamera(const RenderCamera& cam, const float skyHsb[3], float nearPlane = 0.1f, float farPlane = 192.0f);
   void setTime(float seconds) { timeSeconds_ = seconds; }
@@ -131,6 +149,12 @@ class VulkanRenderer {
     uint32_t set = 1;
     uint32_t binding = 0;
   };
+  struct Target {
+    std::unique_ptr<Texture> tex;
+    VkFramebuffer fb = VK_NULL_HANDLE;
+    uint32_t w = 0;
+    uint32_t h = 0;
+  };
   struct PipelineInfo {
     std::string program;
     VkDescriptorSetLayout setLayouts[2] = {VK_NULL_HANDLE, VK_NULL_HANDLE};
@@ -171,6 +195,9 @@ class VulkanRenderer {
   bool createSwapchain(std::string* err);
   bool createRenderPass();
   bool createFramebuffers();
+  bool createRenderTarget(Target* out, uint32_t w, uint32_t h, VkRenderPass pass,
+                          VkImageView extraAttach, std::string* err);
+  void destroyTarget(Target* t);
   bool createPipelines(std::string* err);
   bool createFrames(std::string* err);
   void destroySwapchainResources();
@@ -181,7 +208,7 @@ class VulkanRenderer {
   bool createPipeline(const std::string& key, const std::string& program,
                       VkPipelineColorBlendAttachmentState blend, bool depthTest,
                       bool depthWrite, VkCullModeFlags cull, VertexLayout layout,
-                      std::string* err);
+                      VkRenderPass renderPass, std::string* err);
 
   // resources
   bool createBuffer(VkDeviceSize size, VkBufferUsageFlags usage, VkMemoryPropertyFlags props,
@@ -211,6 +238,12 @@ class VulkanRenderer {
   void recordDraw(PipelineInfo* pipe, VkDescriptorSet set, const Mesh* mesh, uint32_t vertexCount, bool indexed);
   void recordDrawArrays(PipelineInfo* pipe, VkDescriptorSet set, const Buffer& vb, VkDeviceSize offset,
                         uint32_t count);
+  void endActivePass();
+  void ensureScenePass();
+  void ensureBbPass();
+  bool runPostPass(const std::string& pipelineKey, VkFramebuffer fb, uint32_t w, uint32_t h,
+                   const std::vector<Texture*>& textures,
+                   const std::function<void(uint8_t* block, const PipelineInfo* pipe)>& writeUbo);
   bool allocDynamic(const void* data, VkDeviceSize bytes, VkDeviceSize* offset);
   bool createMeshFromArrays(const std::vector<float>& interleaved, const std::vector<uint32_t>& indices,
                             Mesh* out, std::string* err);
@@ -241,7 +274,16 @@ class VulkanRenderer {
   std::vector<VkImage> swapImages_;
   std::vector<VkImageView> swapViews_;
   VkRenderPass renderPass_ = VK_NULL_HANDLE;
+  VkRenderPass skyPass_ = VK_NULL_HANDLE;
+  VkRenderPass scenePass_ = VK_NULL_HANDLE;
+  VkRenderPass bbPass_ = VK_NULL_HANDLE;
+  VkRenderPass colorPass_ = VK_NULL_HANDLE;
   std::vector<VkFramebuffer> framebuffers_;
+  Target skyTarget_, sceneTarget_, bbTarget_;
+  Target brightTarget_, blurATarget_, blurBTarget_;
+  Target flareATarget_, flareBTarget_;
+  Target focusATarget_, focusBTarget_;
+  Target depthCopyTarget_;
   VkImage depthImage_ = VK_NULL_HANDLE;
   VkDeviceMemory depthMemory_ = VK_NULL_HANDLE;
   VkImageView depthView_ = VK_NULL_HANDLE;
@@ -255,16 +297,25 @@ class VulkanRenderer {
   std::unique_ptr<Texture> uiFrameTextures_[2];
   Buffer hudStaging_[2];
   ImageData pendingHud_;
+  uint64_t hudVersion_ = 0;
+  uint64_t uiFrameVersion_[2] = {0, 0};
+  uint8_t uiFrameOverlayMode_[2] = {0, 0};
+  bool uiOverlayMode_ = true;
   bool hudDirty_ = false;
   uint32_t hudWidth_ = 1024;
   uint32_t hudHeight_ = 512;
 
-  static constexpr uint32_t kFramesInFlight = 2;
+  static constexpr uint32_t kFramesInFlight = 1;
   Frame frames_[kFramesInFlight];
   uint32_t currentFrame_ = 0;
   uint32_t imageIndex_ = 0;
   bool frameActive_ = false;
   bool swapchainDirty_ = false;
+  enum class ActivePass { None, Sky, Scene, Bb };
+  ActivePass activePass_ = ActivePass::None;
+  bool scenePassDone_ = false;
+  bool bbPassDone_ = false;
+  PostSettings post_{};
 
   Buffer fullscreenVb_;
   Mesh plumeMesh_;

@@ -408,15 +408,20 @@ result and HUD are painted in C++ by a software Canvas2D-compatible painter
 menus and Noto Sans for the HUD from \code{shared/assets/fonts}) into a
 1024x512 RGBA texture and composited through the shared \code{ui\_quad}
 shader. The Vulkan renderer instantiates the shared lit/unlit/bbq/smoke/plume/
-glow/ui\_quad programs from the same SPIR-V pipeline as WebGL, drives the
-shared C++ \code{ie::Game} simulation (level lifecycle, countdown, TT/CTF/
-KOTS/SURV, pause, results, voice/SFX events), and maps the Web Control touch/
-keyboard layout into \code{PlayerInput}. Audio output is a platform adapter:
-Kotlin \code{AudioEngine} uses SoundPool for 25 MP3 cues and MediaPlayer for
-the looping soundtrack, called from C++ over JNI. The Web overlay FBO
-compositing response and Base double-pass translucency were mirrored to match
-Web screenshots; the full 6-stage post chain (offscreen targets, motion blur,
-lens flare, real focus veil, zoom blur) remains a tracked parity gap. Native
+glow/ui\_quad and post-chain programs (\code{post\_bright}, \code{post\_blur},
+\code{post\_focus\_scene}, \code{post\_composite}) from the same SPIR-V pipeline as WebGL,
+drives the shared C++ \code{ie::Game} simulation (level lifecycle, countdown,
+TT/CTF/KOTS/SURV, pause, results, voice/SFX events), and maps the Web Control
+touch/keyboard layout into \code{PlayerInput}. The six-stage post chain
+(sky/scene+depth/billboard targets, depth copy, half-res blur, lens-flare
+bright/blur, focus scene/blur, zoom-blur/flare/exposure-knee composite and UI
+mix) is ported with the same target sizes and pass order as Web
+\code{post.ts}; live-game HUD is straight-alpha composited after the final
+pass while menus use the Web UI FBO response. Offscreen targets are
+single-buffered (\code{kFramesInFlight=1}) with per-slot HUD texture versioning to
+eliminate flicker. Audio output is a platform adapter: Kotlin
+\code{AudioEngine} uses SoundPool for 25 MP3 cues and MediaPlayer for the
+looping soundtrack, called from C++ over JNI. Native
 WebSocket/WebRTC/Nostr multiplayer, social/hangar/shop/wallet + Android
 Keystore, gamepad/gyro and VR are not yet implemented and are listed honestly
 in \code{docs/PLATFORM\_PARITY.md}.

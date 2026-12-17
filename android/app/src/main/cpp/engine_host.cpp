@@ -316,38 +316,6 @@ class Painter {
     std::fill(img_.rgba.begin(), img_.rgba.end(), static_cast<uint8_t>(0));
   }
 
-  /** Overwrite raw texture pixels (pre-composite straight RGBA, outside the
-   *  logical design area, e.g. letterbox bars). */
-  void fillTextureRectRaw(int x0, int y0, int x1, int y1, uint8_t r, uint8_t g, uint8_t b, uint8_t a) {
-    x0 = std::max(0, x0); y0 = std::max(0, y0);
-    x1 = std::min(W_, x1); y1 = std::min(H_, y1);
-    for (int y = y0; y < y1; ++y) {
-      for (int x = x0; x < x1; ++x) {
-        uint8_t* p = img_.rgba.data() + (y * W_ + x) * 4;
-        p[0] = r; p[1] = g; p[2] = b; p[3] = a;
-      }
-    }
-  }
-
-  /** Tint letterbox bars like the Web focus veil (blurred/tinted world outside
-   *  the UI island). No-op when the logical design fills the texture. */
-  void paintFocusVeilBars(const float team[3]) {
-    const int left = static_cast<int>(std::floor(ox_));
-    const int right = W_ - left;
-    if (left <= 0 && right >= W_) return;
-    // Target straight RGBA so the Web-style overlay response
-    // scene*(1-a^2)+rgb*a^3 lands near the veiled teal look.
-    const float lum = 0.45f;
-    float tinted[3];
-    for (int i = 0; i < 3; ++i) tinted[i] = team[i] * (0.18f + lum * 1.45f);
-    const float mixk = 0.52f;
-    uint8_t cr = static_cast<uint8_t>(std::min(255.0f, (tinted[0] * mixk + 0.09f * (1 - mixk)) * 255.0f + 12));
-    uint8_t cg = static_cast<uint8_t>(std::min(255.0f, (tinted[1] * mixk + 0.27f * (1 - mixk)) * 255.0f + 22));
-    uint8_t cb = static_cast<uint8_t>(std::min(255.0f, (tinted[2] * mixk + 0.28f * (1 - mixk)) * 255.0f + 22));
-    if (left > 0) fillTextureRectRaw(0, 0, left, H_, cr, cg, cb, 191);
-    if (right < W_) fillTextureRectRaw(right, 0, W_, H_, cr, cg, cb, 191);
-  }
-
   /** Straight-alpha source-over (Canvas2D semantics); the GPU then composites
    *  the uploaded RGBA texture with SRC_ALPHA, ONE_MINUS_SRC_ALPHA. */
   void blendPixel(int x, int y, uint8_t r, uint8_t g, uint8_t b, uint8_t a) {
@@ -445,6 +413,47 @@ class Painter {
     const int y1 = static_cast<int>(std::ceil(oy_ + (y + h) * sy_));
     const float dw = std::max(1.0f, static_cast<float>(x1 - x0));
     const float dh = std::max(1.0f, static_cast<float>(y1 - y0));
+    // Enemy identification ring: flood-fill the transparent exterior from the
+    // image border and mark a 1px contour on alpha pixels (Web innerBorder).
+    // The old neighbor-alpha test misclassified interior transparent details as
+    // border, leaving icons as outlines only.
+    std::vector<uint8_t> ringMask;
+    if (border) {
+      const int sw = src.width, sh = src.height;
+      ringMask.assign(static_cast<size_t>(sw) * sh, 0);
+      std::vector<uint8_t> outside(static_cast<size_t>(sw) * sh, 0);
+      std::vector<int> queue;
+      queue.reserve(static_cast<size_t>(sw) * sh / 4 + 8);
+      auto push = [&](int px, int py) {
+        if (px < 0 || py < 0 || px >= sw || py >= sh) return;
+        const int idx = py * sw + px;
+        if (outside[idx] || src.rgba[static_cast<size_t>(idx) * 4 + 3] > 8) return;
+        outside[idx] = 1;
+        queue.push_back(idx);
+      };
+      for (int x = 0; x < sw; ++x) { push(x, 0); push(x, sh - 1); }
+      for (int y = 1; y < sh - 1; ++y) { push(0, y); push(sw - 1, y); }
+      for (size_t qi = 0; qi < queue.size(); ++qi) {
+        const int idx = queue[qi];
+        const int qx = idx % sw, qy = idx / sw;
+        push(qx - 1, qy); push(qx + 1, qy); push(qx, qy - 1); push(qx, qy + 1);
+      }
+      auto isOutside = [&](int px, int py) {
+        if (px < 0 || py < 0 || px >= sw || py >= sh) return true;
+        return outside[static_cast<size_t>(py) * sw + px] != 0;
+      };
+      for (int y = 0; y < sh; ++y) {
+        for (int x = 0; x < sw; ++x) {
+          const int idx = y * sw + x;
+          if (src.rgba[static_cast<size_t>(idx) * 4 + 3] <= 8) continue;
+          if (isOutside(x - 1, y) || isOutside(x + 1, y) || isOutside(x, y - 1) || isOutside(x, y + 1) ||
+              isOutside(x - 1, y - 1) || isOutside(x + 1, y - 1) || isOutside(x - 1, y + 1) ||
+              isOutside(x + 1, y + 1)) {
+            ringMask[idx] = 1;
+          }
+        }
+      }
+    }
     auto sample = [&](float u, float v, float out[4]) {
       const float fx = clampf(u, 0.0f, 1.0f) * (src.width - 1);
       const float fy = clampf(v, 0.0f, 1.0f) * (src.height - 1);
@@ -468,27 +477,27 @@ class Painter {
         const float v = ((py - y0) + 0.5f) / dh;
         float c[4];
         sample(u, v, c);
-        if (c[3] <= 0.5f) continue;
+        bool isRing = false;
+        if (!ringMask.empty()) {
+          const int sxi = std::min(src.width - 1, std::max(0, static_cast<int>(std::lround(clampf(u, 0.0f, 1.0f) * (src.width - 1)))));
+          const int syj = std::min(src.height - 1, std::max(0, static_cast<int>(std::lround(clampf(v, 0.0f, 1.0f) * (src.height - 1)))));
+          isRing = ringMask[static_cast<size_t>(syj) * src.width + sxi] != 0;
+        }
+        if (!isRing && c[3] <= 0.5f) continue;
         int r, g, b;
-        if (tint) {
+        if (isRing) {
+          r = static_cast<int>(clampf(border[0], 0, 1) * 255);
+          g = static_cast<int>(clampf(border[1], 0, 1) * 255);
+          b = static_cast<int>(clampf(border[2], 0, 1) * 255);
+        } else if (tint) {
           r = static_cast<int>(clampf(tint[0], 0, 1) * 255);
           g = static_cast<int>(clampf(tint[1], 0, 1) * 255);
           b = static_cast<int>(clampf(tint[2], 0, 1) * 255);
         } else {
           r = static_cast<int>(c[0]); g = static_cast<int>(c[1]); b = static_cast<int>(c[2]);
         }
-        if (border) {
-          float aR[4], aL[4], aU[4], aD[4];
-          const float du = 1.0f / dw, dv = 1.0f / dh;
-          sample(u + du, v, aR); sample(u - du, v, aL);
-          sample(u, v + dv, aU); sample(u, v - dv, aD);
-          if (aR[3] < 90 || aL[3] < 90 || aU[3] < 90 || aD[3] < 90) {
-            r = static_cast<int>(clampf(border[0], 0, 1) * 255);
-            g = static_cast<int>(clampf(border[1], 0, 1) * 255);
-            b = static_cast<int>(clampf(border[2], 0, 1) * 255);
-          }
-        }
-        const uint8_t a = static_cast<uint8_t>(clampf(c[3] * alpha / 255.0f, 0, 255));
+        const uint8_t a = isRing ? alpha
+                                 : static_cast<uint8_t>(clampf(c[3] * alpha / 255.0f, 0, 255));
         blendPixel(px, py, static_cast<uint8_t>(r), static_cast<uint8_t>(g), static_cast<uint8_t>(b), a);
       }
     }
@@ -736,9 +745,9 @@ bool EngineHost::init(AAssetManager* mgr, ANativeWindow* window, std::string* er
     }
   }
   if (!renderer_.hasModel("Sky1")) renderer_.preloadModel("Sky1", nullptr);
-  renderer_.preloadTexture("_hexagon");
-  renderer_.preloadTexture("_flare1");
-  renderer_.preloadTexture("_flare2");
+  renderer_.preloadTexture("assets/textures/_hexagon.png");
+  renderer_.preloadTexture("assets/textures/_flare1.png");
+  renderer_.preloadTexture("assets/textures/_flare2.png");
 
   hudImage_.width = 1024;
   hudImage_.height = 512;
@@ -1693,14 +1702,9 @@ void EngineHost::renderScene() {
       if (base->team) {
         p.emissive[0] = base->team->color.x; p.emissive[1] = base->team->color.y; p.emissive[2] = base->team->color.z;
       }
-      p.alpha = 0.98f * base->alpha;
+      p.alpha = base->alpha;
       p.light = true;
-      p.mode = 3;
-      // The Web composite lays the blurred models target (stage 4) and the
-      // sharp models target (stage 2) over the sky, so semi-transparent models
-      // contribute ~2x with little sky occlusion. Two additive passes mirror
-      // that response for Base (C*0.392 + sky) closely.
-      renderer_.drawModel("Base", p);
+      p.mode = 2;
       renderer_.drawModel("Base", p);
       continue;
     }
@@ -1962,7 +1966,10 @@ std::vector<float> EngineHost::projectToCanvas(const ie::Vec3& p, bool* behind) 
   if (std::fabs(w) < 1e-5f) return {-99999.0f, -99999.0f};
   const float lw = 1280.0f;
   const float lh = 1280.0f * screenH_ / std::max(1.0f, screenW_);
-  return {(x / w * 0.5f + 0.5f) * lw, (1.0f - (y / w * 0.5f + 0.5f)) * lh};
+  // Vulkan's projection already negates clip Y (NDC y=-1 is screen top), so
+  // the top-left pixel coordinate is directly ndc*0.5+0.5 (the old 1-ndc
+  // formula mirrored aim/markers/zoom centres vertically).
+  return {(x / w * 0.5f + 0.5f) * lw, (y / w * 0.5f + 0.5f) * lh};
 }
 
 void EngineHost::render() {
@@ -1985,11 +1992,33 @@ void EngineHost::render() {
   lastCam_ = cam;
   renderer_.setCamera(cam, skyHsb_, 0.1f, renderDistance_);
   renderer_.setTime(gameTime_);
+  // Web post-chain present options (lens flare + speed zoom blur; flat focus
+  // veil is disabled in Web's renderer, so focusStrength stays 0).
+  VulkanRenderer::PostSettings ps{};
+  ps.flare = billboards_ ? 0.45f : 0.0f;
+  if (game_ && screen_ == UiScreen::Game && zoomBlur_ && game_->selected && game_->selected->active) {
+    const ie::SpaceObject* sel = game_->selected;
+    const float speed = ie::vlen(sel->vel);
+    const float cap = std::max(1e-3f, sel->physics && sel->physics->velMax > 0 ? sel->physics->velMax : 1.0f);
+    const float f = std::min(1.2f, speed / cap);
+    if (f > 0.02f && speed > 1e-3f) {
+      ps.zoom = f * 0.10f;
+      const ie::Vec3 farPoint = ie::v3(lastCam_.pos[0] + (sel->vel.x / speed) * 1000.0f,
+                                       lastCam_.pos[1] + (sel->vel.y / speed) * 1000.0f,
+                                       lastCam_.pos[2] + (sel->vel.z / speed) * 1000.0f);
+      const auto zp = projectToCanvas(farPoint);
+      const float logicalH = 1280.0f * screenH_ / std::max(1.0f, screenW_);
+      ps.zoomCenterX = zp[0] / 1280.0f;
+      ps.zoomCenterY = zp[1] / std::max(1.0f, logicalH);
+    }
+  }
+  ps.hasFocus = false;
+  ps.focusStrength = 0.0f;
+  renderer_.setPostSettings(ps);
+  renderer_.setUiOverlayMode(screen_ != UiScreen::Game);
   if (!renderer_.beginFrame()) return;
   renderScene();
   renderer_.flushEffects();
-  static const bool hideUi = systemProp("debug.ie.hideui") == "1";
-  if (!hideUi) renderer_.drawUiQuadRect("__hud__", 0.0f, 0.0f, screenW_, screenH_);
   renderer_.endFrame();
   ++frameCount_;
 }
@@ -2208,8 +2237,9 @@ void EngineHost::paintHud() {
         if (auto* ship = dynamic_cast<ie::SpaceShip*>(obj)) {
           const auto pp = projectToCanvas(ship->pos);
           PointerMark m;
-          m.x = pp[0]; m.y = pp[1]; m.w = m.h = 48; m.over = true; m.enemy = enemy;
-          m.icon = "_over.png";
+          m.x = pp[0]; m.y = pp[1]; m.w = m.h = 40; m.over = false; m.enemy = enemy;
+          const std::string icon = iconForModel(ship->model);
+          m.icon = icon.empty() ? "_over.png" : icon;
           if (ship->team) { m.color[0] = ship->team->color.x; m.color[1] = ship->team->color.y; m.color[2] = ship->team->color.z; }
           m.label = std::to_string(static_cast<int>(std::floor(ship->lifePercentage() * 100.0f))) + "%";
           marks.push_back(m);
@@ -2388,17 +2418,13 @@ void EngineHost::paintHud() {
   {
     const float size = 40.0f, gap = 6.0f, y = 56.0f;
     const float startX = W - 8.0f - (size * 3 + gap * 2);
-    // These three buttons are DOM chrome on the Web (not part of the WebGL
-    // overlay), so compensate for the overlay compositor response instead of
-    // letting their alpha get squared: raw alpha 151 -> effective ~0.35.
+    // DOM game-chrome styling (drawn straight over the final composite HUD):
+    // background rgba(0,0,0,0.35), 1px border rgba(accent,0.35), opaque icons.
     const uint8_t iconA = 255;
-    const uint8_t borderR = static_cast<uint8_t>(0.35f * accent8[0] + 0.65f * 25.0f);
-    const uint8_t borderG = static_cast<uint8_t>(0.35f * accent8[1] + 0.65f * 40.0f);
-    const uint8_t borderB = static_cast<uint8_t>(0.35f * accent8[2] + 0.65f * 45.0f);
     for (int i = 0; i < 3; ++i) {
       const float x = startX + i * (size + gap);
-      p.fillRect(x, y, size, size, 0, 0, 0, 151);
-      p.strokeRect(x, y, size, size, borderR, borderG, borderB, 255);
+      p.fillRect(x, y, size, size, 0, 0, 0, 89);
+      p.strokeRect(x, y, size, size, accent8[0], accent8[1], accent8[2], 89);
       const float cx = x + size / 2, cy = y + size / 2;
       // SVG viewBox 24 -> 20px glyph => 0.833 px per unit.
       const float u = 20.0f / 24.0f;
@@ -3131,10 +3157,6 @@ void EngineHost::paintMenu() {
     default: break;
   }
   paintChrome(primaryLabel, primaryId);
-  {
-    const float team[3] = {64 / 255.0f, 224 / 255.0f, 208 / 255.0f};
-    p.paintFocusVeilBars(team);
-  }
 }
 
 void EngineHost::paintSettings() { paintMenu(); }
@@ -3236,10 +3258,6 @@ void EngineHost::paintPause() {
   p.strokeRect(x0, 560, 160, 160, accent[0], accent[1], accent[2], 71);
   textMid("leave match", x0 + 80, 560 + 80 + 1, 16, accent[0], accent[1], accent[2], 255, 1, true);
   addRegion("pause:leave", x0, 560, 160, 160);
-  {
-    const float team[3] = {64 / 255.0f, 224 / 255.0f, 208 / 255.0f};
-    p.paintFocusVeilBars(team);
-  }
 }
 
 void EngineHost::paintResult() {
@@ -3332,10 +3350,6 @@ void EngineHost::paintResult() {
   p.strokeRect(x0, 560, 160, 160, accent[0], accent[1], accent[2], 71);
   textMid("back", x0 + 80, 560 + 80 + 1, 16, accent[0], accent[1], accent[2], 255, 1, true);
   addRegion("back", x0, 560, 160, 160);
-  {
-    const float team[3] = {64 / 255.0f, 224 / 255.0f, 208 / 255.0f};
-    p.paintFocusVeilBars(team);
-  }
 }
 
 void EngineHost::uploadHud(int, int) {}

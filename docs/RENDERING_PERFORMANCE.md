@@ -80,10 +80,18 @@ billboards/plumes/glows/smoke → UI quad) with shared SPIR-V shaders and a
 
 | Scene (1280x640 surface) | Draws | Triangles | Observed frame rate (log samples) | Notes |
 |---|---:|---:|---:|---|
-| Main menu backdrop | 36 | 27,435 | 31-37 FPS | Software-painted menu at 4 Hz |
-| TT `tt-easy-01` countdown | 30 | 10,425 | 42-56 FPS | Base interior + HUD, 20 Hz HUD paint |
-| CTF `ctf-easy` countdown | 28 | 14,313 | 51 FPS | Dark space + markers/touch controls |
-| CTF combat (thrust, smoke) | 34-37 | 18,706-38,405 | 12-27 FPS | SwiftShader fill-rate/CPU limited under smoke + many billboards |
+| Main menu backdrop (post chain) | 36 | 27,435 | ~10-14 FPS | Full 6-stage post chain; software-painted menu at 4 Hz |
+| TT `tt-easy-01` countdown (post chain) | 37 | 7,877 | ~11-14 FPS | Sky/scene/bb + 4 half-res blur + 3 quarter-res flare + composite + straight HUD |
+| CTF `ctf-easy` countdown/combat (post chain) | 35-48 | 14,320-31,048 | ~10-13 FPS | Depth copy, smoke, flare, zoom blur under SwiftShader |
+
+Pre-post-chain baseline on the same emulator (single forward pass + UI quad,
+no offscreen targets, saved only for comparison) was 31-51 FPS for idle
+scenes. The full Web-equivalent post chain adds sky/scene/billboard clears,
+four half-res blur passes, three quarter-res lens-flare passes, a depth copy and
+a full-res composite; on SwiftShader (CPU rasterizer) this cut the 1280x640
+rate to ~10-14 FPS. This is a software-rasterizer fill cost, not a hardware GPU
+measurement. The real HUD/menu is still painted at 4 Hz (menus) / 20 Hz (HUD)
+and uploaded to a per-slot versioned texture (no stale-slot flicker).
 
 Earlier 640x320 surface run (same emulator, smaller framebuffer) reached
 ~50-58 FPS in `ctf-easy`; the drop at 1280x640 is dominated by SwiftShader
@@ -98,12 +106,17 @@ frame-time percentiles and per-pass timing are not implemented yet.
 
 Known native rendering approximations (measured visually, no numeric speed
 claim):
-- The Web 6-stage post chain is not instantiated natively. The Web overlay
-  compositor response (overlay rendered into a transparent FBO with
-  `SRC_ALPHA` blending then mixed by its alpha) is mirrored in the software
-  overlay upload so menu/HUD translucency matches the Web screenshots; Base
-  translucency is approximated with two additive passes; menu/pause/result
-  letterbox bars get a static teal focus-veil tint.
+- The Web 6-stage post chain is instantiated natively with the shared
+  `post_bright` / `post_blur` / `post_focus_scene` / `post_composite` shaders
+  and the same target sizes/sequence as `src/engine/post.ts` present()
+  (sky/scene/bb full-res, blur half-res, flare/focus quarter-res, depth copy
+  before billboards, lens flare `_flare2.png` shape, zoom blur, exposure knee
+  and optional focus veil when `PostSettings.hasFocus/focusStrength>0`).
+  Live-game HUD is drawn straight-alpha after composite (Web HudOverlay path),
+  while menus/pause/result mirror the Web UI FBO compositing response. Base is
+  drawn once as a double-sided translucent model; composite handles the blur +
+  sharp double layer. Software overlay uploads use a per-slot version/mode so
+  both frame slots always contain the latest image (fixed flicker).
 - Menus/HUD use a C++ software Painter with `stb_truetype` (DejaVu Sans for
   menus, Noto Sans for HUD, matching the Web font stacks) and PNG blits,
   painted at 4 Hz (menus) / 20 Hz (HUD) into a 1024x512 RGBA texture. The
@@ -142,3 +155,4 @@ DONT_CARE loads/stores, transient attachments, reduced-res effects).
 |---|---|---|---|---|---|
 | 2026-12-17 | Native baseline recorded (emulator, 1280x640, SwiftShader) | menu / TT / CTF | — | 31-51 FPS idle scenes; 12-27 FPS CTF combat | Correctness baseline only; no hardware GPU claim |
 | 2026-12-17 | UI texture upload moved into frame command buffer; 8 MiB mapped dynamic vertex arena for effects; single UBO ring shifted 256 B per draw | all scenes | — | — | Structural optimization; no before/after device timing yet |
+| 2026-12-17 | Full shared post chain ported; HUD straight overlay; per-slot HUD version + single frame in flight; hidden-RGB alpha-0 cleanup in texture loader | all native scenes | idle scenes 31-51 FPS (pre post) | 10-14 FPS (post, SwiftShader 1280x640) | Correctness/flicker fix; software fill cost increased, hardware GPU unmeasured |

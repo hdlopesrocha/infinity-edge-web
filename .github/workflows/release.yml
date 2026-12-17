@@ -84,8 +84,10 @@ jobs:
           - Kotlin GameActivity shell + C++17 NDK shared engine + Vulkan renderer (no WebView)
           - Same converted models, levels, config, fonts, audio cues and shader algorithms as the Web version
           - Native menus, briefing, settings, pause/result, HUD, touch/keyboard controls, SoundPool/MediaPlayer audio
+          - Full shared 6-stage post chain (blur, lens flare, zoom blur, focus veil, exposure knee, depth copy) and straight-alpha live HUD
+          - Fixes HUD flicker and projected marker icons
           - Requires Android 8.0+ (API 26) and a Vulkan-capable device
-          - Online multiplayer/social/wallet and the Web post-processing chain are not yet ported (see docs/PLATFORM_PARITY.md)
+          - Online multiplayer/social/wallet are not yet ported (see docs/PLATFORM_PARITY.md)
           - Installable APK signed with the Android debug key for this build; allow installation from unknown sources when prompted
 
           APK: \`InfinityEdge-android.apk\`

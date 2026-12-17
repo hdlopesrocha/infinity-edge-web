@@ -96,12 +96,14 @@ installed. Android packages all SPIR-V modules; the native renderer instantiates
 the shared programs `lit` (pipelines `lit_opaque`, `lit_blend`,
 `lit_blend_nocull`, `lit_add_alpha`), `unlit` (`unlit`, `unlit_sky`,
 `unlit_blend`), `bbq` (additive batched billboards), `smoke` (3D Perlin smoke),
-`plume` (engine plumes), `glow` (additive shells) and `ui_quad` (software-painted
-HUD/menus). The post-processing shaders (`post_motion_blur`, `post_bright`,
-`post_blur`, `post_focus_scene`, `post_composite`, `post_velocity_debug`) and
-the world-space UI panel/border/cursor shaders validate and package but are not
-yet instantiated by the native renderer. The native UI upload mirrors the Web
-overlay FBO compositing response without changing shared shader sources.
+`plume` (engine plumes), `glow` (additive shells), `ui_quad` (software-painted
+HUD/menus) and the post chain `post_bright`, `post_blur`, `post_focus_scene`,
+`post_composite`. `post_motion_blur` / `post_velocity_debug` validate and
+package but are not called by Web's present() either; the world-space UI
+panel/border/cursor shaders validate/package for future VR support. Native
+texture uploads zero hidden RGB where alpha is 0 to match browser image upload
+behaviour (needed by `_flare2` and `_hexagon`), and native UI compositing
+mirrors the Web overlay FBO response without changing shared shader sources.
 
 ## Backend differences to preserve
 
