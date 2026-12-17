@@ -9,8 +9,14 @@
 #include <cstdio>
 #include <cstring>
 #include <ctime>
+#include <fstream>
+#include <set>
+#include <sstream>
 
 #include "ie/config_loader.hpp"
+#include "json.h"
+#include "platform_services.h"
+#include "proto.h"
 #define STB_TRUETYPE_IMPLEMENTATION
 #include "stb_truetype.h"
 
@@ -206,6 +212,43 @@ std::string formatClockMs(float ms) {
 }
 
 float clampf(float v, float lo, float hi) { return v < lo ? lo : (v > hi ? hi : v); }
+
+std::string satsLabel(long long sats) {
+  const std::string sym = "\xE2\x9A\xA1";
+  if (sats < 0) return sym + " \xE2\x80\x94";
+  char buf[48];
+  std::snprintf(buf, sizeof(buf), "%lld", sats);
+  std::string digits(buf);
+  // group with commas
+  for (int i = static_cast<int>(digits.size()) - 3; i > 0; i -= 3) digits.insert(static_cast<size_t>(i), ",");
+  return sym + " " + digits;
+}
+
+std::string oneDecimal(float v) {
+  char buf[32];
+  std::snprintf(buf, sizeof(buf), "%.1f s", v);
+  return buf;
+}
+
+std::string replaceAllTabs(std::string s) {
+  for (char& c : s) if (c == '\t' || c == '\n' || c == '\r') c = ' ';
+  return s;
+}
+
+std::string shortNpubOf(const std::string& s) {
+  if (s.size() <= 16) return s;
+  return s.substr(0, 12) + "\xE2\x80\xA6" + s.substr(s.size() - 4);
+}
+
+// Aimbot presets mirrored from src/game/aimbot.ts.
+const EngineHost::AimbotPreset kAimbotPresets[] = {
+    {"rookie", "Rookie", 0.7f, 192.0f, 0.55f, 0.9f, false},
+    {"pilot", "Pilot", 0.85f, 144.0f, 0.35f, 0.7f, false},
+    {"ace", "Ace", 0.95f, 96.0f, 0.15f, 0.5f, false},
+    {"sniper", "Sniper", 0.6f, 224.0f, 0.65f, 0.95f, true},
+    {"oracle", "Oracle", 0.5f, 256.0f, 0.75f, 1.0f, true},
+    {"deadeye", "Deadeye", 0.4f, 288.0f, 0.85f, 1.1f, true},
+};
 
 // --------------------------------------------------------------- TTF fonts
 struct UiFont {
@@ -657,6 +700,7 @@ bool EngineHost::init(AAssetManager* mgr, ANativeWindow* window, std::string* er
   assets_ = AssetLoader(mgr);
   initUiFonts(&assets_);
   loadSettings();
+  loadScores();
   std::string graphicsText;
   if (assets_.readText("config/graphics.json", &graphicsText)) {
     try {
@@ -819,6 +863,9 @@ void EngineHost::loadSettings() {
     else if (key == "showMs") showMs_ = val == "1";
     else if (key == "billboards") billboards_ = val == "1";
     else if (key == "zoomBlur") zoomBlur_ = val == "1";
+    else if (key == "aimbot" && !val.empty()) {
+      for (const auto& p : kAimbotPresets) if (val == p.id) aimbotId_ = val;
+    }
     else if (key == "team1Color") teamColors_[0] = parseColor(val.c_str());
     else if (key == "team2Color") teamColors_[1] = parseColor(val.c_str());
     else if (key == "team3Color") teamColors_[2] = parseColor(val.c_str());
@@ -842,6 +889,7 @@ void EngineHost::saveSettings() {
   std::fprintf(f, "showMs=%d\n", showMs_ ? 1 : 0);
   std::fprintf(f, "billboards=%d\n", billboards_ ? 1 : 0);
   std::fprintf(f, "zoomBlur=%d\n", zoomBlur_ ? 1 : 0);
+  std::fprintf(f, "aimbot=%s\n", aimbotId_.c_str());
   std::fprintf(f, "team1Color=#%06x\n", teamColors_[0] & 0xffffffu);
   std::fprintf(f, "team2Color=#%06x\n", teamColors_[1] & 0xffffffu);
   std::fprintf(f, "team3Color=#%06x\n", teamColors_[2] & 0xffffffu);
@@ -889,6 +937,10 @@ bool EngineHost::inMenu() const {
     case UiScreen::Settings:
     case UiScreen::About:
     case UiScreen::Message:
+    case UiScreen::Hangar:
+    case UiScreen::Social:
+    case UiScreen::Shop:
+    case UiScreen::Multiplayer:
       return true;
     default:
       return false;
@@ -909,6 +961,7 @@ void EngineHost::startLevel(const std::string& key, bool menuBackground) {
     game_.reset();
     return;
   }
+  applyAimbotToGame();
   if (!game_->selected) {
     for (ie::Abstract3D* o : game_->map.live) {
       if (auto* s = dynamic_cast<ie::SpaceShip*>(o)) { game_->selected = s; break; }
@@ -964,6 +1017,8 @@ void EngineHost::openBriefing(const std::string& levelKey) {
   briefingLevel_ = levelKey;
   briefingText_.clear();
   briefingRoster_.clear();
+  briefingSave_.clear();
+  briefingScoreType_.clear();
   briefingFilter_ = 0;
   std::string text;
   if (assets_.readText("assets/levels/" + level->file, &text)) {
@@ -971,6 +1026,10 @@ void EngineHost::openBriefing(const std::string& levelKey) {
       ie::Json root = ie::Json::parse(text);
       const std::string menuText = root["menuText"].asString();
       if (!menuText.empty()) briefingText_ = menuText;
+      briefingSave_ = root["description"]["save"].asString();
+      briefingScoreType_ = root["description"]["type"].asString();
+      if (briefingSave_.empty()) briefingSave_ = root["scoreBoard"]["save"].asString();
+      if (briefingScoreType_.empty()) briefingScoreType_ = root["scoreBoard"]["type"].asString();
       const std::string cam = root["camara"]["value"].asString();
       // Player marker always uses team1 in the single-player roster.
       briefingRoster_.push_back(BriefingEntry{cam.empty() ? "HS1" : cam, "team1", "", true, false});
@@ -1036,6 +1095,7 @@ void EngineHost::loadLevelDecor(const std::string& key) {
 }
 
 void EngineHost::enterScreen(UiScreen screen) {
+  if (netJoining_ && screen != UiScreen::Multiplayer) stopNetGame(false);
   if (screen == UiScreen::Settings && screen_ != UiScreen::Settings) {
     if (screen_ != UiScreen::Paused) settingsReturn_ = UiScreen::MainMenu;
     bkUsername_ = username_;
@@ -1080,6 +1140,13 @@ bool EngineHost::activateRegion(const std::string& id) {
   }
   if (id == "pause:leave") {
     gameFrozen_ = false;
+    if (netActive_ || netJoining_) {
+      stopNetGame(true);
+      startBackgroundMenu();
+      enterScreen(UiScreen::Multiplayer);
+      ieandroid::lobbyRefresh();
+      return true;
+    }
     const std::string lv = levelKey_;
     screen_ = UiScreen::MainMenu;
     if (!lv.empty() && lv != "background" && levels_.get(lv)) openBriefing(lv);
@@ -1181,6 +1248,8 @@ bool EngineHost::activateRegion(const std::string& id) {
     showMs_ = true; billboards_ = true; zoomBlur_ = true;
     const uint32_t defs[4] = {0x40e0d0u, 0xff0000u, 0x4dd9ffu, 0xff8ce6u};
     for (int i = 0; i < 4; ++i) teamColors_[i] = defs[i];
+    localScores_.clear();
+    if (!dataDir_.empty()) std::remove((dataDir_ + "/ie_scores.txt").c_str());
     paintMenu(); renderer_.setHudImage(hudImage_);
     return true;
   }
@@ -1225,18 +1294,124 @@ bool EngineHost::activateRegion(const std::string& id) {
     startLevel(id.substr(7), false);
     return true;
   }
-  if (id == "/multiplayer" || id == "/social" || id == "/hangar") {
-    returnScreen_ = UiScreen::MainMenu;
-    messageTitle_ = id == "/multiplayer" ? "MULTIPLAYER" : id == "/social" ? "SOCIAL" : "HANGAR";
-    messageBody_ = id == "/multiplayer"
-        ? "Online rooms (Nostr + WebRTC) are still being ported to the native client. Use the Web version for now."
-        : id == "/social"
-            ? "Social profile and wallet features are still being ported to the native client. Use the Web version for now."
-            : "Hangar / aimbot configuration is still being ported. Use the Web version for now.";
-    enterScreen(UiScreen::Message);
+  if (id == "/hangar") {
+    enterScreen(UiScreen::Hangar);
+    ieandroid::walletRefresh();
     return true;
   }
-  if (id == "fs" || id == "vr-toggle") return true;
+  if (id == "/social") {
+    enterScreen(UiScreen::Social);
+    ieandroid::socialRefresh();
+    ieandroid::walletRefresh();
+    refreshServiceState();
+    return true;
+  }
+  if (id == "/shop") {
+    enterScreen(UiScreen::Shop);
+    ieandroid::walletRefresh();
+    refreshServiceState();
+    return true;
+  }
+  if (id == "/multiplayer") {
+    enterScreen(UiScreen::Multiplayer);
+    ieandroid::lobbyRefresh();
+    refreshServiceState();
+    return true;
+  }
+  if (id == "aimbot" || id == "row:aimbot") {
+    cycleAimbot();
+    paintMenu(); renderer_.setHudImage(hudImage_);
+    return true;
+  }
+  if (id == "refresh-wallet") { ieandroid::walletRefresh(); return true; }
+  if (id == "refresh-social") { ieandroid::socialRefresh(); return true; }
+  if (id == "lobby-refresh") { ieandroid::lobbyRefresh(); return true; }
+  if (id == "vr-toggle") {
+    vrEnabled_ = !vrEnabled_;
+    vrBaseYaw_ = vrRawYaw_; vrBasePitch_ = vrRawPitch_; vrBaseRoll_ = vrRawRoll_;
+    vrDragYaw_ = vrDragPitch_ = 0.0f;
+    if (inMenu()) { paintMenu(); renderer_.setHudImage(hudImage_); }
+    else if (screen_ == UiScreen::Paused) { paintPause(); renderer_.setHudImage(hudImage_); }
+    return true;
+  }
+  if (id == "fs") return true;
+  if (id == "wallet-connect") {
+    if (nwcUriInput_.empty()) beginPrompt("nwc-uri-connect", "NWC URI (nostr+walletconnect://...)", "", 400);
+    else ieandroid::walletConnect(nwcUriInput_);
+    return true;
+  }
+  if (id == "wallet-disconnect") {
+    ieandroid::walletDisconnect();
+    nwcUriInput_.clear();
+    return true;
+  }
+  if (id == "identity-copy:npub") {
+    ieandroid::copyNpub();
+    identityStatus_ = "npub copied";
+    ieandroid::setIdentityStatus(identityStatus_);
+    paintMenu(); renderer_.setHudImage(hudImage_);
+    return true;
+  }
+  if (id == "identity-copy:nsec") {
+    ieandroid::copyNsec();
+    identityStatus_ = "nsec copied";
+    ieandroid::setIdentityStatus(identityStatus_);
+    paintMenu(); renderer_.setHudImage(hudImage_);
+    return true;
+  }
+  if (id == "identity-reveal") {
+    identityRevealed_ = !identityRevealed_;
+    if (identityRevealed_) identityNsecCache_ = ieandroid::identityNsec();
+    paintMenu(); renderer_.setHudImage(hudImage_);
+    return true;
+  }
+  if (id == "identity-import") {
+    identityRevealed_ = false;
+    if (ieandroid::importIdentity(identityInput_)) {
+      identityInput_.clear();
+      identityStatus_ = "identity imported";
+    } else {
+      identityStatus_ = "invalid nsec or hex key";
+    }
+    refreshServiceState();
+    paintMenu(); renderer_.setHudImage(hudImage_);
+    return true;
+  }
+  if (id == "social-send") {
+    ieandroid::socialSend(socialTo_, socialBody_);
+    socialBody_.clear();
+    paintMenu(); renderer_.setHudImage(hudImage_);
+    return true;
+  }
+  if (id.rfind("buy:", 0) == 0) {
+    const std::string item = id.substr(4);
+    if (!aimbotOwned(item)) ieandroid::shopPurchase(item);
+    else shopStatus_ = item + " already owned";
+    paintMenu(); renderer_.setHudImage(hudImage_);
+    return true;
+  }
+  if (id == "net-level") {
+    static const char* kLevels[] = {"ctf-easy", "ctf-normal", "ctf-hard", "tt-easy-01", "kots-teams-easy", "surv-teams-easy"};
+    int cur = 0;
+    for (int i = 0; i < 6; ++i) if (netLevel_ == kLevels[i]) cur = i;
+    netLevel_ = kLevels[(cur + 1) % 6];
+    paintMenu(); renderer_.setHudImage(hudImage_);
+    return true;
+  }
+  if (id == "net-join") {
+    startNetGame();
+    return true;
+  }
+  if (id.rfind("room-del:", 0) == 0 && id.size() > 9) {
+    const std::string key = id.substr(9);
+    const size_t sep = key.find(':');
+    if (sep != std::string::npos) ieandroid::lobbyDeleteRoom(key.substr(0, sep), key.substr(sep + 1));
+    return true;
+  }
+  if (id == "row:username" || id == "nwc-uri" || id == "identity-nsec" || id == "social-to" || id == "social-body" || id == "net-url") {
+    startPromptForRegion(id);
+    return true;
+  }
   return false;
 }
 
@@ -1279,6 +1454,10 @@ void EngineHost::goBackScreen() {
     }
     case UiScreen::SinglePlayer:
     case UiScreen::About:
+    case UiScreen::Hangar:
+    case UiScreen::Social:
+    case UiScreen::Shop:
+    case UiScreen::Multiplayer:
       enterScreen(UiScreen::MainMenu);
       break;
     case UiScreen::Briefing: {
@@ -1336,15 +1515,50 @@ bool EngineHost::onPointerEvent(float x, float y, int phase) {
     const float startX = 1280.0f - 8.0f - (size * 3 + gap * 2);
     const bool chrome = dx >= startX && dx <= startX + size * 3 + gap * 2 &&
                         dy >= y0 && dy <= y0 + size;
-    if (!chrome) return false;
+    if (!chrome) {
+      if (vrEnabled_) {
+        const float logicalW = 1280.0f;
+        const float lh = logicalH;
+        // Leave the flight controls (left stick area + right throttle/buttons)
+        // to the HUD; the upper scene strip drives VR drag-look and tap
+        // re-centre, matching Web's vr.ts dragLook/calibrateVr fallback.
+        if (dy <= lh * 0.42f) {
+          if (phase == 0) {
+            vrDownOnScene_ = true;
+            vrDownX_ = dx; vrDownY_ = dy;
+            vrLastX_ = dx; vrLastY_ = dy;
+          } else if (phase == 1 && vrDownOnScene_) {
+            vrDragYaw_ = clampf(vrDragYaw_ + (dx - vrLastX_) * 0.25f, -180.0f, 180.0f);
+            vrDragPitch_ = clampf(vrDragPitch_ - (dy - vrLastY_) * 0.25f, -80.0f, 80.0f);
+            vrLastX_ = dx; vrLastY_ = dy;
+          } else if (phase == 2 && vrDownOnScene_) {
+            vrDownOnScene_ = false;
+            const float moved = std::hypot(dx - vrDownX_, dy - vrDownY_);
+            if (moved < 12.0f) {
+              vrBaseYaw_ = vrRawYaw_; vrBasePitch_ = vrRawPitch_; vrBaseRoll_ = vrRawRoll_;
+              vrDragYaw_ = vrDragPitch_ = 0.0f;
+            }
+          }
+          (void)logicalW;
+          return true;
+        }
+        vrDownOnScene_ = false;
+      }
+      return false;
+    }
     if (phase == 0) {
       if (dx <= startX + size) pressedRegion_ = "game-back";
+      else if (dx <= startX + size * 2 + gap) pressedRegion_ = "vr-toggle";
       else pressedRegion_.clear();
     }
     if (phase == 2) {
       if (pressedRegion_ == "game-back" && dx <= startX + size) {
         pressedRegion_.clear();
         goBackScreen();  // pause
+      } else if (pressedRegion_ == "vr-toggle") {
+        vrEnabled_ = !vrEnabled_;
+        vrBaseYaw_ = vrRawYaw_; vrBasePitch_ = vrRawPitch_; vrBaseRoll_ = vrRawRoll_;
+        vrDragYaw_ = vrDragPitch_ = 0.0f;
       }
       pressedRegion_.clear();
       return true;
@@ -1424,20 +1638,961 @@ const ImageData* EngineHost::cpuImage(const std::string& file, bool flipY) {
 }
 
 // ============================================================================
+// Native platform services: Nostr identity/social, NWC wallet, shop, Hangar
+// aimbot, local scores, text prompts, gamepad/gyro state and VR camera.
+const EngineHost::AimbotPreset* EngineHost::currentAimbot() const {
+  for (const auto& p : kAimbotPresets) if (aimbotId_ == p.id) return &p;
+  return &kAimbotPresets[0];
+}
+
+bool EngineHost::aimbotOwned(const std::string& id) const {
+  for (const auto& p : kAimbotPresets) {
+    if (id == p.id) {
+      if (!p.shop) return true;
+      return std::find(ownedItems_.begin(), ownedItems_.end(), id) != ownedItems_.end();
+    }
+  }
+  return false;
+}
+
+void EngineHost::applyAimbotToGame() {
+  if (!game_) return;
+  const AimbotPreset* p = currentAimbot();
+  game_->aimbotEnabled = true;
+  game_->aimbotAngle = p->angle;
+  game_->aimbotDistance = p->distance;
+  game_->aimbotThreshold = p->threshold;
+  game_->aimbotAssist = p->assist;
+}
+
+void EngineHost::cycleAimbot() {
+  std::vector<const AimbotPreset*> avail;
+  for (const auto& p : kAimbotPresets) if (aimbotOwned(p.id)) avail.push_back(&p);
+  if (avail.empty()) return;
+  int cur = 0;
+  for (size_t i = 0; i < avail.size(); ++i) if (aimbotId_ == avail[i]->id) cur = static_cast<int>(i);
+  aimbotId_ = avail[(cur + 1) % avail.size()]->id;
+  applyAimbotToGame();
+  saveSettings();
+}
+
+void EngineHost::loadScores() {
+  localScores_.clear();
+  if (dataDir_.empty()) return;
+  std::ifstream in(dataDir_ + "/ie_scores.txt");
+  if (!in) return;
+  std::string line;
+  while (std::getline(in, line)) {
+    if (line.empty()) continue;
+    std::vector<std::string> cols;
+    size_t start = 0;
+    while (true) {
+      size_t tab = line.find('\t', start);
+      cols.push_back(line.substr(start, tab == std::string::npos ? std::string::npos : tab - start));
+      if (tab == std::string::npos) break;
+      start = tab + 1;
+    }
+    if (cols.size() < 8) continue;
+    LocalScoreRun r;
+    r.type = cols[0]; r.save = cols[1]; r.name = cols[2];
+    r.points = std::atoi(cols[3].c_str());
+    r.timeMs = std::atoi(cols[4].c_str());
+    r.score = std::atoi(cols[5].c_str());
+    r.control = cols[6] == "1";
+    r.at = std::atoll(cols[7].c_str());
+    localScores_.push_back(r);
+  }
+}
+
+void EngineHost::addLocalScore(const std::string& type, const std::string& save, const std::string& name,
+                               int points, int timeMs, int score, bool control) {
+  if (save.empty()) return;
+  auto better = [&](const LocalScoreRun& a, const LocalScoreRun& b) {
+    if (type == "TT") return a.timeMs < b.timeMs;
+    const int av = type == "CTF" ? a.points : a.score;
+    const int bv = type == "CTF" ? b.points : b.score;
+    return av > bv;
+  };
+  LocalScoreRun nr;
+  nr.type = type; nr.save = save; nr.name = replaceAllTabs(name);
+  nr.points = points; nr.timeMs = timeMs; nr.score = score; nr.control = control;
+  nr.at = static_cast<long long>(std::time(nullptr));
+  bool updated = false;
+  for (LocalScoreRun& r : localScores_) {
+    if (r.type == nr.type && r.save == nr.save && r.name == nr.name) {
+      if (better(nr, r)) { r = nr; updated = true; }
+      goto write_out;
+    }
+  }
+  localScores_.push_back(nr);
+  updated = true;
+write_out:
+  if (!updated || dataDir_.empty()) return;
+  FILE* f = std::fopen((dataDir_ + "/ie_scores.txt").c_str(), "w");
+  if (!f) return;
+  for (const LocalScoreRun& r : localScores_) {
+    std::fprintf(f, "%s\t%s\t%s\t%d\t%d\t%d\t%d\t%lld\n", r.type.c_str(), r.save.c_str(), r.name.c_str(),
+                 r.points, r.timeMs, r.score, r.control ? 1 : 0, r.at);
+  }
+  std::fclose(f);
+}
+
+void EngineHost::saveScoreAndPublish() {
+  if (!game_ || !game_->resultWon) return;
+  if (game_->gameType == ie::GameType::BACK) return;
+  const char* type = game_->gameType == ie::GameType::CTF ? "CTF"
+                   : game_->gameType == ie::GameType::TT ? "TT"
+                   : game_->gameType == ie::GameType::KOTS ? "KOTS" : "SURV";
+  if (!game_->selected || !game_->selected->team) return;
+  for (const auto& kv : game_->teams) {
+    const ie::Team* t = kv.second.get();
+    if (t->objects.empty()) continue;
+    const bool control = t == game_->selected->team;
+    const std::string name = control ? (username_.empty() ? std::string("Infinity Fan") : username_) : teamDisplayName(t->name);
+    const int points = static_cast<int>(std::lround(t->points));
+    const int timeMs = static_cast<int>(std::lround(t->timeMs));
+    const int score = game_->gameType == ie::GameType::KOTS ? static_cast<int>(std::lround(t->hillMs))
+                    : game_->gameType == ie::GameType::SURV ? static_cast<int>(std::lround(t->kills)) : 0;
+    addLocalScore(type, game_->savefile, name, points, timeMs, score, control);
+    if (control) ieandroid::publishScore(type, game_->savefile, name, points, timeMs, score);
+  }
+}
+
+void EngineHost::refreshServiceState() {
+  const std::string js = ieandroid::servicesStatusJson();
+  if (js.empty() || js == "{}") return;
+  try {
+    const ie::Json j = ie::Json::parse(js);
+    auto s = [&](const char* key, std::string* out) {
+      const ie::Json& v = j[key];
+      if (v.isString()) *out = v.asString();
+    };
+    s("identityNpub", &identityNpub_);
+    s("identityPubkey", &identityPubkey_);
+    s("identityStatus", &identityStatus_);
+    s("walletStatus", &walletStatus_);
+    s("walletLud16", &walletLud16_);
+    s("shopStatus", &shopStatus_);
+    s("shopSeller", &shopSeller_);
+    s("socialStatus", &socialStatus_);
+    s("lobbyStatus", &lobbyStatus_);
+    s("relayStatus", &relayStatus_);
+    const ie::Json& wc = j["walletConnected"];
+    if (wc.isBool()) walletConnected_ = wc.asBool();
+    const ie::Json& sats = j["sats"];
+    if (sats.isNumber()) walletSats_ = static_cast<long long>(sats.asNumber(-1));
+    ownedItems_.clear();
+    for (const ie::Json& it : j["ownedItems"].items()) if (it.isString()) ownedItems_.push_back(it.asString());
+    highScores_.clear();
+    for (const ie::Json& it : j["highScores"].items()) {
+      ServiceHighScore h;
+      h.type = it["type"].asString(); h.label = it["label"].asString(); h.name = it["name"].asString();
+      h.owner = it["owner"].asString(); h.value = it["value"].asString();
+      highScores_.push_back(h);
+    }
+    inbox_.clear();
+    for (const ie::Json& it : j["inbox"].items()) {
+      ServiceInboxMessage m;
+      m.id = it["id"].asString(); m.from = it["from"].asString(); m.shortKey = it["short"].asString();
+      m.text = it["text"].asString(); m.created = static_cast<long long>(it["created"].asNumber(0));
+      inbox_.push_back(m);
+    }
+    lobbyRooms_.clear();
+    for (const ie::Json& it : j["rooms"].items()) {
+      ServiceRoom r;
+      r.key = it["key"].asString(); r.id = it["id"].asString(); r.hostPubkey = it["hostPubkey"].asString();
+      r.host = it["host"].asString(); r.game = it["game"].asString(); r.type = it["type"].asString();
+      r.title = it["title"].asString();
+      r.players = it["players"].asInt(1); r.maxPlayers = it["max"].asInt(8);
+      r.created = static_cast<long long>(it["created"].asNumber(0));
+      r.srv = it["srv"].asBool(false); r.protectedRoom = it["protected"].asBool(false);
+      lobbyRooms_.push_back(r);
+    }
+    const ie::Json& no = j["netOpen"];
+    if (no.isBool()) {
+      if (!no.asBool() && netOpen_) netOpen_ = false;
+      else if (no.asBool()) netOpen_ = true;
+    } else if (netJoining_) {
+      netOpen_ = false;
+    }
+    if (!netActive_) {
+      const std::string ne = j["netError"].asString();
+      if (!ne.empty()) netError_ = ne;
+      else if (netJoining_ && netOpen_) netError_.clear();
+      const std::string st = j["netStatus"].asString();
+      if (!st.empty() && st != "idle") netStatus_ = st;
+    }
+    if (identityRevealed_) identityNsecCache_ = ieandroid::identityNsec();
+  } catch (const std::exception& e) {
+    LOGE("services status parse: %s", e.what());
+  }
+}
+
+void EngineHost::beginPrompt(const std::string& action, const std::string& title,
+                             const std::string& initial, int maxLen) {
+  promptAction_ = action;
+  promptPending_ = true;
+  ieandroid::promptText(title, initial, maxLen);
+}
+
+void EngineHost::startPromptForRegion(const std::string& id) {
+  if (id == "row:username") beginPrompt("username", "Username", username_, 12);
+  else if (id == "nwc-uri") beginPrompt("nwc-uri", "NWC URI (nostr+walletconnect://...)", nwcUriInput_, 400);
+  else if (id == "identity-nsec") beginPrompt("identity-input", "Import nsec or hex", identityInput_, 80);
+  else if (id == "social-to") beginPrompt("social-to", "Message to (npub or hex)", socialTo_, 80);
+  else if (id == "social-body") beginPrompt("social-body", "Message", socialBody_, 200);
+  else if (id == "net-url") beginPrompt("net-url", "Game server URL", netUrl_, 200);
+}
+
+void EngineHost::pollPromptResult() {
+  if (!promptPending_) return;
+  std::string value;
+  if (!ieandroid::takePromptResult(&value)) return;
+  promptPending_ = false;
+  applyPromptResult(value);
+}
+
+void EngineHost::applyPromptResult(const std::string& value) {
+  if (value != std::string("\x01", 1)) {
+    if (promptAction_ == "username") username_ = value.substr(0, 12);
+    else if (promptAction_ == "nwc-uri") nwcUriInput_ = value;
+    else if (promptAction_ == "nwc-uri-connect") { nwcUriInput_ = value; ieandroid::walletConnect(value); }
+    else if (promptAction_ == "identity-input") {
+      identityInput_ = value;
+      identityRevealed_ = false;
+      if (ieandroid::importIdentity(value)) {
+        identityStatus_ = "identity imported";
+        identityInput_.clear();
+      } else {
+        identityStatus_ = "invalid nsec or hex key";
+      }
+      refreshServiceState();
+    }
+    else if (promptAction_ == "social-to") socialTo_ = value.substr(0, 80);
+    else if (promptAction_ == "social-body") socialBody_ = value.substr(0, 200);
+    else if (promptAction_ == "net-url") netUrl_ = value;
+  }
+  if (inMenu()) { paintMenu(); renderer_.setHudImage(hudImage_); }
+}
+
+void EngineHost::setGamepadState(float lx, float ly, float rx, float ry, float rt, int buttons,
+                                 float hatX, float hatY) {
+  const int prev = padButtons_.load();
+  if ((buttons & (1 << 3)) && !(prev & (1 << 3))) padPauseLatch_.store(true);
+  padLx_.store(lx); padLy_.store(ly); padRx_.store(rx); padRy_.store(ry); padRt_.store(rt);
+  padButtons_.store(buttons); padHatX_.store(hatX); padHatY_.store(hatY);
+  padActive_ = std::fabs(lx) > 0.05f || std::fabs(ly) > 0.05f || rt > 0.05f || buttons != 0;
+}
+
+void EngineHost::setOrientation(float yaw, float pitch, float roll, bool tracking) {
+  vrRawYaw_ = yaw; vrRawPitch_ = pitch; vrRawRoll_ = roll; vrTracking_ = tracking;
+}
+
+void EngineHost::updateVrCamera(RenderCamera* cam) {
+  if (!vrEnabled_) { vrLastYaw_ = vrLastPitch_ = vrLastRoll_ = 0.0f; return; }
+  auto wrap = [](float d) {
+    d = std::fmod(d + 540.0f, 360.0f);
+    if (d < 0) d += 360.0f;
+    return d - 180.0f;
+  };
+  float yaw = 0.0f, pitch = 0.0f, roll = 0.0f;
+  if (vrTracking_) {
+    yaw = wrap(vrRawYaw_ - vrBaseYaw_);
+    pitch = clampf(vrRawPitch_ - vrBasePitch_, -80.0f, 80.0f);
+    roll = clampf(vrRawRoll_ - vrBaseRoll_, -90.0f, 90.0f);
+  } else {
+    yaw = clampf(vrDragYaw_, -180.0f, 180.0f);
+    pitch = clampf(vrDragPitch_, -80.0f, 80.0f);
+  }
+  vrLastYaw_ = yaw; vrLastPitch_ = pitch; vrLastRoll_ = roll;
+  if (std::fabs(yaw) < 0.01f && std::fabs(pitch) < 0.01f && std::fabs(roll) < 0.01f) return;
+  const float rad = kPi / 180.0f;
+  ie::Vec3 pos = ie::v3(cam->pos[0], cam->pos[1], cam->pos[2]);
+  ie::Vec3 fwd = ie::vnormalize(ie::v3(-cam->view[2], -cam->view[6], -cam->view[10]));
+  ie::Vec3 up = ie::vnormalize(ie::v3(cam->view[1], cam->view[5], cam->view[9]));
+  ie::Vec3 right = ie::vnormalize(ie::v3(cam->view[0], cam->view[4], cam->view[8]));
+  auto rotAxis = [&](const ie::Vec3& v, const ie::Vec3& axis, float ang) {
+    const float c = std::cos(ang), s = std::sin(ang);
+    return ie::vadd(ie::vadd(ie::vscale(v, c), ie::vscale(ie::vcross(axis, v), s)),
+                    ie::vscale(axis, ie::vdot(axis, v) * (1.0f - c)));
+  };
+  if (std::fabs(yaw) > 0.001f) { fwd = rotAxis(fwd, up, yaw * rad); right = rotAxis(right, up, yaw * rad); }
+  if (std::fabs(pitch) > 0.001f) { fwd = rotAxis(fwd, right, pitch * rad); up = rotAxis(up, right, pitch * rad); }
+  if (std::fabs(roll) > 0.001f) { right = rotAxis(right, fwd, roll * rad); up = rotAxis(up, fwd, roll * rad); }
+  const ie::Vec3 center = ie::vadd(pos, ie::vscale(fwd, 100.0f));
+  const float p[3] = {pos.x, pos.y, pos.z};
+  const float c[3] = {center.x, center.y, center.z};
+  const float u[3] = {up.x, up.y, up.z};
+  mat4LookAt(cam->view, p, c, u);
+}
+
+// ============================================================================
+// Native multiplayer client for the shared C++17 authoritative server. The
+// Kotlin adapter only carries the WebSocket binary frames; protocol decoding,
+// the synthetic render world, HUD mapping and input encoding live here so the
+// wire format stays the shared docs/protocol.md contract.
+void EngineHost::netSendJoin() {
+  ie::proto::Writer w;
+  w.str(netLevel_);
+  w.u8(0);  // flags: no smart AI
+  w.f32(renderDistance_);
+  w.u8(axisX_ ? 1 : 0);
+  w.u8(axisY_ ? 1 : 0);
+  const auto frame = ie::proto::encodeFrame(ie::proto::Join, w.data().data(), w.size(), false);
+  ieandroid::netSend(frame);
+}
+
+void EngineHost::netSendInput() {
+  float sx = input_.steerX, sy = input_.steerY, thr = input_.throttle;
+  bool fire = input_.fire, homing = input_.homing, nitro = input_.nitro;
+  auto padAxis = [](float v) {
+    const float dz = 0.15f;
+    const float a = std::fabs(v) < dz ? 0.0f : (std::fabs(v) - dz) / (1.0f - dz);
+    return v < 0 ? -a : a;
+  };
+  const float plx = padAxis(padLx_.load()), ply = padAxis(padLy_.load());
+  const float prt = padRt_.load();
+  const int pb = padButtons_.load();
+  if (std::fabs(plx) > 0.0f) sx = plx;
+  if (std::fabs(ply) > 0.0f) sy = ply;
+  if (std::fabs(padHatX_.load()) > 0.5f) sx = padHatX_.load() > 0 ? 1.0f : -1.0f;
+  if (std::fabs(padHatY_.load()) > 0.5f) sy = padHatY_.load() > 0 ? 1.0f : -1.0f;
+  if (prt > 0.05f) thr = prt;
+  if (pb & (1 << 0)) fire = true;
+  if (pb & (1 << 1)) homing = true;
+  if (pb & (1 << 2)) nitro = true;
+  if (screen_ != UiScreen::Game || gameFrozen_) { sx = sy = thr = 0.0f; fire = homing = nitro = false; }
+  ie::proto::Writer w;
+  w.f32(sx); w.f32(sy); w.f32(thr);
+  uint8_t bits = 0;
+  if (fire) bits |= 0x01;
+  if (homing) bits |= 0x02;
+  if (nitro) bits |= 0x04;
+  w.u8(bits);
+  const auto frame = ie::proto::encodeFrame(ie::proto::Input, w.data().data(), w.size(), false);
+  ieandroid::netSend(frame);
+  // Keep the plume/engine visual in sync for the locally flown ship.
+  if (game_ && game_->selected) {
+    auto* ship = dynamic_cast<ie::SpaceShip*>(game_->selected);
+    if (ship) ship->accel = ie::vscale(ship->dir, ship->physics->accelMax * thr);
+  }
+}
+
+bool EngineHost::startNetGame() {
+  if (netActive_ || netJoining_) return false;
+  if (netUrl_.empty()) {
+    netError_ = "enter a game server URL first";
+    paintMenu(); renderer_.setHudImage(hudImage_);
+    return false;
+  }
+  netJoining_ = true;
+  netJoinSent_ = false;
+  netOpenSeen_ = false;
+  netOpen_ = false;
+  netSceneReady_ = false;
+  netResultShown_ = false;
+  netFinished_ = false;
+  netError_.clear();
+  netStatus_ = "connecting\xE2\x80\xA6";
+  netJoinTimer_ = 0.0;
+  netInputTimer_ = 0.0;
+  netPingTimer_ = 0.0;
+  netPingId_ = 1;
+  ieandroid::netConnect(netUrl_);
+  paintMenu(); renderer_.setHudImage(hudImage_);
+  LOGI("net: connecting to %s level=%s", netUrl_.c_str(), netLevel_.c_str());
+  return true;
+}
+
+void EngineHost::stopNetGame(bool sendLeave) {
+  if (sendLeave) {
+    const auto frame = ie::proto::encodeFrame(ie::proto::Leave, nullptr, 0, false);
+    ieandroid::netSend(frame);
+  }
+  ieandroid::netDisconnect();
+  netActive_ = false;
+  netJoining_ = false;
+  netJoinSent_ = false;
+  netOpen_ = false;
+  netOpenSeen_ = false;
+  netSceneReady_ = false;
+  netFinished_ = false;
+  netObjects_.clear();
+  netTeams_.clear();
+  netModelAliases_.clear();
+  netHudValid_ = false;
+  netLifeBars_.clear();
+  netShipPct_.clear();
+  netHasOutside_ = netHasRespawn_ = false;
+  netMissileWarn_ = netLockOn_ = false;
+  netStatus_ = "idle";
+}
+
+void EngineHost::netApplyScene(const std::vector<uint8_t>& payload) {
+  ie::proto::Reader r(payload.data(), payload.size());
+  const uint8_t gameType = r.u8();
+  const std::string levelKey = r.str();
+  const std::string title = r.str();
+  const std::string text = r.str();
+  const float mapSize = r.f32();
+  const std::string sky = r.str();
+  const float matchTimeMs = r.f32();
+  netPlayerId_ = r.u32();
+
+  auto g = std::make_unique<ie::Game>(&models_, seed_);
+  g->playerDistance = renderDistance_;
+  g->gameType = static_cast<ie::GameType>(gameType <= 4 ? gameType : 2);
+  g->levelKey = levelKey;
+  g->levelTitle = title;
+  g->levelText = text;
+  g->matchTimeMs = matchTimeMs;
+  if (const ie::Level* lv = levels_.get(levelKey)) g->savefile = lv->save;
+  if (g->savefile.empty()) g->savefile = levelKey;
+  g->map = ie::GameMap(sky.empty() ? "Sky1" : sky, mapSize);
+  netHalf_ = mapSize * 0.5f;
+
+  netModelAliases_.clear();
+  const uint16_t modelCount = r.u16();
+  for (uint16_t i = 0; i < modelCount; ++i) netModelAliases_.push_back(r.str());
+
+  netTeams_.clear();
+  struct TeamRec { std::string name; ie::Vec3 color; uint8_t mask; ie::Team* team; };
+  std::vector<TeamRec> recs;
+  const uint8_t teamCount = r.u8();
+  for (uint8_t i = 0; i < teamCount; ++i) {
+    TeamRec tr;
+    tr.name = r.str();
+    tr.color = ie::v3(r.f32(), r.f32(), r.f32());
+    tr.mask = r.u8();
+    auto ptr = std::make_unique<ie::Team>(tr.name, tr.color);
+    tr.team = ptr.get();
+    g->teams[tr.name] = std::move(ptr);
+    recs.push_back(tr);
+    netTeams_.push_back(tr.team);
+  }
+  for (size_t i = 0; i < recs.size(); ++i) {
+    ie::Team* a = recs[i].team;
+    for (size_t j = 0; j < recs.size(); ++j) {
+      if (i == j) continue;
+      if (recs[i].mask & (1u << j)) a->enemys.push_back(recs[j].team);
+      else a->allies.push_back(recs[j].team);
+    }
+  }
+
+  const uint16_t decorCount = r.u16();
+  for (uint16_t i = 0; i < decorCount; ++i) {
+    const float x = r.f32(), y = r.f32(), z = r.f32(), sc = r.f32();
+    auto* d = new ie::Decor(ie::v3(x, y, z), sc);
+    g->own(d);
+    g->map.live.push_back(d);
+  }
+  if (r.u8() != 0) {
+    g->map.hasSun = true;
+    g->map.sunPos = ie::v3(r.f32(), r.f32(), r.f32());
+    g->map.sunRadius = r.f32();
+  }
+  if (r.u8() != 0) {
+    g->map.hasRegion = true;
+    g->map.regionPos = ie::v3(r.f32(), r.f32(), r.f32());
+    g->map.regionRadius = r.f32();
+  }
+
+  game_ = std::move(g);
+  netObjects_.clear();
+  netHudValid_ = false;
+  netLifeBars_.clear();
+  netShipPct_.clear();
+  netCountdown_ = 0;
+  netMatchLeft_ = -1.0f;
+  netSelectedId_ = netPlayerId_;
+  netFinished_ = false;
+  clouds_.clear();
+  smoke_.clear();
+  explosions_.clear();
+  netSmokeTimer_ = 0.0;
+  netInputTimer_ = 0.0;
+  netPingTimer_ = 0.0;
+  netSceneReady_ = true;
+  netJoining_ = false;
+  netJoinSent_ = false;
+  netActive_ = true;
+  netOpenSeen_ = true;
+  netError_.clear();
+  netStatus_ = "playing";
+  screen_ = UiScreen::Game;
+  gameFrozen_ = false;
+  pressedRegion_.clear();
+  paintHud();
+  renderer_.setHudImage(hudImage_);
+  LOGI("net: scene ready level=%s teams=%zu models=%zu player=%u", levelKey.c_str(), netTeams_.size(),
+       netModelAliases_.size(), netPlayerId_);
+}
+
+void EngineHost::netApplySnapshot(const std::vector<uint8_t>& payload) {
+  if (!game_) return;
+  ie::proto::Reader r(payload.data(), payload.size());
+  netTick_ = r.u32();
+  struct SpawnRec {
+    uint32_t id = 0; uint8_t kind = 0, state = 0; uint16_t modelIdx = 0xffff, teamIdx = 0xffff;
+    ie::Vec3 pos; ie::Quat rot; float scale = 1.0f;
+  };
+  auto readXf = [&](ie::Vec3* pos, ie::Quat* rot, float* scale) {
+    const uint16_t qs = r.u16();
+    pos->x = ie::proto::dequantPos(r.i16(), netHalf_);
+    pos->y = ie::proto::dequantPos(r.i16(), netHalf_);
+    pos->z = ie::proto::dequantPos(r.i16(), netHalf_);
+    rot->x = ie::proto::dequantRot(r.i16());
+    rot->y = ie::proto::dequantRot(r.i16());
+    rot->z = ie::proto::dequantRot(r.i16());
+    rot->w = ie::proto::dequantRot(r.i16());
+    *scale = qs / 256.0f;
+  };
+  auto applyXf = [](ie::Abstract3D* obj, const ie::Vec3& pos, const ie::Quat& rot, float scale) {
+    if (auto* o = dynamic_cast<ie::Object3D*>(obj)) {
+      o->pos = pos; o->rot = rot; o->scale = scale; o->update();
+    } else if (auto* d = dynamic_cast<ie::Decor*>(obj)) {
+      d->pos = pos; d->scale = scale; d->update();
+    }
+  };
+  auto spawnObject = [&](const SpawnRec& sp) -> ie::Abstract3D* {
+    auto existing = netObjects_.find(sp.id);
+    if (existing != netObjects_.end() && existing->second) {
+      ie::Abstract3D* obj = existing->second;
+      applyXf(obj, sp.pos, sp.rot, sp.scale);
+      if (!obj->active) {
+        obj->destroyed = false;
+        game_->map.insertObject(obj);
+        applyXf(obj, sp.pos, sp.rot, sp.scale);
+      }
+      return obj;
+    }
+    const ie::ModelData* model = sp.modelIdx < netModelAliases_.size()
+                                     ? models_.get(netModelAliases_[sp.modelIdx]) : nullptr;
+    ie::Team* team = sp.teamIdx < netTeams_.size() ? netTeams_[sp.teamIdx]
+                    : (netTeams_.empty() ? nullptr : netTeams_[0]);
+    ie::Abstract3D* obj = nullptr;
+    switch (sp.kind) {
+      case ie::proto::WKindShip: {
+        if (!team) return nullptr;
+        auto* ship = new ie::SpaceShip(&ie::physicsPreset((sp.state & 1) ? "SS1R" : "SS1"), *game_, team,
+                                       sp.pos, model, std::make_unique<ie::Life3>(100, 100, 100), nullptr);
+        game_->own(ship);
+        ship->rot = sp.rot; ship->scale = 1.0f; ship->update();
+        if (sp.id == netPlayerId_) { ship->isPlayer = true; game_->selected = ship; }
+        obj = ship;
+        break;
+      }
+      case ie::proto::WKindAsteroid: {
+        if (!team) return nullptr;
+        auto* ast = new ie::Asteroid(game_->map, team, sp.pos, model, std::make_unique<ie::Life1>(100));
+        game_->own(ast);
+        ast->rot = sp.rot; ast->scale = sp.scale; ast->update();
+        obj = ast;
+        break;
+      }
+      case ie::proto::WKindAddon: {
+        if (!team) return nullptr;
+        ie::Vec3 col = ie::v3(1, 0, 0);
+        if (sp.state == 1) col = ie::v3(0.2f, 1, 0.2f);
+        else if (sp.state == 2) col = ie::v3(1, 0.55f, 0);
+        else if (sp.state == 3) col = ie::v3(0.4f, 0.6f, 1);
+        auto* addon = new ie::Addon(*game_, team, sp.pos, model, col, static_cast<ie::AddonKind>(sp.state & 3),
+                                    game_->map);
+        game_->own(addon);
+        addon->rot = sp.rot; addon->scale = sp.scale; addon->update();
+        obj = addon;
+        break;
+      }
+      case ie::proto::WKindBase: {
+        if (!team) return nullptr;
+        auto* base = new ie::Base(game_->map, team, sp.pos, model, sp.scale);
+        game_->own(base);
+        base->rot = sp.rot; base->scale = sp.scale; base->update();
+        obj = base;
+        break;
+      }
+      case ie::proto::WKindFlag: {
+        if (!team || !team->base) return nullptr;
+        auto* flag = new ie::Flag(*game_, *team->base, model);
+        game_->own(flag);
+        flag->rot = sp.rot; flag->scale = sp.scale; flag->update();
+        obj = flag;
+        break;
+      }
+      case ie::proto::WKindBullet:
+      case ie::proto::WKindMissile: {
+        if (!team) return nullptr;
+        ie::SpaceObject* launcher = game_->selected;
+        if (!launcher) {
+          for (const auto& kv : netObjects_) {
+            if (auto* so = dynamic_cast<ie::SpaceObject*>(kv.second)) { launcher = so; break; }
+          }
+        }
+        if (!launcher) return nullptr;
+        ie::Bullet* b = nullptr;
+        if (sp.kind == ie::proto::WKindMissile) {
+          b = new ie::HomingMissile(*game_, model, launcher, sp.pos, 2000);
+        } else {
+          const ie::Quat rq = sp.rot;
+          b = new ie::Bullet(*game_, model, launcher, sp.pos, ie::dirFromQuat(ie::qnormalize(rq)));
+        }
+        game_->own(b);
+        b->team = team; b->pos = sp.pos; b->rot = sp.rot; b->scale = sp.scale; b->update();
+        obj = b;
+        break;
+      }
+      case ie::proto::WKindArk: {
+        if (!team) return nullptr;
+        auto* ark = new ie::Ark(game_->map, team, sp.pos, model);
+        game_->own(ark);
+        ark->rot = sp.rot; ark->scale = sp.scale; ark->update();
+        obj = ark;
+        break;
+      }
+      case ie::proto::WKindBillboard: {
+        auto* dec = new ie::Decor(sp.pos, sp.scale);
+        game_->own(dec);
+        game_->map.live.push_back(dec);
+        obj = dec;
+        break;
+      }
+      default: break;
+    }
+    if (obj) {
+      obj->id = static_cast<int>(sp.id);
+      obj->active = true;
+      netObjects_[sp.id] = obj;
+    }
+    return obj;
+  };
+
+  const uint16_t spawnCount = r.u16();
+  std::vector<SpawnRec> spawns(spawnCount);
+  for (uint16_t i = 0; i < spawnCount; ++i) {
+    SpawnRec& sp = spawns[i];
+    sp.id = r.u32(); sp.kind = r.u8(); sp.state = r.u8();
+    sp.modelIdx = r.u16(); sp.teamIdx = r.u16();
+    readXf(&sp.pos, &sp.rot, &sp.scale);
+  }
+  // Bases must exist before flags bind to them; everything else spawns first.
+  for (const SpawnRec& sp : spawns) if (sp.kind != ie::proto::WKindFlag) spawnObject(sp);
+  for (const SpawnRec& sp : spawns) if (sp.kind == ie::proto::WKindFlag) spawnObject(sp);
+
+  const uint16_t poseCount = r.u16();
+  for (uint16_t i = 0; i < poseCount; ++i) {
+    const uint32_t id = r.u32();
+    ie::Vec3 pos; ie::Quat rot; float scale = 1.0f;
+    readXf(&pos, &rot, &scale);
+    auto it = netObjects_.find(id);
+    if (it != netObjects_.end() && it->second && it->second->active) applyXf(it->second, pos, rot, scale);
+  }
+  const uint16_t removalCount = r.u16();
+  for (uint16_t i = 0; i < removalCount; ++i) {
+    const uint32_t id = r.u32();
+    auto it = netObjects_.find(id);
+    if (it != netObjects_.end() && it->second && it->second->active) {
+      if (it->second == game_->selected) { /* keep selected pointer for respawn camera */ }
+      game_->map.removeObject(it->second);
+      it->second->destroyed = true;
+    }
+  }
+}
+
+void EngineHost::netApplyEvents(const std::vector<uint8_t>& payload) {
+  if (!game_) return;
+  ie::proto::Reader r(payload.data(), payload.size());
+  static const char* kSfx[] = {"button", "missileSound", "bulletSound", "hitSound",
+                               "addonSound", "farExplosion", "closeExplosion", "absorbSound"};
+  static const char* kVoice[] = {"welcome", "youLost", "objectiveCompleted", "criticalDamage",
+                                 "incomingHomingMissile", "leavingFieldOfBattle", "missileIncoming",
+                                 "newEnemyWave", "youWereTeleported", "ourFlagWasStolen", "targetAquired",
+                                 "teleported", "warning", "ourTeamHasTheFlag", "enemyTeamHasTheFlag",
+                                 "ourTeamRecoveredTheFlag", "enemyTeamRecoveredTheFlag"};
+  const uint16_t count = r.u16();
+  for (uint16_t i = 0; i < count; ++i) {
+    const uint8_t type = r.u8();
+    if (type == ie::proto::EvSound) {
+      const uint8_t id = r.u8(); const uint8_t vol = r.u8(); const int8_t pan = r.i8();
+      if (id < sizeof(kSfx) / sizeof(kSfx[0])) ieAudioPlay(kSfx[id], vol / 255.0f, pan / 127.0f);
+    } else if (type == ie::proto::EvVoice) {
+      const uint8_t id = r.u8();
+      if (id < sizeof(kVoice) / sizeof(kVoice[0])) {
+        const std::string field = kVoice[id];
+        auto fit = voiceFiles_.find(field);
+        if (fit != voiceFiles_.end() && !fit->second.empty()) ieAudioPlay(fit->second, 1.0f, 0.0f);
+        auto tit = voiceTexts_.find(field);
+        if (tit != voiceTexts_.end()) {
+          game_->notificationText = tit->second;
+          game_->notificationTime = 3000.0f;
+        }
+      }
+    } else if (type == ie::proto::EvExplosion) {
+      const float x = ie::proto::dequantPos(r.i16(), netHalf_);
+      const float y = ie::proto::dequantPos(r.i16(), netHalf_);
+      const float z = ie::proto::dequantPos(r.i16(), netHalf_);
+      const float scale = r.f32();
+      const uint16_t life = r.u16();
+      const uint8_t smoke = r.u8(); (void)r.u8(); (void)r.u16(); (void)r.u32();
+      ExplosionFx fx;
+      fx.pos = ie::v3(x, y, z); fx.scale = scale; fx.life = life > 0 ? life : 650.0f;
+      explosions_.push_back(fx);
+      const int smokeN = std::min<int>(smoke > 0 ? smoke : std::max(2, static_cast<int>(std::lround(2 + scale * 2))), 24);
+      for (int k = 0; k < smokeN && smoke_.size() < 420; ++k) {
+        const float a = nextFxRandom() * 2.0f * kPi;
+        const float b = (nextFxRandom() - 0.5f) * kPi;
+        const float dx = std::cos(a) * std::cos(b), dy = std::sin(b), dz = std::sin(a) * std::cos(b);
+        const float off = scale * 0.45f;
+        const float vel = scale * (1.2f + nextFxRandom() * 2.4f);
+        spawnSmoke(x + dx * off, y + dy * off, z + dz * off, dx * vel, dy * vel, dz * vel,
+                   scale * 0.3f, scale * (1.1f + nextFxRandom() * 1.2f),
+                   900.0f + nextFxRandom() * 500.0f, 0.95f, 0.8f);
+      }
+    } else break;
+  }
+}
+
+void EngineHost::netApplyHud(const std::vector<uint8_t>& payload) {
+  if (!game_) return;
+  ie::proto::Reader r(payload.data(), payload.size());
+  (void)r.u32();  // tick
+  netMatchLeft_ = r.f32();
+  netCountdown_ = r.u8();
+  netDeathCause_ = r.str();
+  const uint8_t lifeCount = r.u8();
+  netLifeBars_.clear();
+  for (uint8_t i = 0; i < lifeCount; ++i) {
+    const float v = r.f32(), m = r.f32();
+    netLifeBars_.push_back({v, m});
+  }
+  netHasOutside_ = r.u8() != 0;
+  if (netHasOutside_) { netOutsideLeft_ = r.f32(); netOutsideTotal_ = r.f32(); }
+  netHasRespawn_ = r.u8() != 0;
+  if (netHasRespawn_) { netRespawnLeft_ = r.f32(); netRespawnTotal_ = r.f32(); }
+  netSpeed_ = r.f32();
+  netMissileWarn_ = r.u8() != 0;
+  netLockOn_ = r.u8() != 0;
+  netHomings_ = r.u8();
+  netNitroPct_ = r.u8();
+  const uint8_t teamCount = r.u8();
+  for (uint8_t i = 0; i < teamCount; ++i) {
+    const std::string name = r.str();
+    const float points = r.f32(), kills = r.f32(), hillMs = r.f32(), timeMs = r.f32();
+    auto it = game_->teams.find(name);
+    if (it != game_->teams.end()) {
+      it->second->points = points;
+      it->second->kills = kills;
+      it->second->hillMs = hillMs;
+      it->second->timeMs = timeMs;
+    }
+  }
+  const uint8_t shipCount = r.u8();
+  netShipPct_.clear();
+  for (uint8_t i = 0; i < shipCount; ++i) {
+    const uint32_t id = r.u32(); const uint8_t pct = r.u8();
+    netShipPct_[id] = pct;
+  }
+  netSelectedId_ = r.u32();
+  (void)r.u8();  // finished
+  netHudValid_ = true;
+  if (auto* ship = dynamic_cast<ie::SpaceShip*>(game_->selected)) {
+    ship->homings = netHomings_;
+    ship->nitro = netNitroPct_ / 100.0f * 3000.0f;
+  }
+}
+
+void EngineHost::netApplyResult(const std::vector<uint8_t>& payload) {
+  ie::proto::Reader r(payload.data(), payload.size());
+  resultWon_ = r.u8() != 0;
+  resultReward_ = r.str();
+  resultMessage_ = r.str();
+  resultDraw_ = resultReward_ == "Draw";
+  netResultShown_ = true;
+  netFinished_ = true;
+  stopNetGame(false);
+  startLevel("background", true);
+  screen_ = UiScreen::Result;
+  paintResult();
+  renderer_.setHudImage(hudImage_);
+}
+
+void EngineHost::updateNet(float dtSeconds) {
+  if (dtSeconds < 0) dtSeconds = 0;
+  if (dtSeconds > 0.1f) dtSeconds = 0.1f;
+  gameTime_ += dtSeconds;
+  std::vector<uint8_t> frame;
+  int guard = 0;
+  while (guard++ < 40 && ieandroid::netPollFrame(&frame)) {
+    if (frame.size() < ie::proto::HEADER_SIZE) continue;
+    try {
+      const ie::proto::DecodedFrame df = ie::proto::decodeFrame(frame.data(), frame.size());
+      switch (df.type) {
+        case ie::proto::Scene: netApplyScene(df.payload); break;
+        case ie::proto::Snapshot: if (netActive_) netApplySnapshot(df.payload); break;
+        case ie::proto::Events: if (netActive_) netApplyEvents(df.payload); break;
+        case ie::proto::Hud: if (netActive_) netApplyHud(df.payload); break;
+        case ie::proto::Result: netApplyResult(df.payload); return;
+        case ie::proto::Error: {
+          ie::proto::Reader er(df.payload.data(), df.payload.size());
+          const std::string msg = er.str();
+          if (netJoining_) {
+            netError_ = msg;
+            netStatus_ = "error";
+            ieandroid::netDisconnect();
+            netJoining_ = false;
+            netJoinSent_ = false;
+            netOpen_ = false;
+            paintMenu();
+            renderer_.setHudImage(hudImage_);
+          } else if (netActive_) {
+            resultWon_ = false; resultDraw_ = false; resultReward_ = "Defeat";
+            resultMessage_ = msg.empty() ? "Server error" : msg;
+            stopNetGame(false);
+            startLevel("background", true);
+            screen_ = UiScreen::Result;
+            paintResult();
+            renderer_.setHudImage(hudImage_);
+            return;
+          }
+          break;
+        }
+        default: break;
+      }
+    } catch (const std::exception& e) {
+      netError_ = std::string("protocol error: ") + e.what();
+    }
+  }
+  if (netJoining_) {
+    netJoinTimer_ += dtSeconds;
+    if (netOpen_) {
+      if (!netJoinSent_) {
+        netSendJoin();
+        netJoinSent_ = true;
+        netStatus_ = "joining\xE2\x80\xA6";
+        netJoinTimer_ = 0.0;
+      } else if (netJoinTimer_ > 15.0) {
+        netError_ = "timeout waiting for the Scene frame";
+        netStatus_ = "error";
+        ieandroid::netDisconnect();
+        netJoining_ = false;
+        netJoinSent_ = false;
+        netOpen_ = false;
+        paintMenu();
+        renderer_.setHudImage(hudImage_);
+      }
+    } else if (!netError_.empty()) {
+      netStatus_ = "error";
+      ieandroid::netDisconnect();
+      netJoining_ = false;
+      netJoinSent_ = false;
+      paintMenu();
+      renderer_.setHudImage(hudImage_);
+    }
+    return;
+  }
+  if (!netActive_) return;
+  if (netOpen_) netOpenSeen_ = true;
+  if (netOpenSeen_ && !netOpen_ && !netFinished_ && screen_ != UiScreen::Result) {
+    resultWon_ = false; resultDraw_ = false; resultReward_ = "Defeat";
+    resultMessage_ = "Connection lost";
+    stopNetGame(false);
+    startLevel("background", true);
+    screen_ = UiScreen::Result;
+    paintResult();
+    renderer_.setHudImage(hudImage_);
+    return;
+  }
+  updateEffects(dtSeconds * 1000.0f);
+  if (game_) {
+    if (game_->notificationTime > 0) game_->notificationTime -= dtSeconds * 1000.0f;
+    // Engine smoke trails for the synthetic ships (client-side, same as local).
+    netSmokeTimer_ += dtSeconds;
+    if (netSmokeTimer_ >= 0.055 && screen_ == UiScreen::Game) {
+      netSmokeTimer_ = 0.0;
+      for (ie::Abstract3D* obj : game_->map.live) {
+        auto* ship = dynamic_cast<ie::SpaceShip*>(obj);
+        if (!ship || !ship->active || smoke_.size() >= 360) continue;
+        const float speed = ie::vlen(ship->vel);
+        if (speed < 1.0f) continue;
+        const float frac = std::min(1.0f, speed / std::max(1.0f, ship->physics->velMax));
+        const float jitter = (nextFxRandom() - 0.5f) * 0.5f;
+        const ie::Vec3 pos = ie::v3(
+            ship->lastPos.x - ship->dir.x * 0.9f + ship->side.x * jitter,
+            ship->lastPos.y - ship->dir.y * 0.9f + ship->side.y * jitter,
+            ship->lastPos.z - ship->dir.z * 0.9f + ship->side.z * jitter);
+        spawnSmoke(pos.x, pos.y, pos.z, ship->vel.x * 0.05f, ship->vel.y * 0.05f, ship->vel.z * 0.05f,
+                   0.35f, 2.3f + 1.5f * frac, 1600.0f, frac, 0.6f);
+      }
+    }
+  }
+  if (screen_ == UiScreen::Paused) {
+    netInputTimer_ += dtSeconds;
+    if (netInputTimer_ >= 0.25) { netInputTimer_ = 0.0; netSendInput(); }
+  } else if (screen_ == UiScreen::Game) {
+    netInputTimer_ += dtSeconds;
+    if (netInputTimer_ >= 1.0 / 30.0) { netInputTimer_ = 0.0; netSendInput(); }
+    netPingTimer_ += dtSeconds;
+    if (netPingTimer_ >= 2.0) {
+      netPingTimer_ = 0.0;
+      ie::proto::Writer w; w.u32(netPingId_++);
+      const auto f = ie::proto::encodeFrame(ie::proto::Ping, w.data().data(), w.size(), false);
+      ieandroid::netSend(f);
+    }
+  }
+}
+
+// ============================================================================
 void EngineHost::tick(float dtSeconds) {
   if (!game_) return;
   if (statusTimer_ > 0) {
     statusTimer_ -= dtSeconds;
     if (statusTimer_ <= 0) statusMessage_.clear();
   }
+  // Gamepad Start button: toggle pause/resume. The latch is set on the Java
+  // thread when Start transitions down, so even a very short press between
+  // two native ticks is never lost.
+  if (padPauseLatch_.exchange(false)) {
+    if (screen_ == UiScreen::Game) {
+      goBackScreen();
+      return;
+    }
+    if (screen_ == UiScreen::Paused) {
+      screen_ = UiScreen::Game;
+      gameFrozen_ = false;
+      paintHud();
+      renderer_.setHudImage(hudImage_);
+      return;
+    }
+  }
+  if (netActive_ || netJoining_) {
+    updateNet(dtSeconds);
+    return;
+  }
   if (screen_ == UiScreen::Paused || gameFrozen_) return;
   if (screen_ == UiScreen::Game) {
-    game_->input.stickX = input_.steerX;
-    game_->input.stickY = input_.steerY;
-    game_->input.throttle = input_.throttle;
-    game_->input.fire = input_.fire;
-    game_->input.homing = input_.homing;
-    game_->input.nitro = input_.nitro;
+    auto padAxis = [](float v) {
+      const float dz = 0.15f;
+      const float a = std::fabs(v) < dz ? 0.0f : (std::fabs(v) - dz) / (1.0f - dz);
+      return v < 0 ? -a : a;
+    };
+    float sx = input_.steerX, sy = input_.steerY, thr = input_.throttle;
+    bool fire = input_.fire, homing = input_.homing, nitro = input_.nitro;
+    const float plx = padAxis(padLx_.load()), ply = padAxis(padLy_.load());
+    const float prt = padRt_.load();
+    const int pb = padButtons_.load();
+    if (std::fabs(plx) > 0.0f) sx = plx;
+    if (std::fabs(ply) > 0.0f) sy = ply;
+    if (std::fabs(padHatX_.load()) > 0.5f) sx = padHatX_.load() > 0 ? 1.0f : -1.0f;
+    if (std::fabs(padHatY_.load()) > 0.5f) sy = padHatY_.load() > 0 ? 1.0f : -1.0f;
+    if (prt > 0.05f) thr = prt;
+    if (pb & (1 << 0)) fire = true;
+    if (pb & (1 << 1)) homing = true;
+    if (pb & (1 << 2)) nitro = true;
+    game_->input.stickX = sx;
+    game_->input.stickY = sy;
+    game_->input.throttle = thr;
+    game_->input.fire = fire;
+    game_->input.homing = homing;
+    game_->input.nitro = nitro;
     game_->axisX = axisX_;
     game_->axisY = axisY_;
   }
@@ -1463,6 +2618,7 @@ void EngineHost::tick(float dtSeconds) {
     resultReward_ = game_->resultReward;
     resultMessage_ = game_->resultMessage;
     resultDraw_ = resultReward_ == "Draw";
+    saveScoreAndPublish();
     // Web hands over to the result route, whose backdrop is the menu scene.
     startLevel("background", true);
     screen_ = UiScreen::Result;
@@ -1601,7 +2757,7 @@ void EngineHost::updateEffects(float dtMs) {
 
 void EngineHost::computeCamera(RenderCamera* cam, uint32_t w, uint32_t h) {
   float pos[3], center[3], up[3];
-  if (game_ && game_->selected && game_->selected->active) {
+  if (game_ && game_->selected && (game_->selected->active || netActive_)) {
     const ie::SpaceObject* o = game_->selected;
     const ie::Quat local = ie::ypr(0.0f, kPi / 16.0f, 0.0f);
     const ie::Quat q = ie::qmul(o->rot, local);
@@ -1988,6 +3144,7 @@ void EngineHost::render() {
   } else {
     computeCamera(&cam, static_cast<uint32_t>(std::max(1.0f, screenW_)),
                   static_cast<uint32_t>(std::max(1.0f, screenH_)));
+    if (vrEnabled_) updateVrCamera(&cam);
   }
   lastCam_ = cam;
   renderer_.setCamera(cam, skyHsb_, 0.1f, renderDistance_);
@@ -2032,6 +3189,12 @@ void EngineHost::renderIfReady(float dtSeconds) {
   }
   hudTimer_ += dtSeconds;
   logTimer_ += dtSeconds;
+  servicePollTimer_ += dtSeconds;
+  if (servicePollTimer_ >= 0.2) {
+    servicePollTimer_ = 0.0;
+    if (promptPending_) pollPromptResult();
+    refreshServiceState();
+  }
   if (hudTimer_ >= (screen_ == UiScreen::Game ? 0.05 : 0.25)) {
     hudTimer_ = 0.0;
     if (screen_ == UiScreen::Game) paintHud();
@@ -2061,6 +3224,7 @@ void EngineHost::paintHud() {
   p.setFamily(1);
   computeCamera(&lastCam_, static_cast<uint32_t>(std::max(1.0f, screenW_)),
                 static_cast<uint32_t>(std::max(1.0f, screenH_)));
+  if (vrEnabled_ && screen_ == UiScreen::Game) updateVrCamera(&lastCam_);
   Frustum fr{};
   float vp[16];
   mat4Mul(vp, lastCam_.proj, lastCam_.view);
@@ -2141,8 +3305,10 @@ void EngineHost::paintHud() {
   if (!score.empty()) p.text(score, W / 2, padY + 28, 30, 255, 255, 255, 255, 1, true);
 
   // ---- match clock
-  if (game_ && sel && sel->team && game_->matchTimeMs > 0) {
-    const float left = std::max(0.0f, game_->matchTimeMs - sel->team->timeMs);
+  if (game_ && sel && sel->team && ((netActive_ && netHudValid_ && netMatchLeft_ >= 0.0f) || game_->matchTimeMs > 0)) {
+    const float left = netActive_ && netHudValid_
+        ? std::max(0.0f, netMatchLeft_)
+        : std::max(0.0f, game_->matchTimeMs - sel->team->timeMs);
     const std::string clock = formatClockMs(left);
     if (left <= 30000.0f) p.text(clock, W / 2, padY + 52, 22, 255, 204, 85, 255, 1, true, false);
     else p.text(clock, W / 2, padY + 52, 22, accent8[0], accent8[1], accent8[2], 255, 1, true, false);
@@ -2150,10 +3316,11 @@ void EngineHost::paintHud() {
 
   // ---- speed + life bars
   float speed = 0.0f;
-  if (sel) speed = ie::vlen(sel->vel);
+  if (netActive_ && netHudValid_) speed = netSpeed_;
+  else if (sel) speed = ie::vlen(sel->vel);
   p.text("SPD " + std::to_string(static_cast<int>(std::lround(speed))), W / 2 - 150, padY + 8 - 13, 24,
          255, 255, 255, 235, 2, true);
-  if (sel && sel->life) {
+  if (sel && (sel->life || (netActive_ && !netLifeBars_.empty()))) {
     auto lifeColor = [](float value, float max) -> std::array<uint8_t, 3> {
       const float ratio = max <= 0 ? 0 : clampf(value / max, 0.0f, 1.0f);
       const float r = (((1.0f * (1 - ratio) + 0.2f * ratio) / 2.0f) * 0.7f * 255.0f);
@@ -2163,7 +3330,27 @@ void EngineHost::paintHud() {
     };
     const float y = padY + 8;
     const float hh = 12;
-    if (auto* l3 = dynamic_cast<ie::Life3*>(sel->life.get())) {
+    if (netActive_ && netHudValid_ && !netLifeBars_.empty()) {
+      const int n = static_cast<int>(netLifeBars_.size());
+      if (n >= 3) {
+        for (int i = 0; i < 3; ++i) {
+          const float x = W / 2 - 117 + i * 80;
+          const float w = 72;
+          const float val = netLifeBars_[i].first, mx = netLifeBars_[i].second;
+          p.fillRect(x - 4, y - 4, w + 8, hh + 8, 0, 0, 0, 128);
+          const float frac = mx > 0 ? clampf(val / mx, 0.0f, 1.0f) : 0.0f;
+          const auto c = lifeColor(val, mx);
+          p.fillRect(x, y, w * frac, hh, c[0], c[1], c[2], 255);
+        }
+      } else {
+        const float x = W / 2 - 75, w = 150;
+        const float val = netLifeBars_[0].first, mx = netLifeBars_[0].second;
+        p.fillRect(x - 4, y - 4, w + 8, hh + 8, 0, 0, 0, 128);
+        const float frac = mx > 0 ? clampf(val / mx, 0.0f, 1.0f) : 0.0f;
+        const auto c = lifeColor(val, mx);
+        p.fillRect(x, y, w * frac, hh, c[0], c[1], c[2], 255);
+      }
+    } else if (auto* l3 = dynamic_cast<ie::Life3*>(sel->life.get())) {
       const float vals[3] = {l3->left(), l3->center(), l3->right()};
       const float maxs[3] = {l3->maxLeft(), l3->maxCenter(), l3->maxRight()};
       for (int i = 0; i < 3; ++i) {
@@ -2174,7 +3361,7 @@ void EngineHost::paintHud() {
         const auto c = lifeColor(vals[i], maxs[i]);
         p.fillRect(x, y, w * frac, hh, c[0], c[1], c[2], 255);
       }
-    } else {
+    } else if (sel->life) {
       const float x = W / 2 - 75, w = 150;
       p.fillRect(x - 4, y - 4, w + 8, hh + 8, 0, 0, 0, 128);
       const float frac = clampf(sel->life->total() / 100.0f, 0.0f, 1.0f);
@@ -2241,7 +3428,12 @@ void EngineHost::paintHud() {
           const std::string icon = iconForModel(ship->model);
           m.icon = icon.empty() ? "_over.png" : icon;
           if (ship->team) { m.color[0] = ship->team->color.x; m.color[1] = ship->team->color.y; m.color[2] = ship->team->color.z; }
-          m.label = std::to_string(static_cast<int>(std::floor(ship->lifePercentage() * 100.0f))) + "%";
+          int pctVal = static_cast<int>(std::floor(ship->lifePercentage() * 100.0f));
+          if (netActive_ && netHudValid_) {
+            auto pit = netShipPct_.find(static_cast<uint32_t>(ship->id));
+            if (pit != netShipPct_.end()) pctVal = pit->second;
+          }
+          m.label = std::to_string(pctVal) + "%";
           marks.push_back(m);
           return;
         }
@@ -2354,12 +3546,17 @@ void EngineHost::paintHud() {
   if (game_ && sel) {
     float timerLeft = -1, timerTotal = 1;
     bool outside = false;
-    for (const auto& t : game_->map.outsideObjects) {
-      if (t.obj == sel) { timerLeft = std::max(0.0f, t.max - t.elapsed); timerTotal = t.max; outside = true; break; }
-    }
-    if (timerLeft < 0) {
-      for (const auto& t : game_->map.respawned) {
-        if (t.obj == sel) { timerLeft = std::max(0.0f, t.max - t.elapsed); timerTotal = t.max; break; }
+    if (netActive_ && netHudValid_) {
+      if (netHasOutside_) { timerLeft = std::max(0.0f, netOutsideLeft_); timerTotal = netOutsideTotal_; outside = true; }
+      else if (netHasRespawn_) { timerLeft = std::max(0.0f, netRespawnLeft_); timerTotal = netRespawnTotal_; }
+    } else {
+      for (const auto& t : game_->map.outsideObjects) {
+        if (t.obj == sel) { timerLeft = std::max(0.0f, t.max - t.elapsed); timerTotal = t.max; outside = true; break; }
+      }
+      if (timerLeft < 0) {
+        for (const auto& t : game_->map.respawned) {
+          if (t.obj == sel) { timerLeft = std::max(0.0f, t.max - t.elapsed); timerTotal = t.max; break; }
+        }
       }
     }
     if (timerLeft >= 0) {
@@ -2378,8 +3575,10 @@ void EngineHost::paintHud() {
                  outside ? 122 : accent8[1], outside ? 82 : accent8[2], 255);
     }
   }
-  if (game_ && game_->startCountdownMs > 0) {
-    const int n = static_cast<int>(std::ceil(game_->startCountdownMs / 1000.0f));
+  if (game_ && ((netActive_ && netHudValid_ && netCountdown_ > 0) ||
+                (!netActive_ && game_->startCountdownMs > 0))) {
+    const int n = netActive_ ? netCountdown_
+                             : static_cast<int>(std::ceil(game_->startCountdownMs / 1000.0f));
     p.text(std::to_string(n), W / 2, H * 0.36f, 120, accent8[0], accent8[1], accent8[2], 255, 1, true);
     p.text("READY IN", W / 2, H * 0.36f - 52, 30, accent8[0], accent8[1], accent8[2], 255, 1, true);
   }
@@ -2423,8 +3622,9 @@ void EngineHost::paintHud() {
     const uint8_t iconA = 255;
     for (int i = 0; i < 3; ++i) {
       const float x = startX + i * (size + gap);
-      p.fillRect(x, y, size, size, 0, 0, 0, 89);
-      p.strokeRect(x, y, size, size, accent8[0], accent8[1], accent8[2], 89);
+      if (i == 1 && vrEnabled_) p.fillRect(x, y, size, size, accent8[0], accent8[1], accent8[2], 60);
+      else p.fillRect(x, y, size, size, 0, 0, 0, 89);
+      p.strokeRect(x, y, size, size, accent8[0], accent8[1], accent8[2], vrEnabled_ && i == 1 ? 200 : 89);
       const float cx = x + size / 2, cy = y + size / 2;
       // SVG viewBox 24 -> 20px glyph => 0.833 px per unit.
       const float u = 20.0f / 24.0f;
@@ -2533,6 +3733,7 @@ void EngineHost::paintMenu() {
     addRegion("fs", 1220, 22, 44, 44);
     // VR goggles (x = 1168, y = 22, size 44).
     box(1168, 22, 44);
+    if (vrEnabled_) p.strokeRect(1168, 22, 44, 44, accent[0], accent[1], accent[2], 220);
     {
       const float lx = 1168 + 8.4f, ly = 22 + 14.5f, lensW = 11.4f, h = 15.0f;
       p.strokeRect(lx, ly, lensW, h, accent[0], accent[1], accent[2], 210);
@@ -2590,6 +3791,10 @@ void EngineHost::paintMenu() {
     case UiScreen::Settings: crumbs = {"MAIN MENU", "SETTINGS"}; break;
     case UiScreen::About: crumbs = {"MAIN MENU", "ABOUT"}; break;
     case UiScreen::Message: crumbs = {"MAIN MENU", messageTitle_}; break;
+    case UiScreen::Hangar: crumbs = {"MAIN MENU", "HANGAR"}; break;
+    case UiScreen::Social: crumbs = {"MAIN MENU", "SOCIAL"}; break;
+    case UiScreen::Shop: crumbs = {"MAIN MENU", "HANGAR", "SHOP"}; break;
+    case UiScreen::Multiplayer: crumbs = {"MAIN MENU", "MULTIPLAYER"}; break;
     default: crumbs = {"MAIN MENU"}; break;
   }
 
@@ -2617,7 +3822,7 @@ void EngineHost::paintMenu() {
       }
       x += w + (current ? 0.0f : sepW);
     }
-    textMid("s \xE2\x80\x94", 1120 - 24, 24, 13, accent[0], accent[1], accent[2], 255, 2, false, true);
+    textMid(satsLabel(walletSats_), 1120 - 24, 24, 13, accent[0], accent[1], accent[2], 255, 2, false, true);
   }
 
   struct IconDef { std::string id, label, file; };
@@ -2923,7 +4128,27 @@ void EngineHost::paintMenu() {
         ly += 16;
         textMid("HIGH SCORES", rightX + 20, ly, 14, 255, 255, 255, 204, 0, false, false);
         ly += 14 * 1.5f + 2;  // Web paintLines advance + next line gapBefore 2
-        textMid("no scores yet", rightX + 20, ly, 12, 255, 255, 255, 115, 0, false, false);
+        std::vector<std::string> rows;
+        for (const LocalScoreRun& r : localScores_) {
+          if (!r.control) continue;
+          if (!briefingSave_.empty() && r.save != briefingSave_) continue;
+          if (!briefingScoreType_.empty() && r.type != briefingScoreType_) continue;
+          char buf[128];
+          if (r.type == "TT") std::snprintf(buf, sizeof(buf), "%s - %s", r.name.c_str(), formatTimeMs(static_cast<float>(r.timeMs)).c_str());
+          else if (r.type == "CTF") std::snprintf(buf, sizeof(buf), "%s - %d", r.name.c_str(), r.points);
+          else if (r.type == "KOTS") std::snprintf(buf, sizeof(buf), "%s - %s", r.name.c_str(), formatClockMs(static_cast<float>(r.score)).c_str());
+          else std::snprintf(buf, sizeof(buf), "%s - %d", r.name.c_str(), r.score);
+          rows.push_back(buf);
+        }
+        std::sort(rows.begin(), rows.end());
+        if (rows.empty()) {
+          textMid("no scores yet", rightX + 20, ly, 12, 255, 255, 255, 115, 0, false, false);
+        } else {
+          for (size_t i = 0; i < rows.size() && i < 5; ++i) {
+            textMid(rows[i], rightX + 20, ly, 12, 255, 255, 255, 184, 0, false, false);
+            ly += 12 * 1.45f + 2;
+          }
+        }
       }
       if (briefingLevel_.rfind("tt-", 0) == 0) {
         textMid("beat the clock, collect the gates", rightX + 20, colY + colH - 20, 13, 255, 255, 255,
@@ -3097,6 +4322,312 @@ void EngineHost::paintMenu() {
         line("Look around", "Move / rotate the device");
         line("Re-centre", "Tap the scene");
         line("Input", "Gamepad, keyboard or touch");
+      }
+      break;
+    }
+    case UiScreen::Hangar: {
+      const float colY = 56, colH = 664;
+      const float leftX = 0, leftW = 552, rightX = 568, rightW = 552;
+      const AimbotPreset* ab = currentAimbot();
+      auto rowButton = [&](const std::string& id, const std::string& label, const std::string& value,
+                           float x, float y, float w, float h) {
+        p.fillRect(x, y, w, h, 10, 14, 22, 184);
+        p.strokeRect(x, y, w, h, accent[0], accent[1], accent[2], 71);
+        textMid(label, x + 12, y + h / 2 + 1, 15, accent[0], accent[1], accent[2], 255, 0, false, true);
+        if (!value.empty()) textMid(value, x + w - 12, y + h / 2 + 1, 13, 255, 255, 255, 184, 2, false, false);
+        addRegion(id, x, y, w, h);
+      };
+      // Left: ship portrait, wallet balance, aimbot panel, links.
+      drawIcon("Fighter3_icon.png", leftX + leftW * 0.5f - 72, colY + 30, 144, 144);
+      textMid("FIGHTER 3", leftX + leftW * 0.5f, colY + 190, 22, accent[0], accent[1], accent[2], 255, 1, false, true);
+      textMid("multi-role interceptor", leftX + leftW * 0.5f, colY + 214, 13, 255, 255, 255, 153, 1, false, false);
+      textMid(satsLabel(walletSats_) + (walletConnected_ ? " \xC2\xB7 Lightning linked" : " \xC2\xB7 no wallet linked"),
+              leftX + leftW * 0.5f, colY + 242, 12, 255, 255, 255, 184, 1, false, false);
+      float ly = colY + 270;
+      textMid("AIMBOT", leftX + leftW * 0.5f, ly, 15, 255, 255, 255, 235, 1, false, true);
+      ly += 22;
+      const float lx = leftX + 20, rx = leftX + leftW - 20;
+      auto statLine = [&](const char* l, const std::string& r) {
+        textMid(l, lx, ly, 14, 255, 255, 255, 184, 0, false, false);
+        textMid(r, rx, ly, 14, 255, 255, 255, 255, 2, false, false);
+        ly += 22;
+      };
+      char buf[64];
+      statLine("Preset", ab->label);
+      std::snprintf(buf, sizeof(buf), "%.0f\xC2\xB0", std::acos(static_cast<double>(ab->angle)) * 180.0 / kPi);
+      statLine("Aim cone", buf);
+      std::snprintf(buf, sizeof(buf), "%.0f u", ab->distance);
+      statLine("Range", buf);
+      std::snprintf(buf, sizeof(buf), "\xE2\x89\xA4 %.0f%%", ab->threshold * 100.0f);
+      statLine("Engage stick", buf);
+      std::snprintf(buf, sizeof(buf), "%.0f%%", ab->assist * 100.0f);
+      statLine("Assist", buf);
+      int unlocked = 0;
+      for (const auto& ap : kAimbotPresets) if (aimbotOwned(ap.id)) ++unlocked;
+      statLine("Unlocked", std::to_string(unlocked) + " presets");
+      float by = colY + 446;
+      rowButton("aimbot", "Aimbot preset", ab->label, lx, by, leftW - 40, 42); by += 50;
+      rowButton("/shop", "Shop", satsLabel(walletSats_), lx, by, leftW - 40, 42); by += 50;
+      rowButton("/social", "Social", "identity & messages", lx, by, leftW - 40, 42); by += 50;
+      rowButton("refresh-wallet", "Refresh Lightning wallet", "", lx, by, leftW - 40, 42);
+      // Right: ship stats.
+      textMid("SHIP", rightX + 20, colY + 22 + 4, 19, 255, 255, 255, 255, 0, false, true);
+      float ry = colY + 22 + 34;
+      const char* stats[][2] = {
+          {"Hull", "100 | 100 | 100"},
+          {"Top speed", "64 u/s"},
+          {"Thrust", "128 u/s\xC2\xB2"},
+          {"Turn rate", "2.9\xC2\xB0 / frame"},
+          {"Cannon", "2 mounts, 200 ms cycle"},
+          {"Homing missiles", "2 carried, 2 per pickup"},
+          {"Nitro", "3 s burn at 7.5\xC3\x97 thrust"},
+          {"Shield", "absorbs 10 hits"},
+          {"Repair", "restores the full hull"},
+      };
+      for (const auto& st : stats) {
+        textMid(st[0], rightX + 20, ry, 14, 255, 255, 255, 184, 0, false, false);
+        textMid(st[1], rightX + rightW - 20, ry, 14, 255, 255, 255, 255, 2, false, false);
+        ry += 30;
+      }
+      ry += 12;
+      textMid("Keyboard, gamepad and VR controls live under", rightX + 20, ry, 12, 255, 255, 255, 128, 0, false, false);
+      textMid("SETTINGS > CONTROLS.", rightX + 20, ry + 18, 12, 255, 255, 255, 128, 0, false, false);
+      break;
+    }
+    case UiScreen::Social: {
+      const float colY = 56, colH = 664;
+      const float leftX = 0, leftW = 552, rightX = 568, rightW = 552;
+      auto rowButton = [&](const std::string& id, const std::string& label, const std::string& value,
+                           float x, float y, float w, float h) {
+        p.fillRect(x, y, w, h, 10, 14, 22, 184);
+        p.strokeRect(x, y, w, h, accent[0], accent[1], accent[2], 71);
+        textMid(label, x + 12, y + h / 2 + 1, 14, accent[0], accent[1], accent[2], 255, 0, false, true);
+        if (!value.empty()) textMid(value, x + w - 12, y + h / 2 + 1, 12, 255, 255, 255, 184, 2, false, false);
+        addRegion(id, x, y, w, h);
+      };
+      // Left: high scores + wallet.
+      textMid("HIGH SCORES", leftX + 20, colY + 22 + 4, 19, 255, 255, 255, 255, 0, false, true);
+      float ly = colY + 22 + 34;
+      if (highScores_.empty()) {
+        textMid("no scores on Nostr yet — press refresh", leftX + 20, ly, 12, 255, 255, 255, 128, 0, false, false);
+        ly += 22;
+      } else {
+        for (const auto& h : highScores_) {
+          textMid(h.label, leftX + 20, ly, 13, 255, 255, 255, 217, 0, false, true);
+          ly += 18;
+          textMid(h.value, leftX + 20, ly, 13, 255, 255, 255, 184, 0, false, false);
+          textMid(h.name.empty() ? shortNpubOf(h.owner) : h.name, leftX + leftW - 20, ly, 13, 255, 255, 255, 184, 2, false, false);
+          ly += 22;
+        }
+      }
+      ly += 10;
+      textMid("LIGHTNING WALLET (NIP-47)", leftX + 20, ly, 13, 255, 255, 255, 184, 0, false, false);
+      ly += 20;
+      const std::string wline = !walletStatus_.empty() ? walletStatus_
+          : (walletConnected_ ? satsLabel(walletSats_) + " \xC2\xB7 linked" : "no wallet linked");
+      textMid(wline, leftX + 20, ly, 12, 255, 255, 255, 153, 0, false, false);
+      ly += 22;
+      const std::string uriShown = nwcUriInput_.empty() ? "tap to enter NWC URI" : nwcUriInput_.substr(0, 40);
+      rowButton("nwc-uri", "NWC URI", uriShown, leftX + 20, ly, leftW - 40, 40); ly += 48;
+      rowButton("wallet-connect", "Link wallet", walletConnected_ ? satsLabel(walletSats_) : "not linked",
+                leftX + 20, ly, leftW - 40, 40); ly += 48;
+      if (walletConnected_) {
+        rowButton("wallet-disconnect", "Unlink wallet", "", leftX + 20, ly, leftW - 40, 40); ly += 48;
+      }
+      rowButton("refresh-social", "Refresh social / scores", "", leftX + 20, ly, leftW - 40, 40); ly += 48;
+      if (!socialStatus_.empty()) {
+        textMid(socialStatus_.substr(0, 48), leftX + 20, ly, 12, 255, 212, 121, 255, 0, false, false);
+      }
+
+      // Right: identity + inbox + composer.
+      textMid("NOSTR IDENTITY", rightX + 20, colY + 22 + 4, 19, 255, 255, 255, 255, 0, false, true);
+      float ry = colY + 22 + 34;
+      auto lineL = [&](const std::string& text, uint8_t a, float fs = 12) {
+        textMid(text, rightX + 20, ry, fs, 255, 255, 255, a, 0, false, false);
+        ry += fs + 8;
+      };
+      lineL("npub (public key)", 128, 11);
+      const std::string npubStr = identityNpub_.empty() ? "(no identity yet)" : identityNpub_;
+      lineL(npubStr.substr(0, 42), 204);
+      if (npubStr.size() > 42) lineL(npubStr.substr(42), 204);
+      lineL("nsec (secret key — keep private)", 128, 11);
+      lineL(identityRevealed_ ? (identityNsecCache_.empty() ? "—" : identityNsecCache_) : "••••••••••••••••••••", 204);
+      lineL(satsLabel(walletSats_) + (walletConnected_ ? " \xC2\xB7 Lightning linked" : " \xC2\xB7 no wallet linked"), 153);
+      // copy / reveal buttons row
+      const float bw3 = (rightW - 40 - 16) / 3.0f;
+      rowButton("identity-copy:npub", "Copy npub", "", rightX + 20, ry, bw3, 34);
+      rowButton("identity-copy:nsec", "Copy nsec", "", rightX + 20 + bw3 + 8, ry, bw3, 34);
+      rowButton("identity-reveal", identityRevealed_ ? "Hide nsec" : "Reveal nsec", "", rightX + 20 + (bw3 + 8) * 2, ry, bw3, 34);
+      ry += 42;
+      const std::string impShown = identityInput_.empty() ? "tap to enter nsec or hex" : identityInput_.substr(0, 34);
+      rowButton("identity-nsec", "Import identity", impShown, rightX + 20, ry, rightW - 40, 36); ry += 42;
+      if (!identityStatus_.empty()) { lineL(identityStatus_.substr(0, 56), 255); }
+      lineL("MESSAGES", 184, 13);
+      if (!inbox_.empty()) {
+        for (size_t i = 0; i < inbox_.size() && i < 2; ++i) {
+          const auto& m = inbox_[i];
+          const std::string from = m.shortKey.empty() ? shortNpubOf(m.from) : m.shortKey;
+          textMid(from, rightX + 20, ry, 11, 255, 255, 255, 153, 0, false, false);
+          ry += 15;
+          std::string txt = m.text.substr(0, 54);
+          textMid(txt, rightX + 20, ry, 12, 255, 255, 255, 230, 0, false, false);
+          ry += 18;
+        }
+      } else {
+        lineL("no messages yet", 128, 12);
+      }
+      if (ry > 600) ry = 600;
+      rowButton("social-to", "Message to (npub or hex)", socialTo_.empty() ? "tap to enter" : socialTo_.substr(0, 24),
+                rightX + 20, ry, rightW - 40, 34); ry += 40;
+      rowButton("social-body", "Message", socialBody_.empty() ? "tap to type" : socialBody_.substr(0, 34),
+                rightX + 20, ry, rightW - 40, 34); ry += 40;
+      rowButton("social-send", "Send message", "", rightX + 20, ry, rightW - 40, 34);
+      break;
+    }
+    case UiScreen::Shop: {
+      const float colY = 56, colH = 664;
+      const float leftX = 0, leftW = 552, rightX = 568, rightW = 552;
+      auto rowButton = [&](const std::string& id, const std::string& label, const std::string& value,
+                           float x, float y, float w, float h) {
+        p.fillRect(x, y, w, h, 10, 14, 22, 184);
+        p.strokeRect(x, y, w, h, accent[0], accent[1], accent[2], 71);
+        textMid(label, x + 12, y + h / 2 + 1, 15, accent[0], accent[1], accent[2], 255, 0, false, true);
+        if (!value.empty()) textMid(value, x + w - 12, y + h / 2 + 1, 13, 255, 255, 255, 184, 2, false, false);
+        addRegion(id, x, y, w, h);
+      };
+      textMid("ITEMS", leftX + 20, colY + 22 + 4, 19, 255, 255, 255, 255, 0, false, true);
+      float ly = colY + 22 + 34;
+      textMid("Balance: " + satsLabel(walletSats_), leftX + 20, ly, 14, 255, 255, 255, 255, 0, false, false); ly += 20;
+      textMid(walletConnected_ ? ("paying " + (shopSeller_.empty() ? std::string("no seller configured") : shopSeller_) + " over Lightning")
+                               : "link a Lightning wallet on the Social page to buy",
+              leftX + 20, ly, 12, 255, 255, 255, 153, 0, false, false); ly += 18;
+      if (!shopStatus_.empty()) { textMid(shopStatus_.substr(0, 52), leftX + 20, ly, 12, 255, 212, 121, 255, 0, false, false); ly += 18; }
+      ly += 8;
+      struct ShopItem { const char* id; const char* label; int price; const char* blurb; const char* preset; };
+      const ShopItem items[] = {
+          {"sniper", "Sniper", 300, "Widens the aim cone and range beyond Ace.", "sniper"},
+          {"oracle", "Oracle", 750, "Longer reach and a softer stick gate than Sniper.", "oracle"},
+          {"deadeye", "Deadeye", 1500, "The strongest assist in the game. Barely steer.", "deadeye"},
+      };
+      for (const ShopItem& it : items) {
+        const bool has = std::find(ownedItems_.begin(), ownedItems_.end(), it.id) != ownedItems_.end();
+        rowButton(std::string("buy:") + it.id, it.label, has ? "OWNED" : (std::to_string(it.price) + " sats"),
+                  leftX + 20, ly, leftW - 40, 38);
+        ly += 44;
+        textMid(has ? "Preset unlocked." : std::string(it.blurb), leftX + 20, ly, 12, 255, 255, 255, 153, 0, false, false);
+        ly += 24;
+      }
+      rowButton("refresh-wallet", "Refresh wallet", "", leftX + 20, ly, leftW - 40, 36);
+      // Right: details
+      textMid("DETAILS", rightX + 20, colY + 22 + 4, 19, 255, 255, 255, 255, 0, false, true);
+      float ry = colY + 22 + 34;
+      auto wrapLine = [&](const std::string& text, float x, float maxW, float fs, uint8_t a, float& y) {
+        std::string line;
+        size_t pos = 0;
+        while (pos <= text.size()) {
+          size_t next = text.find(' ', pos);
+          if (next == std::string::npos) next = text.size();
+          std::string word = text.substr(pos, next - pos);
+          std::string cand = line.empty() ? word : line + " " + word;
+          if (p.measureText(cand, fs, false) > maxW && !line.empty()) {
+            textMid(line, x, y, fs, 255, 255, 255, a, 0, false, false);
+            y += fs * 1.5f;
+            line = word;
+          } else line = cand;
+          if (next == text.size()) break;
+          pos = next + 1;
+        }
+        if (!line.empty()) { textMid(line, x, y, fs, 255, 255, 255, a, 0, false, false); y += fs * 1.5f; }
+      };
+      wrapLine("Buy premium aimbot presets with satoshis over Lightning. The shop asks the seller for a BOLT-11 invoice and pays it with the wallet linked to your npub; once the payment settles the preset unlocks in the hangar.",
+               rightX + 20, rightW - 40, 13, 184, ry);
+      ry += 10;
+      for (const ShopItem& it : items) {
+        float ang = 0.7f, dist = 192, assist = 0.9f;
+        for (const auto& ap : kAimbotPresets) if (std::string(ap.id) == it.preset) { ang = ap.angle; dist = ap.distance; assist = ap.assist; }
+        textMid(it.preset[0] ? std::string(it.id) : it.id, rightX + 20, ry, 14, 255, 255, 255, 255, 0, false, true);
+        textMid("", rightX + 20, ry, 14, 255, 255, 255, 255, 0, false, false);
+        ry += 22;
+        char buf[64];
+        textMid("Price", rightX + 20, ry, 13, 255, 255, 255, 184, 0, false, false);
+        textMid(std::to_string(it.price) + " sats", rightX + rightW - 20, ry, 13, 255, 255, 255, 255, 2, false, false); ry += 20;
+        std::snprintf(buf, sizeof(buf), "%.0f\xC2\xB0", std::acos(static_cast<double>(ang)) * 180.0 / kPi);
+        textMid("Aim cone", rightX + 20, ry, 13, 255, 255, 255, 184, 0, false, false);
+        textMid(buf, rightX + rightW - 20, ry, 13, 255, 255, 255, 255, 2, false, false); ry += 20;
+        std::snprintf(buf, sizeof(buf), "%.0f u", dist);
+        textMid("Range", rightX + 20, ry, 13, 255, 255, 255, 184, 0, false, false);
+        textMid(buf, rightX + rightW - 20, ry, 13, 255, 255, 255, 255, 2, false, false); ry += 20;
+        std::snprintf(buf, sizeof(buf), "%.0f%%", assist * 100.0f);
+        textMid("Assist", rightX + 20, ry, 13, 255, 255, 255, 184, 0, false, false);
+        textMid(buf, rightX + rightW - 20, ry, 13, 255, 255, 255, 255, 2, false, false); ry += 28;
+      }
+      break;
+    }
+    case UiScreen::Multiplayer: {
+      primaryLabel = "refresh";
+      primaryId = "lobby-refresh";
+      const float colY = 56, colH = 664;
+      const float leftX = 0, leftW = 552, rightX = 568, rightW = 552;
+      auto rowButton = [&](const std::string& id, const std::string& label, const std::string& value,
+                           float x, float y, float w, float h) {
+        p.fillRect(x, y, w, h, 10, 14, 22, 184);
+        p.strokeRect(x, y, w, h, accent[0], accent[1], accent[2], 71);
+        textMid(label, x + 12, y + h / 2 + 1, 14, accent[0], accent[1], accent[2], 255, 0, false, true);
+        if (!value.empty()) textMid(value, x + w - 12, y + h / 2 + 1, 12, 255, 255, 255, 184, 2, false, false);
+        addRegion(id, x, y, w, h);
+      };
+      textMid("DIRECT GAME SERVER", leftX + 20, colY + 22 + 4, 19, 255, 255, 255, 255, 0, false, true);
+      float ly = colY + 22 + 34;
+      rowButton("net-url", "Server URL", netUrl_.empty() ? "ws://host:8091/game" : netUrl_.substr(0, 34),
+                leftX + 20, ly, leftW - 40, 40); ly += 48;
+      rowButton("net-level", "Level", netLevel_, leftX + 20, ly, leftW - 40, 40); ly += 48;
+      rowButton("net-join", "Join authoritative server", "CONNECT", leftX + 20, ly, leftW - 40, 44); ly += 56;
+      if (!netStatus_.empty()) {
+        textMid("Status: " + netStatus_, leftX + 20, ly, 13, 255, 255, 255, 204, 0, false, false); ly += 20;
+      }
+      if (!netError_.empty()) {
+        textMid(netError_.substr(0, 54), leftX + 20, ly, 12, 255, 212, 121, 255, 0, false, false); ly += 20;
+      }
+      ly += 6;
+      textMid("Native multiplayer joins the shared C++17 authoritative", leftX + 20, ly, 12, 255, 255, 255, 153, 0, false, false); ly += 18;
+      textMid("server over the binary WebSocket game protocol (30 Hz", leftX + 20, ly, 12, 255, 255, 255, 153, 0, false, false); ly += 18;
+      textMid("snapshots, Hud, Events, Result). On the Android emulator", leftX + 20, ly, 12, 255, 255, 255, 153, 0, false, false); ly += 18;
+      textMid("use ws://10.0.2.2:8091/game; on a device use your host IP.", leftX + 20, ly, 12, 255, 255, 255, 153, 0, false, false); ly += 22;
+      textMid("Nostr-announced browser-hosted rooms still use WebRTC;", leftX + 20, ly, 12, 255, 255, 255, 153, 0, false, false); ly += 18;
+      textMid("they are listed on the right and joinable from Web.", leftX + 20, ly, 12, 255, 255, 255, 153, 0, false, false);
+      // Right: public rooms from Nostr.
+      textMid("PUBLIC ROOMS", rightX + 20, colY + 22 + 4, 19, 255, 255, 255, 255, 0, false, true);
+      float ry = colY + 22 + 34;
+      textMid(lobbyStatus_.empty() ? relayStatus_ : lobbyStatus_.substr(0, 44), rightX + 20, ry, 12, 255, 255, 255, 153, 0, false, false);
+      ry += 22;
+      if (lobbyRooms_.empty()) {
+        textMid("no public rooms in this window", rightX + 20, ry, 13, 255, 255, 255, 128, 0, false, false);
+        ry += 22;
+      } else {
+        int shown = 0;
+        for (const ServiceRoom& r : lobbyRooms_) {
+          if (shown >= 7) break;
+          const bool own = !identityPubkey_.empty() && r.hostPubkey == identityPubkey_;
+          std::string tag = r.type.empty() ? "GAME" : r.type;
+          if (r.srv) tag += " \xC2\xB7 SERVER";
+          if (own) tag += " \xC2\xB7 YOURS";
+          if (r.protectedRoom) tag += " \xC2\xB7 LOCKED";
+          textMid(tag, rightX + 20, ry, 11, 255, 200, 120, 235, 0, false, true);
+          ry += 16;
+          textMid(r.title.substr(0, 42), rightX + 20, ry, 15, 255, 255, 255, 255, 0, false, true);
+          if (own) {
+            p.fillRect(rightX + rightW - 80, ry - 14, 60, 28, 70, 18, 18, 120);
+            p.strokeRect(rightX + rightW - 80, ry - 14, 60, 28, 255, 122, 82, 150);
+            textMid("DELETE", rightX + rightW - 50, ry, 11, 255, 176, 160, 255, 1, false, true);
+            addRegion("room-del:" + r.key, rightX + rightW - 80, ry - 14, 60, 28);
+          }
+          ry += 20;
+          char sub[96];
+          std::snprintf(sub, sizeof(sub), "%s \xC2\xB7 %d/%d pilots", r.host.substr(0, 20).c_str(), r.players, r.maxPlayers);
+          textMid(sub, rightX + 20, ry, 12, 255, 255, 255, 153, 0, false, false);
+          ry += 24;
+          ++shown;
+        }
       }
       break;
     }

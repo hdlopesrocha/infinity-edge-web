@@ -421,10 +421,27 @@ pass while menus use the Web UI FBO response. Offscreen targets are
 single-buffered (\code{kFramesInFlight=1}) with per-slot HUD texture versioning to
 eliminate flicker. Audio output is a platform adapter: Kotlin
 \code{AudioEngine} uses SoundPool for 25 MP3 cues and MediaPlayer for the
-looping soundtrack, called from C++ over JNI. Native
-WebSocket/WebRTC/Nostr multiplayer, social/hangar/shop/wallet + Android
-Keystore, gamepad/gyro and VR are not yet implemented and are listed honestly
-in \code{docs/PLATFORM\_PARITY.md}.
+looping soundtrack, called from C++ over JNI. Platform services live in Kotlin
+(\code{GameServices.kt}, \code{NostrCrypto.kt}, \code{RelayPool.kt},
+\code{SecureStore.kt}): Android Keystore AES-256-GCM encrypts the Nostr nsec
+and NWC URI, a dependency-free Kotlin BIP-340/NIP-19/NIP-04 port and OkHttp
+relays provide identity, score profiles, DMs, NIP-47 wallet and LNURL-pay
+shop flows, and JNI bridges expose a JSON state snapshot, Android text-input
+dialogs (GPU work suspended while open)and raw binary WebSocket frames. The
+native \texttt{MULTIPLAYER} screen joins an authoritative C++ \code{ie-server}
+over that WebSocket transport: C++ decodes the shared Scene/Snapshot/Events/
+Hud/Result protocol, builds a synthetic render world from shared models/teams,
+maps the HUD and streams Join/Input/Ping/Leave. Hangar aimbot presets are
+ported into shared \code{HILocal}; local best runs persist in
+\code{ie\_scores.txt} and winning runs publish NIP-78 score profiles. Gamepad
+axes/buttons (\code{dispatchKeyEvent}/\code{dispatchGenericMotionEvent}) and a
+rotation-vector/orientation-sensor gyro VR camera with tap calibration and
+drag-look fallback are platform adapters feeding shared input/camera state.
+The launcher icon uses adaptive + legacy mipmap resources generated from the
+shared ship artwork. Browser-hosted WebRTC rooms are listed from Nostr but not
+joinable natively, VR is single-view gyro look (no stereo split/WebXR), and
+live wallet/shop payments and physical-device/audio checks remain untested;
+these gaps are listed honestly in \code{docs/PLATFORM\_PARITY.md}.
 
 \section{Rendering optimization strategy}
 

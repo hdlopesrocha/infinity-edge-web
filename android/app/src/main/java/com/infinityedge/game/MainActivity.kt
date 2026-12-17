@@ -1,6 +1,14 @@
 package com.infinityedge.game
 
+import android.content.Context
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
 import android.os.Bundle
+import android.view.InputDevice
+import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.WindowManager
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -12,9 +20,30 @@ import com.google.androidgamesdk.GameActivity
  * and lifecycle integration; it loads libinfinityedge.so (manifest
  * android.app.lib_name) whose android_main() drives the shared C++ engine and
  * Vulkan renderer. No WebView is involved.
+ *
+ * Platform adapters hosted here (outside the render loop): Android Keystore
+ * backed Nostr/NWC secrets, Nostr relays + wallet/shop/social services, native
+ * text input dialogs, gamepad axes/buttons and the rotation-vector sensor used
+ * by the gyro/VR camera path.
  */
-class MainActivity : GameActivity() {
+class MainActivity : GameActivity(), SensorEventListener {
     private external fun nativeInitAudio()
+    private external fun nativeSetGamepad(lx: Float, ly: Float, rx: Float, ry: Float,
+                                          rt: Float, buttons: Int, hatX: Float, hatY: Float)
+    private external fun nativeSetOrientation(yaw: Float, pitch: Float, roll: Float, tracking: Boolean)
+
+    private var sensorManager: SensorManager? = null
+    private var rotationSensor: Sensor? = null
+    private val rotationMatrix = FloatArray(9)
+    private val orientation = FloatArray(3)
+    private var padButtons = 0
+    private var padAxisX = 0f
+    private var padAxisY = 0f
+    private var padRightX = 0f
+    private var padRightY = 0f
+    private var padRt = 0f
+    private var padHatX = 0f
+    private var padHatY = 0f
 
     init {
         System.loadLibrary("infinityedge")
@@ -22,10 +51,31 @@ class MainActivity : GameActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        GameServices.init(applicationContext)
+        GameServices.attachActivity(this)
         AudioEngine.init(applicationContext)
         runCatching { nativeInitAudio() }
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         applyImmersiveMode()
+        sensorManager = getSystemService(Context.SENSOR_SERVICE) as? SensorManager
+        // Prefer TYPE_ORIENTATION (derived from the rotation vector on modern
+        // devices and directly settable on emulators), falling back to the
+        // rotation-vector sensors for devices that only expose those.
+        rotationSensor = sensorManager?.getDefaultSensor(Sensor.TYPE_ORIENTATION)
+            ?: sensorManager?.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
+            ?: sensorManager?.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        GameServices.attachActivity(this)
+        rotationSensor?.let { sensorManager?.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME) }
+        pushGamepad()
+    }
+
+    override fun onPause() {
+        sensorManager?.unregisterListener(this)
+        super.onPause()
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -40,6 +90,101 @@ class MainActivity : GameActivity() {
             hide(WindowInsetsCompat.Type.systemBars())
             systemBarsBehavior =
                 WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        }
+    }
+
+    // ----------------------------------------------------------- gyro / VR
+    override fun onSensorChanged(event: SensorEvent?) {
+        if (event == null) return
+        val type = event.sensor.type
+        try {
+            val yaw: Float
+            val pitch: Float
+            val roll: Float
+            if (type == Sensor.TYPE_ORIENTATION) {
+                // TYPE_ORIENTATION already reports azimuth/pitch/roll in degrees.
+                yaw = event.values[0]
+                pitch = -event.values[1]
+                roll = -event.values[2]
+            } else if (type == Sensor.TYPE_ROTATION_VECTOR || type == Sensor.TYPE_GAME_ROTATION_VECTOR) {
+                SensorManager.getRotationMatrixFromVector(rotationMatrix, event.values)
+                SensorManager.getOrientation(rotationMatrix, orientation)
+                yaw = Math.toDegrees(orientation[0].toDouble()).toFloat()
+                pitch = -Math.toDegrees(orientation[1].toDouble()).toFloat()
+                roll = -Math.toDegrees(orientation[2].toDouble()).toFloat()
+            } else return
+            // Device yaw (azimuth), pitch, roll in degrees. The C++ VR camera
+            // applies the delta from the user's calibration tap.
+            nativeSetOrientation(yaw, pitch, roll, true)
+        } catch (_: Exception) { }
+    }
+
+    override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) { }
+
+    // --------------------------------------------------------------- gamepad
+    private fun isPadKey(code: Int): Boolean = when (code) {
+        KeyEvent.KEYCODE_BUTTON_A, KeyEvent.KEYCODE_BUTTON_B, KeyEvent.KEYCODE_BUTTON_X,
+        KeyEvent.KEYCODE_BUTTON_Y, KeyEvent.KEYCODE_BUTTON_L1, KeyEvent.KEYCODE_BUTTON_R1,
+        KeyEvent.KEYCODE_BUTTON_L2, KeyEvent.KEYCODE_BUTTON_R2, KeyEvent.KEYCODE_BUTTON_START,
+        KeyEvent.KEYCODE_BUTTON_SELECT, KeyEvent.KEYCODE_BUTTON_MODE, KeyEvent.KEYCODE_BUTTON_THUMBL,
+        KeyEvent.KEYCODE_BUTTON_THUMBR, KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN,
+        KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT -> true
+        else -> false
+    }
+
+    private fun buttonBit(code: Int): Int = when (code) {
+        KeyEvent.KEYCODE_BUTTON_A -> 1 shl 0
+        KeyEvent.KEYCODE_BUTTON_B -> 1 shl 1
+        KeyEvent.KEYCODE_BUTTON_X -> 1 shl 2
+        KeyEvent.KEYCODE_BUTTON_START -> 1 shl 3
+        KeyEvent.KEYCODE_BUTTON_Y -> 1 shl 4
+        KeyEvent.KEYCODE_BUTTON_L1 -> 1 shl 5
+        KeyEvent.KEYCODE_BUTTON_R1 -> 1 shl 6
+        KeyEvent.KEYCODE_BUTTON_L2 -> 1 shl 7
+        KeyEvent.KEYCODE_BUTTON_R2 -> 1 shl 8
+        KeyEvent.KEYCODE_DPAD_UP -> 1 shl 9
+        KeyEvent.KEYCODE_DPAD_DOWN -> 1 shl 10
+        KeyEvent.KEYCODE_DPAD_LEFT -> 1 shl 11
+        KeyEvent.KEYCODE_DPAD_RIGHT -> 1 shl 12
+        else -> 0
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (isPadKey(event.keyCode) && (event.source and InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD ||
+            isPadKey(event.keyCode) && (event.source and InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK) {
+            val bit = buttonBit(event.keyCode)
+            when (event.action) {
+                KeyEvent.ACTION_DOWN -> padButtons = padButtons or bit
+                KeyEvent.ACTION_UP -> padButtons = padButtons and bit.inv()
+            }
+            pushGamepad()
+            return true
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
+    override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
+        val src = event.source
+        if ((src and InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK ||
+            (src and InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD) {
+            padAxisX = event.getAxisValue(MotionEvent.AXIS_X)
+            padAxisY = event.getAxisValue(MotionEvent.AXIS_Y)
+            padRightX = event.getAxisValue(MotionEvent.AXIS_Z)
+            padRightY = event.getAxisValue(MotionEvent.AXIS_RZ)
+            val rt1 = event.getAxisValue(MotionEvent.AXIS_RTRIGGER)
+            val rt2 = event.getAxisValue(MotionEvent.AXIS_GAS)
+            padRt = maxOf(rt1, rt2, 0f)
+            padHatX = event.getAxisValue(MotionEvent.AXIS_HAT_X)
+            padHatY = event.getAxisValue(MotionEvent.AXIS_HAT_Y)
+            pushGamepad()
+            return true
+        }
+        return super.dispatchGenericMotionEvent(event)
+    }
+
+    private fun pushGamepad() {
+        runCatching {
+            nativeSetGamepad(padAxisX, padAxisY, padRightX, padRightY, padRt, padButtons, padHatX, padHatY)
         }
     }
 }

@@ -97,6 +97,17 @@ adb shell settings put secure immersive_mode_confirmations confirmed
 - Keyboard: `W/A/S/D` or arrows steer, hold `C` thrust, `Space` fire, `M`
   homing missile, `Shift` / `N` / `B` nitro, `Esc` / Backspace back (in a live
   match pauses; in pause resumes; in menus goes back).
+- Gamepad (platform adapter in `MainActivity`): left stick steer/pitch,
+  right trigger thrust, A fire, B homing, X nitro, Start pause/resume
+  (edge-latched so a short press is not lost), D-pad fallback. Injected
+  gamepad `BUTTON_START` pause/resume was verified on the emulator; analog
+  axes need a physical controller to exercise end to end.
+- Gyro/VR: tap the VR goggles in the menu/game chrome to toggle. The camera
+  applies the orientation-sensor delta from the last calibration tap (prefers
+  `TYPE_ORIENTATION` degrees, falls back to rotation-vector sensors); with no
+  sensor data, drag the upper scene strip to look and tap the scene to
+  re-centre. This is single-view gyro look; Web stereo split-view/WebXR is not
+  ported yet.
 - Pause action column: `resume`, `settings` (opens Settings over the frozen
   match and reverts unsaved changes on back; Save persists to
   `<internalDataDir>/ie_settings.txt`) and `leave match` (returns to that
@@ -148,6 +159,32 @@ menus/HUD remain part of the engine rendering.
 - AudioEngine (Kotlin, JNI from C++) loads 25 SoundPool cues and loops the
   soundtrack via MediaPlayer; music volume follows Settings; pause/resume on
   lifecycle. (Emulator was launched with `-no-audio`; audible output untested.)
+- Kotlin platform services (`GameServices.kt`, `NostrCrypto.kt`,
+  `RelayPool.kt`, `SecureStore.kt`): Android Keystore AES-256-GCM storage for
+  the Nostr nsec and NWC URI, BIP-340/NIP-19/NIP-04 crypto (JVM unit tested),
+  OkHttp Nostr relays (rooms/DMs/score profiles), NIP-47 wallet client,
+  LNURL-pay shop (seller address comes from `VITE_IE_SHOP_LUD16` at Gradle
+  build time), native text-input dialogs and a binary WebSocket transport for
+  the authoritative game server.
+- Native screens: Hangar (ship stats, aimbot preset picker applied in shared
+  `HILocal`, wallet/shop/social links), Social (npub/nsec reveal/copy/import,
+  relay-fetched high scores, DM inbox/composer, NWC wallet), Shop (Sniper 300,
+  Oracle 750, Deadeye 1500 sats; ownership persisted), Multiplayer (direct
+  server URL/level picker and public Nostr room list). Native text entry uses
+  an Android dialog and suspends GPU rendering while open so the IME stays
+  responsive on software-rendered emulators.
+- Native multiplayer joins an authoritative C++ `ie-server` over WebSocket
+  (`ws://<host>:8091/game`, `ws://10.0.2.2:8091/game` on the emulator) using
+  the shared binary protocol: Scene/Snapshot/Events/Hud/Result are decoded in
+  C++, a synthetic render world is built from shared models/teams, and native
+  Join/Input/Ping/Leave frames drive the player ship. Verified end-to-end on
+  the emulator against a local `ie-server` (thrust SPD 64, 30 Hz snapshots,
+  HUD, pause/leave). Browser-hosted WebRTC rooms are listed from Nostr but not
+  joinable natively yet.
+- Launcher icon: adaptive + legacy mipmaps generated from the shared ship
+  artwork (`res/mipmap-*/ic_launcher*`, `mipmap-anydpi-v26/*.xml`,
+  `@color/ic_launcher_background`); manifest sets `android:icon` and
+  `android:roundIcon`. Version 1.1.0 (versionCode 5).
 
 ## Current limitations / untested configurations
 
@@ -158,15 +195,30 @@ menus/HUD remain part of the engine rendering.
   sharp-ships overlay after zoom blur, and GPU timestamp instrumentation are
   future optimizations. SwiftShader multi-pass emulator FPS is ~10-14 at
   1280x640 (hardware GPU measurement pending).
-- Multiplayer (native WebSocket/WebRTC/Nostr, room auth, voice), Social
-  (Nostr identity/DMs), Hangar/Aimbot, Shop and NWC Lightning wallet/Android
-  Keystore are not implemented; those main-menu entries show an honest porting
-  message and direct users to the Web version. Settings persistence is a
-  simple internal file (not used for secrets).
-- No gamepad/gyro input, VR/OpenXR, configurable touch layout, high-score or
-  ghost persistence, or replay/hosted match modes yet.
-- Model LOD selection, texture compression (ASTC/KTX2), mipmaps, soft-particle
-  scene-depth copy, GPU-driven culling/indirect draws, dynamic resolution,
+- Multiplayer: direct authoritative `ie-server` join works; browser-hosted
+  WebRTC room hosting/joining, waiting-room chat/voice/bets, native room
+  creation and WebRTC signalling are not implemented (rooms are display-only
+  in the native lobby; `ie-server --room` uses WebRTC for guests too). Voice
+  chat is not implemented.
+- Social: relay list is fixed (no relay configuration UI); live DM/profile
+  polling works when relays are reachable; no contact picker/history paging.
+- NWC wallet: NIP-47 encryption/relay flow is implemented and Keystore
+  storage verified, but a live wallet balance refresh/payment was not
+  exercised in this environment (no NWC wallet service available). Shop
+  purchase (LNURL-pay invoice + NWC payment) is implemented but not tested
+  against a live seller/wallet; without `VITE_IE_SHOP_LUD16` the shop is
+  read-only. `make_invoice` has no UI yet.
+- Gamepad analog axes and physical controller behavior are untested on
+  hardware; VR is single-view gyro look (no stereo split view, WebXR/OpenXR or
+  VR world-space menu plane); no configurable touch layout yet.
+- High-score rows are saved locally and briefings show local best runs, and
+  winning runs attempt NIP-78 profile publication; ghost replay files are not
+  ported. Profile publish on a real match result and full relay merge behavior
+  were not exercised end-to-end.
+- Native post chain runs single-buffered (`kFramesInFlight=1`); double-buffered
+  targets, separate sharp-ships zoom overlay and GPU timestamp instrumentation
+  are future work. Model LOD selection, texture compression (ASTC/KTX2),
+  mipmaps, GPU-driven culling/indirect draws, dynamic resolution,
   ADPF/Swappy and thermal adaptation are not yet implemented.
 - `SettingsActivity` is exported for diagnostics; restrict or gate behind debug
   builds before production release.

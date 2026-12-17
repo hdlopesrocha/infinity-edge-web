@@ -83,6 +83,7 @@ billboards/plumes/glows/smoke → UI quad) with shared SPIR-V shaders and a
 | Main menu backdrop (post chain) | 36 | 27,435 | ~10-14 FPS | Full 6-stage post chain; software-painted menu at 4 Hz |
 | TT `tt-easy-01` countdown (post chain) | 37 | 7,877 | ~11-14 FPS | Sky/scene/bb + 4 half-res blur + 3 quarter-res flare + composite + straight HUD |
 | CTF `ctf-easy` countdown/combat (post chain) | 35-48 | 14,320-31,048 | ~10-13 FPS | Depth copy, smoke, flare, zoom blur under SwiftShader |
+| Native multiplayer `ctf-easy` (local `ie-server`, full post chain) | 42 | 38,327 | ~10-11 FPS | Synthetic remote scene from Scene/Snapshot frames, HUD from Hud frames (SPD 0-64, 10 teams) |
 
 Pre-post-chain baseline on the same emulator (single forward pass + UI quad,
 no offscreen targets, saved only for comparison) was 31-51 FPS for idle
@@ -92,6 +93,14 @@ a full-res composite; on SwiftShader (CPU rasterizer) this cut the 1280x640
 rate to ~10-14 FPS. This is a software-rasterizer fill cost, not a hardware GPU
 measurement. The real HUD/menu is still painted at 4 Hz (menus) / 20 Hz (HUD)
 and uploaded to a per-slot versioned texture (no stale-slot flicker).
+The native multiplayer client renders the same post chain and HUD for the
+remote server scene (Scene/Snapshot/Hud decoded into a synthetic render world);
+the scripted join/play test showed ~42 draws, 38k triangles and ~10-11 FPS at
+1280x640 under SwiftShader. Kotlin platform services (Nostr relay sockets,
+Keystore, NWC/LNURL HTTP on background executors, text prompts) do not run in
+the render path; while an Android text dialog is open the native loop suspends
+GPU work so the UI thread/IME stay responsive. VR gyro mode adds no draw calls
+(it rotates the camera view matrix); stereo split-view VR is not implemented.
 
 Earlier 640x320 surface run (same emulator, smaller framebuffer) reached
 ~50-58 FPS in `ctf-easy`; the drop at 1280x640 is dominated by SwiftShader

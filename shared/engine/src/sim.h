@@ -318,6 +318,7 @@ class SpaceShip : public SpaceObject {
   const ModelData* shieldModel = nullptr;
   float glow = 0;
   Vec3 glowColor{1, 1, 1};
+  bool aimbotActive = false;
   float launchSpan = 0;
   int launchs = 0;
   int homings = 0;
@@ -668,6 +669,13 @@ class Game {
   bool axisY = false;
   /** `?ai=smart` (Join flag): upgrade AI ships before the match starts. */
   bool smartAI = false;
+  /** Player auto-aim tuning (Aimbot preset selected in the Hangar). Mirrors
+   *  src/game/aimbot.ts; HILocal applies it to the ship it drives. */
+  bool aimbotEnabled = true;
+  float aimbotAngle = 0.7f;
+  float aimbotDistance = 192.0f;
+  float aimbotThreshold = 0.55f;
+  float aimbotAssist = 0.9f;
   /** Dedicated room hooks (null in the single-player WebSocket session). */
   PlayerHooks* hooks = nullptr;
 

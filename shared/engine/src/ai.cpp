@@ -427,7 +427,35 @@ class HILocal : public Command {
     const Quat qq = qmul(o->rot, q);
     const Vec3 want = vnormalize(vtransformQuat(v3(0, 0, 1), qq));
     const float stickLen = std::hypot(c.stickX, c.stickY);
-    steerTo(o, vadd(o->pos, vscale(want, 100)), o->physics->maxAngular * stickLen);
+    // Player auto-aim (Web HILocal + objects.findAimbotTarget): only the ship
+    // HILocal drives is tuned; an engagement takes over steering and thrust
+    // while the stick is inside the preset gate.
+    SpaceShip* ship = dynamic_cast<SpaceShip*>(o);
+    SpaceObject* aimTarget = nullptr;
+    if (ship && ship->isPlayer && gi.aimbotEnabled && stickLen <= gi.aimbotThreshold) {
+      std::vector<OctItem*> found;
+      gi.map.octree->sphereSelectInteractive(o->pos.x, o->pos.y, o->pos.z, gi.aimbotDistance, found);
+      float bestDot = gi.aimbotAngle;
+      for (OctItem* it : found) {
+        SpaceObject* so = dynamic_cast<SpaceObject*>(it);
+        if (!so || so == o || !so->active) continue;
+        if (!teamIn(o->team->enemys, so->team)) continue;
+        const Vec3 d = vsub(so->pos, o->pos);
+        const float l = vlen(d) > 0 ? vlen(d) : 1.0f;
+        if (l > gi.aimbotDistance) continue;
+        const float dot = vdot(o->dir, d) / l;
+        if (dot > bestDot) { bestDot = dot; aimTarget = so; }
+      }
+    }
+    if (ship) ship->aimbotActive = aimTarget != nullptr;
+    if (aimTarget) {
+      const Vec3 ed = vnormalize(vsub(aimTarget->pos, o->pos));
+      const float assist = std::max(gi.aimbotAssist, c.throttle);
+      o->accel = vscale(ed, o->physics->accelMax * assist);
+      steerTo(o, aimTarget->pos, o->physics->maxAngular);
+    } else {
+      steerTo(o, vadd(o->pos, vscale(want, 100)), o->physics->maxAngular * stickLen);
+    }
     o->update();
     if (!o->insideMap) {
       if (!warning) gi.shipNotification(o, "leavingFieldOfBattle");

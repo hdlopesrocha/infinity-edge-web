@@ -15,8 +15,10 @@ android {
         applicationId = "com.infinityedge.game"
         minSdk = 26
         targetSdk = 35
-        versionCode = 4
-        versionName = "1.0.4"
+        versionCode = 5
+        versionName = "1.1.0"
+        val shopSeller = (System.getenv("VITE_IE_SHOP_LUD16") ?: "").replace("\"", "")
+        buildConfigField("String", "SHOP_LUD16", "\"$shopSeller\"")
         ndk {
             abiFilters += listOf("arm64-v8a", "x86_64")
         }
@@ -36,6 +38,7 @@ android {
     buildFeatures {
         compose = true
         prefab = true
+        buildConfig = true
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -101,5 +104,7 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     implementation("androidx.appcompat:appcompat:1.7.0")
     implementation("androidx.games:games-activity:4.4.2")
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    implementation("com.google.code.gson:gson:2.11.0")
     testImplementation("junit:junit:4.13.2")
 }

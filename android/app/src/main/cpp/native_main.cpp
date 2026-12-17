@@ -14,6 +14,7 @@
 #include <string>
 
 #include "engine_host.h"
+#include "platform_services.h"
 #include "game-activity/GameActivityEvents.h"
 #include "game-activity/native_app_glue/android_native_app_glue.h"
 
@@ -312,6 +313,7 @@ std::string queryVulkanInfo() {
 // ------------------------------------------------------------- audio bridge
 JavaVM* gAudioVm = nullptr;
 jclass gAudioClass = nullptr;
+jclass gServicesClassPreloaded = nullptr;
 jmethodID gAudioPlaySfx = nullptr;
 jmethodID gAudioSetMusicVolume = nullptr;
 jmethodID gAudioStartMusic = nullptr;
@@ -331,6 +333,18 @@ JNIEnv* audioEnv() {
 extern "C" JNIEXPORT void JNICALL
 Java_com_infinityedge_game_MainActivity_nativeInitAudio(JNIEnv* env, jobject /*thiz*/) {
   env->GetJavaVM(&gAudioVm);
+  // Resolve app classes here, on a Java-created thread: FindClass from a
+  // native thread attached later uses the bootstrap loader and cannot see
+  // application classes.
+  if (!gServicesClassPreloaded) {
+    jclass localSvc = env->FindClass("com/infinityedge/game/GameServices");
+    if (localSvc) {
+      gServicesClassPreloaded = static_cast<jclass>(env->NewGlobalRef(localSvc));
+      env->DeleteLocalRef(localSvc);
+    } else if (env->ExceptionCheck()) {
+      env->ExceptionClear();
+    }
+  }
   if (gAudioClass) return;
   jclass local = env->FindClass("com/infinityedge/game/AudioEngine");
   if (!local) return;
@@ -372,6 +386,338 @@ void ieAudioPause(bool paused) {
   if (env->ExceptionCheck()) env->ExceptionClear();
 }
 
+
+// ---------------------------------------------------------- services bridge
+namespace {
+struct ServicesJni {
+  bool tried = false;
+  jclass cls = nullptr;
+  jmethodID statusJson = nullptr;
+  jmethodID identityNsec = nullptr;
+  jmethodID importIdentity = nullptr;
+  jmethodID copyNpub = nullptr;
+  jmethodID copyNsec = nullptr;
+  jmethodID walletConnect = nullptr;
+  jmethodID walletDisconnect = nullptr;
+  jmethodID walletRefresh = nullptr;
+  jmethodID shopPurchase = nullptr;
+  jmethodID shopClearOwnership = nullptr;
+  jmethodID socialRefresh = nullptr;
+  jmethodID socialSend = nullptr;
+  jmethodID publishScore = nullptr;
+  jmethodID lobbyDeleteRoom = nullptr;
+  jmethodID lobbyRefresh = nullptr;
+  jmethodID promptText = nullptr;
+  jmethodID takePromptResult = nullptr;
+  jmethodID setIdentityStatus = nullptr;
+  jmethodID netConnect = nullptr;
+  jmethodID netDisconnect = nullptr;
+  jmethodID netSend = nullptr;
+  jmethodID netPollFrame = nullptr;
+};
+ServicesJni gSvc;
+
+ServicesJni* servicesJni(JNIEnv* env) {
+  if (gSvc.cls) return &gSvc;
+  if (gSvc.tried) return nullptr;
+  gSvc.tried = true;
+  if (gServicesClassPreloaded) {
+    gSvc.cls = gServicesClassPreloaded;
+  } else {
+    jclass local = env->FindClass("com/infinityedge/game/GameServices");
+    if (!local) { if (env->ExceptionCheck()) env->ExceptionClear(); return nullptr; }
+    gSvc.cls = static_cast<jclass>(env->NewGlobalRef(local));
+    env->DeleteLocalRef(local);
+  }
+  auto m = [&](const char* name, const char* sig) {
+    jmethodID id = env->GetStaticMethodID(gSvc.cls, name, sig);
+    if (!id && env->ExceptionCheck()) env->ExceptionClear();
+    return id;
+  };
+  gSvc.statusJson = m("statusJson", "()Ljava/lang/String;");
+  gSvc.identityNsec = m("identityNsec", "()Ljava/lang/String;");
+  gSvc.importIdentity = m("importIdentity", "(Ljava/lang/String;)Z");
+  gSvc.copyNpub = m("copyNpub", "()Z");
+  gSvc.copyNsec = m("copyNsec", "()Z");
+  gSvc.walletConnect = m("walletConnect", "(Ljava/lang/String;)Z");
+  gSvc.walletDisconnect = m("walletDisconnect", "()V");
+  gSvc.walletRefresh = m("walletRefresh", "()V");
+  gSvc.shopPurchase = m("shopPurchase", "(Ljava/lang/String;)V");
+  gSvc.shopClearOwnership = m("shopClearOwnership", "()V");
+  gSvc.socialRefresh = m("socialRefresh", "()V");
+  gSvc.socialSend = m("socialSend", "(Ljava/lang/String;Ljava/lang/String;)V");
+  gSvc.publishScore = m("publishScore", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;III)V");
+  gSvc.lobbyDeleteRoom = m("lobbyDeleteRoom", "(Ljava/lang/String;Ljava/lang/String;)V");
+  gSvc.lobbyRefresh = m("lobbyRefresh", "()V");
+  gSvc.promptText = m("promptText", "(Ljava/lang/String;Ljava/lang/String;I)V");
+  gSvc.takePromptResult = m("takePromptResult", "()Ljava/lang/String;");
+  gSvc.setIdentityStatus = m("setIdentityStatus", "(Ljava/lang/String;)V");
+  gSvc.netConnect = m("netConnect", "(Ljava/lang/String;)V");
+  gSvc.netDisconnect = m("netDisconnect", "()V");
+  gSvc.netSend = m("netSend", "([B)Z");
+  gSvc.netPollFrame = m("netPollFrame", "()[B");
+  return &gSvc;
+}
+
+std::string jstr(JNIEnv* env, jstring js) {
+  if (!js) return std::string();
+  const char* utf = env->GetStringUTFChars(js, nullptr);
+  std::string out = utf ? utf : "";
+  if (utf) env->ReleaseStringUTFChars(js, utf);
+  return out;
+}
+
+jstring toJstr(JNIEnv* env, const std::string& s) {
+  return env->NewStringUTF(s.c_str());
+}
+}  // namespace
+
+namespace ieandroid {
+
+std::string servicesStatusJson() {
+  JNIEnv* env = audioEnv();
+  if (!env) return "{}";
+  ServicesJni* svc = servicesJni(env);
+  if (!svc || !svc->statusJson) return "{}";
+  jstring js = static_cast<jstring>(env->CallStaticObjectMethod(svc->cls, svc->statusJson));
+  std::string out = jstr(env, js);
+  if (js) env->DeleteLocalRef(js);
+  if (env->ExceptionCheck()) env->ExceptionClear();
+  return out;
+}
+
+std::string identityNsec() {
+  JNIEnv* env = audioEnv();
+  if (!env) return "";
+  ServicesJni* svc = servicesJni(env);
+  if (!svc || !svc->identityNsec) return "";
+  jstring js = static_cast<jstring>(env->CallStaticObjectMethod(svc->cls, svc->identityNsec));
+  std::string out = jstr(env, js);
+  if (js) env->DeleteLocalRef(js);
+  if (env->ExceptionCheck()) env->ExceptionClear();
+  return out;
+}
+
+bool importIdentity(const std::string& input) {
+  JNIEnv* env = audioEnv();
+  if (!env) return false;
+  ServicesJni* svc = servicesJni(env);
+  if (!svc || !svc->importIdentity) return false;
+  jstring a = toJstr(env, input);
+  jboolean ok = env->CallStaticBooleanMethod(svc->cls, svc->importIdentity, a);
+  env->DeleteLocalRef(a);
+  if (env->ExceptionCheck()) { env->ExceptionClear(); return false; }
+  return ok == JNI_TRUE;
+}
+
+static bool callNoArgBool(jmethodID id) {
+  JNIEnv* env = audioEnv();
+  if (!env) return false;
+  ServicesJni* svc = servicesJni(env);
+  if (!svc || !id) return false;
+  jboolean ok = env->CallStaticBooleanMethod(svc->cls, id);
+  if (env->ExceptionCheck()) { env->ExceptionClear(); return false; }
+  return ok == JNI_TRUE;
+}
+
+bool copyNpub() {
+  JNIEnv* env = audioEnv(); ServicesJni* svc = servicesJni(env);
+  return env && svc && svc->copyNpub && callNoArgBool(svc->copyNpub);
+}
+bool copyNsec() {
+  JNIEnv* env = audioEnv(); ServicesJni* svc = servicesJni(env);
+  return env && svc && svc->copyNsec && callNoArgBool(svc->copyNsec);
+}
+
+bool walletConnect(const std::string& uri) {
+  JNIEnv* env = audioEnv();
+  if (!env) return false;
+  ServicesJni* svc = servicesJni(env);
+  if (!svc || !svc->walletConnect) return false;
+  jstring a = toJstr(env, uri);
+  jboolean ok = env->CallStaticBooleanMethod(svc->cls, svc->walletConnect, a);
+  env->DeleteLocalRef(a);
+  if (env->ExceptionCheck()) { env->ExceptionClear(); return false; }
+  return ok == JNI_TRUE;
+}
+
+static void callVoidNoArg(jmethodID id) {
+  JNIEnv* env = audioEnv();
+  if (!env) return;
+  ServicesJni* svc = servicesJni(env);
+  if (!svc || !id) return;
+  env->CallStaticVoidMethod(svc->cls, id);
+  if (env->ExceptionCheck()) env->ExceptionClear();
+}
+void walletDisconnect() {
+  JNIEnv* env = audioEnv(); ServicesJni* svc = servicesJni(env);
+  if (env && svc) callVoidNoArg(svc->walletDisconnect);
+}
+void walletRefresh() {
+  JNIEnv* env = audioEnv(); ServicesJni* svc = servicesJni(env);
+  if (env && svc) callVoidNoArg(svc->walletRefresh);
+}
+void socialRefresh() {
+  JNIEnv* env = audioEnv(); ServicesJni* svc = servicesJni(env);
+  if (env && svc) callVoidNoArg(svc->socialRefresh);
+}
+void lobbyRefresh() {
+  JNIEnv* env = audioEnv(); ServicesJni* svc = servicesJni(env);
+  if (env && svc) callVoidNoArg(svc->lobbyRefresh);
+}
+void shopClearOwnership() {
+  JNIEnv* env = audioEnv(); ServicesJni* svc = servicesJni(env);
+  if (env && svc) callVoidNoArg(svc->shopClearOwnership);
+}
+
+void shopPurchase(const std::string& itemId) {
+  JNIEnv* env = audioEnv();
+  if (!env) return;
+  ServicesJni* svc = servicesJni(env);
+  if (!svc || !svc->shopPurchase) return;
+  jstring a = toJstr(env, itemId);
+  env->CallStaticVoidMethod(svc->cls, svc->shopPurchase, a);
+  env->DeleteLocalRef(a);
+  if (env->ExceptionCheck()) env->ExceptionClear();
+}
+
+void socialSend(const std::string& to, const std::string& body) {
+  JNIEnv* env = audioEnv();
+  if (!env) return;
+  ServicesJni* svc = servicesJni(env);
+  if (!svc || !svc->socialSend) return;
+  jstring a = toJstr(env, to);
+  jstring b = toJstr(env, body);
+  env->CallStaticVoidMethod(svc->cls, svc->socialSend, a, b);
+  env->DeleteLocalRef(a); env->DeleteLocalRef(b);
+  if (env->ExceptionCheck()) env->ExceptionClear();
+}
+
+void publishScore(const std::string& type, const std::string& save, const std::string& name,
+                  int points, int timeMs, int score) {
+  JNIEnv* env = audioEnv();
+  if (!env) return;
+  ServicesJni* svc = servicesJni(env);
+  if (!svc || !svc->publishScore) return;
+  jstring a = toJstr(env, type);
+  jstring b = toJstr(env, save);
+  jstring c = toJstr(env, name);
+  env->CallStaticVoidMethod(svc->cls, svc->publishScore, a, b, c,
+                            static_cast<jint>(points), static_cast<jint>(timeMs), static_cast<jint>(score));
+  env->DeleteLocalRef(a); env->DeleteLocalRef(b); env->DeleteLocalRef(c);
+  if (env->ExceptionCheck()) env->ExceptionClear();
+}
+
+void lobbyDeleteRoom(const std::string& hostPubkey, const std::string& id) {
+  JNIEnv* env = audioEnv();
+  if (!env) return;
+  ServicesJni* svc = servicesJni(env);
+  if (!svc || !svc->lobbyDeleteRoom) return;
+  jstring a = toJstr(env, hostPubkey);
+  jstring b = toJstr(env, id);
+  env->CallStaticVoidMethod(svc->cls, svc->lobbyDeleteRoom, a, b);
+  env->DeleteLocalRef(a); env->DeleteLocalRef(b);
+  if (env->ExceptionCheck()) env->ExceptionClear();
+}
+
+void promptText(const std::string& title, const std::string& initial, int maxLength) {
+  JNIEnv* env = audioEnv();
+  if (!env) return;
+  ServicesJni* svc = servicesJni(env);
+  if (!svc || !svc->promptText) return;
+  jstring a = toJstr(env, title);
+  jstring b = toJstr(env, initial);
+  env->CallStaticVoidMethod(svc->cls, svc->promptText, a, b, static_cast<jint>(maxLength));
+  env->DeleteLocalRef(a); env->DeleteLocalRef(b);
+  if (env->ExceptionCheck()) env->ExceptionClear();
+}
+
+bool takePromptResult(std::string* out) {
+  JNIEnv* env = audioEnv();
+  if (!env) return false;
+  ServicesJni* svc = servicesJni(env);
+  if (!svc || !svc->takePromptResult) return false;
+  jstring js = static_cast<jstring>(env->CallStaticObjectMethod(svc->cls, svc->takePromptResult));
+  if (env->ExceptionCheck()) { env->ExceptionClear(); if (js) env->DeleteLocalRef(js); return false; }
+  if (!js) return false;
+  if (out) *out = jstr(env, js);
+  env->DeleteLocalRef(js);
+  return true;
+}
+
+void setIdentityStatus(const std::string& text) {
+  JNIEnv* env = audioEnv();
+  if (!env) return;
+  ServicesJni* svc = servicesJni(env);
+  if (!svc || !svc->setIdentityStatus) return;
+  jstring a = toJstr(env, text);
+  env->CallStaticVoidMethod(svc->cls, svc->setIdentityStatus, a);
+  env->DeleteLocalRef(a);
+  if (env->ExceptionCheck()) env->ExceptionClear();
+}
+
+void netConnect(const std::string& url) {
+  JNIEnv* env = audioEnv();
+  if (!env) return;
+  ServicesJni* svc = servicesJni(env);
+  if (!svc || !svc->netConnect) return;
+  jstring a = toJstr(env, url);
+  env->CallStaticVoidMethod(svc->cls, svc->netConnect, a);
+  env->DeleteLocalRef(a);
+  if (env->ExceptionCheck()) env->ExceptionClear();
+}
+
+void netDisconnect() {
+  JNIEnv* env = audioEnv(); ServicesJni* svc = servicesJni(env);
+  if (env && svc) callVoidNoArg(svc->netDisconnect);
+}
+
+bool netSend(const std::vector<uint8_t>& bytes) {
+  JNIEnv* env = audioEnv();
+  if (!env || bytes.empty()) return false;
+  ServicesJni* svc = servicesJni(env);
+  if (!svc || !svc->netSend) return false;
+  jbyteArray arr = env->NewByteArray(static_cast<jsize>(bytes.size()));
+  if (!arr) return false;
+  env->SetByteArrayRegion(arr, 0, static_cast<jsize>(bytes.size()),
+                          reinterpret_cast<const jbyte*>(bytes.data()));
+  jboolean ok = env->CallStaticBooleanMethod(svc->cls, svc->netSend, arr);
+  env->DeleteLocalRef(arr);
+  if (env->ExceptionCheck()) { env->ExceptionClear(); return false; }
+  return ok == JNI_TRUE;
+}
+
+bool netPollFrame(std::vector<uint8_t>* out) {
+  JNIEnv* env = audioEnv();
+  if (!env) return false;
+  ServicesJni* svc = servicesJni(env);
+  if (!svc || !svc->netPollFrame) return false;
+  jbyteArray arr = static_cast<jbyteArray>(env->CallStaticObjectMethod(svc->cls, svc->netPollFrame));
+  if (env->ExceptionCheck()) { env->ExceptionClear(); if (arr) env->DeleteLocalRef(arr); return false; }
+  if (!arr) return false;
+  const jsize n = env->GetArrayLength(arr);
+  if (out) {
+    out->resize(static_cast<size_t>(n));
+    if (n > 0) env->GetByteArrayRegion(arr, 0, n, reinterpret_cast<jbyte*>(out->data()));
+  }
+  env->DeleteLocalRef(arr);
+  return true;
+}
+
+}  // namespace ieandroid
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_infinityedge_game_MainActivity_nativeSetGamepad(JNIEnv*, jobject,
+    jfloat lx, jfloat ly, jfloat rx, jfloat ry, jfloat rt, jint buttons, jfloat hatX, jfloat hatY) {
+  if (gHost) gHost->setGamepadState(lx, ly, rx, ry, rt, buttons, hatX, hatY);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_infinityedge_game_MainActivity_nativeSetOrientation(JNIEnv*, jobject,
+    jfloat yaw, jfloat pitch, jfloat roll, jboolean tracking) {
+  if (gHost) gHost->setOrientation(yaw, pitch, roll, tracking != JNI_FALSE);
+}
+
 extern "C" void android_main(struct android_app* app) {
   app->onAppCmd = onAppCmd;
   gHost = std::make_unique<EngineHost>();
@@ -399,6 +745,12 @@ extern "C" void android_main(struct android_app* app) {
     }
     if (app->destroyRequested) break;
     drainInput(app, gHost.get());
+
+    if (gHost && gHost->promptOpen()) {
+      gHost->pollDialogs();
+      usleep(20000);
+      continue;
+    }
 
     const double now = nowSeconds();
     if (gHost->hasWindow()) {

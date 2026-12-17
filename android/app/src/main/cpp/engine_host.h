@@ -4,6 +4,8 @@
 #include <android/native_window.h>
 
 #include <array>
+#include <atomic>
+#include <deque>
 #include <map>
 #include <memory>
 #include <string>
@@ -46,7 +48,17 @@ class EngineHost {
   /** Android back / Escape. Returns true when handled. */
   bool handleBack();
 
+  /** Gamepad state forwarded from the Kotlin platform adapter (left stick,
+   *  right stick, right trigger, button bitmask, hat). */
+  void setGamepadState(float lx, float ly, float rx, float ry, float rt, int buttons, float hatX, float hatY);
+  /** Rotation-vector orientation in degrees from the Kotlin sensor adapter. */
+  void setOrientation(float yaw, float pitch, float roll, bool tracking);
+
   bool inMenu() const;
+  /** True while an Android text-input dialog is open; the native frame loop
+   *  suspends GPU work so the UI thread / soft keyboard stay responsive. */
+  bool promptOpen() const { return promptPending_; }
+  void pollDialogs() { pollPromptResult(); }
   void openBriefing(const std::string& levelKey);
   bool isPointOverUI(float x, float y) const;
 
@@ -57,10 +69,35 @@ class EngineHost {
   std::string summary() const;
   std::string deviceInfo;
 
+  struct AimbotPreset {
+    const char* id;
+    const char* label;
+    float angle;
+    float distance;
+    float threshold;
+    float assist;
+    bool shop;
+  };
+
  private:
   enum class UiScreen {
     MainMenu, SinglePlayer, ModeCTF, ModeTT, ModeTracks, ModeKOTS, ModeSURV,
-    Briefing, Settings, About, Message, Game, Paused, Result,
+    Briefing, Settings, About, Message, Hangar, Social, Shop, Multiplayer,
+    Game, Paused, Result,
+  };
+  struct ServiceHighScore {
+    std::string type, label, name, owner, value;
+  };
+  struct ServiceInboxMessage {
+    std::string id, from, shortKey, text;
+    long long created = 0;
+  };
+  struct ServiceRoom {
+    std::string key, id, hostPubkey, host, game, type, title;
+    int players = 1, maxPlayers = 8;
+    long long created = 0;
+    bool srv = false;
+    bool protectedRoom = false;
   };
   struct UiRegion {
     std::string id;
@@ -132,6 +169,32 @@ class EngineHost {
   void paintResult();
   void uploadHud(int w, int h);
 
+  // Native services (Nostr/social/shop/NWC/multiplayer lobby/net transport)
+  void refreshServiceState();
+  void pollPromptResult();
+  void applyPromptResult(const std::string& value);
+  void beginPrompt(const std::string& action, const std::string& title, const std::string& initial, int maxLen);
+  void startPromptForRegion(const std::string& id);
+  void cycleAimbot();
+  const AimbotPreset* currentAimbot() const;
+  bool aimbotOwned(const std::string& id) const;
+  void applyAimbotToGame();
+  void loadScores();
+  void saveScoreAndPublish();
+  void updateVrCamera(RenderCamera* cam);
+  void updateNet(float dtSeconds);
+  bool startNetGame();
+  void stopNetGame(bool sendLeave);
+  void netApplyScene(const std::vector<uint8_t>& payload);
+  void netApplySnapshot(const std::vector<uint8_t>& payload);
+  void netApplyEvents(const std::vector<uint8_t>& payload);
+  void netApplyHud(const std::vector<uint8_t>& payload);
+  void netApplyResult(const std::vector<uint8_t>& payload);
+  void netSendInput();
+  void netSendJoin();
+  void addLocalScore(const std::string& type, const std::string& save, const std::string& name,
+                     int points, int timeMs, int score, bool control);
+
   // Menu helpers
   void resetRegions();
   void addRegion(const std::string& id, float x, float y, float w, float h);
@@ -201,6 +264,7 @@ class EngineHost {
   // Briefing screen state.
   std::string briefingLevel_;
   std::string briefingText_;
+  std::string briefingSave_, briefingScoreType_;
   std::vector<BriefingEntry> briefingRoster_;
   int briefingFilter_ = 0;  // 0 = all, 1 = team1, 2 = team2
   int briefingScroll_ = 0;
@@ -213,6 +277,93 @@ class EngineHost {
   std::string messageBody_;
   std::string statusMessage_;
   double statusTimer_ = 0.0;
+  // Hangar / aimbot / VR / scores / native service snapshot.
+  std::string aimbotId_ = "rookie";
+  bool vrEnabled_ = false;
+  bool vrTracking_ = false;
+  float vrRawYaw_ = 0.0f, vrRawPitch_ = 0.0f, vrRawRoll_ = 0.0f;
+  float vrBaseYaw_ = 0.0f, vrBasePitch_ = 0.0f, vrBaseRoll_ = 0.0f;
+  float vrDragYaw_ = 0.0f, vrDragPitch_ = 0.0f;
+  float vrLastYaw_ = 0.0f, vrLastPitch_ = 0.0f, vrLastRoll_ = 0.0f;
+  bool vrDragActive_ = false;
+  float vrDragStartX_ = 0.0f, vrDragStartY_ = 0.0f, vrLastX_ = 0.0f, vrLastY_ = 0.0f;
+  bool vrDownOnScene_ = false;
+  float vrDownX_ = 0.0f, vrDownY_ = 0.0f;
+  // Gamepad adapter snapshot (atomics updated by the Java UI thread).
+  std::atomic<float> padLx_{0}, padLy_{0}, padRx_{0}, padRy_{0}, padRt_{0}, padHatX_{0}, padHatY_{0};
+  std::atomic<int> padButtons_{0};
+  std::atomic<bool> padPauseLatch_{false};
+  bool padPauseHeld_ = false;
+  bool padPausePressed_ = false;
+  bool padActive_ = false;
+  // Local score persistence (per mode/save; keeps the best runs).
+  struct LocalScoreRun {
+    std::string type, save, name;
+    int points = 0, timeMs = 0, score = 0;
+    bool control = false;
+    long long at = 0;
+  };
+  std::vector<LocalScoreRun> localScores_;
+  double servicePollTimer_ = 0.0;
+  bool serviceRefreshRequested_ = true;
+  std::string identityNpub_, identityPubkey_, identityStatus_;
+  bool identityRevealed_ = false;
+  std::string identityNsecCache_;
+  bool walletConnected_ = false;
+  long long walletSats_ = -1;
+  std::string walletStatus_, walletLud16_, nwcUriInput_;
+  std::string shopStatus_, shopSeller_;
+  std::vector<std::string> ownedItems_;
+  std::string socialStatus_;
+  std::vector<ServiceHighScore> highScores_;
+  std::vector<ServiceInboxMessage> inbox_;
+  std::string socialTo_, socialBody_, identityInput_;
+  std::string lobbyStatus_, relayStatus_;
+  std::vector<ServiceRoom> lobbyRooms_;
+  std::string netUrl_ = "ws://10.0.2.2:8091/game";
+  std::string netLevel_ = "ctf-easy";
+  // Prompt result wait state.
+  bool promptPending_ = false;
+  std::string promptAction_;
+  // Native multiplayer (dedicated server renderer).
+  bool netOpen_ = false;
+  bool netActive_ = false;
+  bool netJoining_ = false;
+  bool netJoinSent_ = false;
+  bool netOpenSeen_ = false;
+  bool netSceneReady_ = false;
+  bool netResultShown_ = false;
+  std::map<uint32_t, ie::Abstract3D*> netObjects_;
+  std::vector<ie::Team*> netTeams_;
+  bool netHudValid_ = false;
+  float netMatchLeft_ = -1.0f;
+  int netCountdown_ = 0;
+  std::string netDeathCause_;
+  std::vector<std::pair<float, float>> netLifeBars_;
+  bool netHasOutside_ = false;
+  float netOutsideLeft_ = 0.0f, netOutsideTotal_ = 1.0f;
+  bool netHasRespawn_ = false;
+  float netRespawnLeft_ = 0.0f, netRespawnTotal_ = 1.0f;
+  bool netMissileWarn_ = false, netLockOn_ = false;
+  std::map<uint32_t, int> netShipPct_;
+  double netSmokeTimer_ = 0.0;
+  std::string netError_;
+  std::string netStatus_;
+  double netJoinTimer_ = 0.0;
+  double netInputTimer_ = 0.0;
+  double netPingTimer_ = 0.0;
+  double netPauseTimer_ = 0.0;
+  uint32_t netPingId_ = 1;
+  uint32_t netPlayerId_ = 0;
+  uint32_t netSelectedId_ = 0;
+  float netHalf_ = 1024.0f;
+  float netSpeed_ = 0.0f;
+  int netHomings_ = 0;
+  int netNitroPct_ = 0;
+  bool netFinished_ = false;
+  std::vector<std::string> netModelAliases_;
+  std::vector<ie::SpaceObject*> netRespawnPool_;
+  uint32_t netTick_ = 0;
   bool showMs_ = true;
   bool billboards_ = true;
   bool zoomBlur_ = true;
