@@ -88,6 +88,7 @@ jobs:
           - Full shared 6-stage post chain (blur, lens flare, zoom blur, focus veil, exposure knee, depth copy) and straight-alpha live HUD
           - Hangar (ship stats + aimbot presets), Social (Nostr identity, high scores, NIP-04 DMs), Shop (LNURL-pay, aimbot presets), NWC Lightning wallet with Android Keystore storage
           - Multiplayer: join an authoritative C++ game server over WebSocket; Nostr public room listing
+          - Time Trial ghost replay, editable Nostr relay list, NWC receive invoice, custom soundtrack picker
           - Adaptive launcher icon from the shared ship artwork
           - Requires Android 8.0+ (API 26) and a Vulkan-capable device
           - Browser-hosted WebRTC rooms are not joinable natively yet; see docs/PLATFORM_PARITY.md

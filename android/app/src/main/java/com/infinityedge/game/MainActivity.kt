@@ -1,6 +1,7 @@
 package com.infinityedge.game
 
 import android.content.Context
+import android.content.Intent
 import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
@@ -76,6 +77,14 @@ class MainActivity : GameActivity(), SensorEventListener {
     override fun onPause() {
         sensorManager?.unregisterListener(this)
         super.onPause()
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == GameServices.REQ_PICK_MUSIC) {
+            GameServices.onActivityResult(requestCode, resultCode, data?.data)
+        }
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {

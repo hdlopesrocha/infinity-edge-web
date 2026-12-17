@@ -2,6 +2,9 @@ package com.infinityedge.game
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.Intent
+import android.net.Uri
+import android.provider.OpenableColumns
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -61,6 +64,7 @@ object GameServices {
 
     private var pool: RelayPool? = null
     @Volatile private var relayStatus: String = "offline"
+    @Volatile private var relayList: List<String> = DEFAULT_RELAYS.split(',')
 
     // Identity
     @Volatile private var secretKey: ByteArray = ByteArray(0)
@@ -77,6 +81,7 @@ object GameServices {
     @Volatile private var walletConnected: Boolean = false
     @Volatile private var walletStatus: String = ""
     @Volatile private var walletLud16: String = ""
+    @Volatile private var walletInvoice: String = ""
     private val nwcPending = ConcurrentHashMap<String, CompletableFuture<JsonElement>>()
 
     // Shop
@@ -126,7 +131,9 @@ object GameServices {
             ctx.getSharedPreferences("ie_prefs", Context.MODE_PRIVATE)
                 .getString("relays", DEFAULT_RELAYS) ?: DEFAULT_RELAYS
         } catch (_: Exception) { DEFAULT_RELAYS }
-        val p = RelayPool(relays.split(',').map { it.trim() }.filter { it.isNotEmpty() })
+        relayList = relays.split(',').map { it.trim() }.filter { it.isNotEmpty() }
+            .ifEmpty { DEFAULT_RELAYS.split(',') }
+        val p = RelayPool(relayList)
         pool = p
         p.start()
         p.subscribeRooms()
@@ -329,10 +336,17 @@ object GameServices {
         o.addProperty("identityNpub", npub)
         o.addProperty("identityPubkey", pubkeyHex)
         o.addProperty("identityStatus", identityStatus)
+        o.addProperty("relays", relayList.joinToString(","))
         o.addProperty("walletConnected", walletConnected)
         o.addProperty("sats", walletSats)
         o.addProperty("walletStatus", walletStatus)
         o.addProperty("walletLud16", walletLud16)
+        o.addProperty("invoice", walletInvoice)
+        val prefs = appContext?.getSharedPreferences("ie_prefs", Context.MODE_PRIVATE)
+        val musicName = prefs?.getString("music_name", "") ?: ""
+        val musicPath = prefs?.getString("music_path", "") ?: ""
+        o.addProperty("musicName", musicName)
+        o.addProperty("hasCustomMusic", musicPath.isNotEmpty() && java.io.File(musicPath).exists())
         o.addProperty("shopStatus", shopStatus)
         o.addProperty("shopSeller", shopSeller)
         val oa = JsonArray(); for (id in owned) oa.add(id); o.add("ownedItems", oa)
@@ -815,6 +829,134 @@ object GameServices {
             pool?.publish(evt)
             synchronized(stateLock) { roomsByKey.remove("$hostPubkey:$id") }
             updateLobbyStatus()
+        }
+    }
+
+    @JvmStatic
+    fun relaysText(): String = relayList.joinToString(",")
+
+    @JvmStatic
+    fun setRelays(csv: String): Boolean {
+        val clean = csv.split(',').map { it.trim() }.filter { it.startsWith("ws://") || it.startsWith("wss://") }.distinct()
+        if (clean.isEmpty()) return false
+        relayList = clean
+        appContext?.getSharedPreferences("ie_prefs", Context.MODE_PRIVATE)?.edit()
+            ?.putString("relays", clean.joinToString(","))?.apply()
+        pool?.close()
+        val p = RelayPool(clean)
+        pool = p
+        p.start()
+        synchronized(stateLock) { roomsByKey.clear() }
+        p.subscribeRooms()
+        p.subscribeDms()
+        relayStatus = "connecting"
+        lobbyStatus = "0 listed · connecting"
+        executor.execute {
+            val ok = p.waitOpen(8000)
+            relayStatus = p.statusText
+            synchronized(stateLock) { lobbyStatus = "${roomsByKey.size} listed · $relayStatus" }
+            if (ok) socialRefreshBlocking()
+        }
+        return true
+    }
+
+    @JvmStatic
+    fun walletMakeInvoice(amountSats: Int) {
+        if (amountSats <= 0) { walletStatus = "enter a positive amount"; return }
+        executor.execute {
+            val conn = nwc
+            if (conn == null || !walletConnected) {
+                walletStatus = "link a Lightning wallet first"
+                return@execute
+            }
+            try {
+                val res = nwcRequest(conn, "make_invoice", JsonObject().apply {
+                    addProperty("amount", amountSats * 1000)
+                    addProperty("description", "Infinity Edge")
+                })
+                val inv = res.takeIf { it.isJsonObject }?.asJsonObject?.get("invoice")
+                    ?.takeIf { it.isJsonPrimitive }?.asString
+                if (!inv.isNullOrEmpty()) {
+                    walletInvoice = inv
+                    copyText(inv)
+                    walletStatus = "invoice copied ($amountSats sats)"
+                } else {
+                    walletStatus = "wallet did not return an invoice"
+                }
+            } catch (e: Exception) {
+                walletStatus = e.message?.take(120) ?: "invoice failed"
+            }
+        }
+    }
+
+    @JvmStatic
+    fun resetWalletInvoice() { walletInvoice = "" }
+
+    // ---------------------------------------------------------- custom music
+    const val REQ_PICK_MUSIC = 4101
+
+    @JvmStatic
+    fun pickMusicFile() {
+        val act = activity
+        if (act == null) { return }
+        mainHandler.post {
+            try {
+                val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                    type = "audio/*"
+                }
+                act.startActivityForResult(intent, REQ_PICK_MUSIC)
+            } catch (e: Exception) {
+                android.util.Log.w("InfinityEdge", "music picker failed: ${e.message}")
+            }
+        }
+    }
+
+    @JvmStatic
+    fun resetMusicFile() {
+        val ctx = appContext ?: return
+        val prefs = ctx.getSharedPreferences("ie_prefs", Context.MODE_PRIVATE)
+        val oldPath = prefs.getString("music_path", "")
+        prefs.edit().remove("music_path").remove("music_name").apply()
+        if (!oldPath.isNullOrEmpty()) runCatching { java.io.File(oldPath).delete() }
+        mainHandler.post { AudioEngine.reloadMusic() }
+    }
+
+    /** Called from MainActivity.onActivityResult for the custom soundtrack picker. */
+    @JvmStatic
+    fun onActivityResult(requestCode: Int, resultCode: Int, uri: Uri?) {
+        if (requestCode != REQ_PICK_MUSIC || resultCode != Activity.RESULT_OK || uri == null) return
+        val ctx = appContext ?: return
+        executor.execute {
+            try {
+                var displayName = "Custom soundtrack"
+                try {
+                    ctx.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                        if (c.moveToFirst()) {
+                            val idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                            if (idx >= 0) displayName = c.getString(idx) ?: displayName
+                        }
+                    }
+                } catch (_: Exception) { }
+                val dot = displayName.lastIndexOf('.')
+                val ext = if (dot >= 0) displayName.substring(dot).take(8).filter { it.isLetterOrDigit() || it == '.' } else ".mp3"
+                val dest = java.io.File(ctx.filesDir, "ie_custom_music${ext.ifEmpty { ".mp3" }}")
+                for (f in ctx.filesDir.listFiles() ?: emptyArray()) {
+                    if (f.name.startsWith("ie_custom_music") && f.absolutePath != dest.absolutePath) f.delete()
+                }
+                ctx.contentResolver.openInputStream(uri)?.use { input ->
+                    dest.outputStream().use { output -> input.copyTo(output) }
+                } ?: throw RuntimeException("cannot open selected file")
+                if (dest.length() <= 0L) throw RuntimeException("empty audio file")
+                ctx.getSharedPreferences("ie_prefs", Context.MODE_PRIVATE).edit()
+                    .putString("music_path", dest.absolutePath)
+                    .putString("music_name", displayName.take(120))
+                    .apply()
+                android.util.Log.i("InfinityEdge", "custom music saved: $displayName (${dest.length()} bytes)")
+                mainHandler.post { AudioEngine.reloadMusic() }
+            } catch (e: Exception) {
+                android.util.Log.w("InfinityEdge", "custom music failed: ${e.message}")
+            }
         }
     }
 

@@ -400,6 +400,7 @@ struct ServicesJni {
   jmethodID walletConnect = nullptr;
   jmethodID walletDisconnect = nullptr;
   jmethodID walletRefresh = nullptr;
+  jmethodID walletMakeInvoice = nullptr;
   jmethodID shopPurchase = nullptr;
   jmethodID shopClearOwnership = nullptr;
   jmethodID socialRefresh = nullptr;
@@ -407,6 +408,10 @@ struct ServicesJni {
   jmethodID publishScore = nullptr;
   jmethodID lobbyDeleteRoom = nullptr;
   jmethodID lobbyRefresh = nullptr;
+  jmethodID relaysText = nullptr;
+  jmethodID setRelays = nullptr;
+  jmethodID pickMusicFile = nullptr;
+  jmethodID resetMusicFile = nullptr;
   jmethodID promptText = nullptr;
   jmethodID takePromptResult = nullptr;
   jmethodID setIdentityStatus = nullptr;
@@ -442,6 +447,7 @@ ServicesJni* servicesJni(JNIEnv* env) {
   gSvc.walletConnect = m("walletConnect", "(Ljava/lang/String;)Z");
   gSvc.walletDisconnect = m("walletDisconnect", "()V");
   gSvc.walletRefresh = m("walletRefresh", "()V");
+  gSvc.walletMakeInvoice = m("walletMakeInvoice", "(I)V");
   gSvc.shopPurchase = m("shopPurchase", "(Ljava/lang/String;)V");
   gSvc.shopClearOwnership = m("shopClearOwnership", "()V");
   gSvc.socialRefresh = m("socialRefresh", "()V");
@@ -449,6 +455,10 @@ ServicesJni* servicesJni(JNIEnv* env) {
   gSvc.publishScore = m("publishScore", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;III)V");
   gSvc.lobbyDeleteRoom = m("lobbyDeleteRoom", "(Ljava/lang/String;Ljava/lang/String;)V");
   gSvc.lobbyRefresh = m("lobbyRefresh", "()V");
+  gSvc.relaysText = m("relaysText", "()Ljava/lang/String;");
+  gSvc.setRelays = m("setRelays", "(Ljava/lang/String;)Z");
+  gSvc.pickMusicFile = m("pickMusicFile", "()V");
+  gSvc.resetMusicFile = m("resetMusicFile", "()V");
   gSvc.promptText = m("promptText", "(Ljava/lang/String;Ljava/lang/String;I)V");
   gSvc.takePromptResult = m("takePromptResult", "()Ljava/lang/String;");
   gSvc.setIdentityStatus = m("setIdentityStatus", "(Ljava/lang/String;)V");
@@ -557,6 +567,14 @@ void walletRefresh() {
   JNIEnv* env = audioEnv(); ServicesJni* svc = servicesJni(env);
   if (env && svc) callVoidNoArg(svc->walletRefresh);
 }
+void walletMakeInvoice(int amountSats) {
+  JNIEnv* env = audioEnv();
+  if (!env) return;
+  ServicesJni* svc = servicesJni(env);
+  if (!svc || !svc->walletMakeInvoice) return;
+  env->CallStaticVoidMethod(svc->cls, svc->walletMakeInvoice, static_cast<jint>(amountSats));
+  if (env->ExceptionCheck()) env->ExceptionClear();
+}
 void socialRefresh() {
   JNIEnv* env = audioEnv(); ServicesJni* svc = servicesJni(env);
   if (env && svc) callVoidNoArg(svc->socialRefresh);
@@ -564,6 +582,36 @@ void socialRefresh() {
 void lobbyRefresh() {
   JNIEnv* env = audioEnv(); ServicesJni* svc = servicesJni(env);
   if (env && svc) callVoidNoArg(svc->lobbyRefresh);
+}
+std::string relaysText() {
+  JNIEnv* env = audioEnv();
+  if (!env) return "";
+  ServicesJni* svc = servicesJni(env);
+  if (!svc || !svc->relaysText) return "";
+  jstring js = static_cast<jstring>(env->CallStaticObjectMethod(svc->cls, svc->relaysText));
+  std::string out = jstr(env, js);
+  if (js) env->DeleteLocalRef(js);
+  if (env->ExceptionCheck()) env->ExceptionClear();
+  return out;
+}
+bool setRelays(const std::string& csv) {
+  JNIEnv* env = audioEnv();
+  if (!env) return false;
+  ServicesJni* svc = servicesJni(env);
+  if (!svc || !svc->setRelays) return false;
+  jstring a = toJstr(env, csv);
+  jboolean ok = env->CallStaticBooleanMethod(svc->cls, svc->setRelays, a);
+  env->DeleteLocalRef(a);
+  if (env->ExceptionCheck()) { env->ExceptionClear(); return false; }
+  return ok == JNI_TRUE;
+}
+void pickMusicFile() {
+  JNIEnv* env = audioEnv(); ServicesJni* svc = servicesJni(env);
+  if (env && svc) callVoidNoArg(svc->pickMusicFile);
+}
+void resetMusicFile() {
+  JNIEnv* env = audioEnv(); ServicesJni* svc = servicesJni(env);
+  if (env && svc) callVoidNoArg(svc->resetMusicFile);
 }
 void shopClearOwnership() {
   JNIEnv* env = audioEnv(); ServicesJni* svc = servicesJni(env);

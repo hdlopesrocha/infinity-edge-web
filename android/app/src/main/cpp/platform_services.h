@@ -18,6 +18,7 @@ bool copyNsec();
 bool walletConnect(const std::string& uri);
 void walletDisconnect();
 void walletRefresh();
+void walletMakeInvoice(int amountSats);
 void shopPurchase(const std::string& itemId);
 void shopClearOwnership();
 void socialRefresh();
@@ -26,6 +27,10 @@ void publishScore(const std::string& type, const std::string& save, const std::s
                   int points, int timeMs, int score);
 void lobbyDeleteRoom(const std::string& hostPubkey, const std::string& id);
 void lobbyRefresh();
+std::string relaysText();
+bool setRelays(const std::string& csv);
+void pickMusicFile();
+void resetMusicFile();
 void promptText(const std::string& title, const std::string& initial, int maxLength);
 /** Returns true and writes *out when a prompt result is ready (cancel is "\x01"). */
 bool takePromptResult(std::string* out);

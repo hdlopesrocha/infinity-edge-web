@@ -105,8 +105,24 @@ object AudioEngine {
                 .build()
             val mp = MediaPlayer()
             mp.setAudioAttributes(attrs)
-            ctx.assets.openFd("assets/sounds/sound.mp3").use { afd: AssetFileDescriptor ->
-                mp.setDataSource(afd.fileDescriptor, afd.startOffset, afd.length)
+            val custom = ctx.getSharedPreferences("ie_prefs", Context.MODE_PRIVATE)
+                .getString("music_path", "") ?: ""
+            var usedCustom = false
+            if (custom.isNotEmpty()) {
+                val f = java.io.File(custom)
+                if (f.exists() && f.length() > 0) {
+                    try {
+                        mp.setDataSource(f.absolutePath)
+                        usedCustom = true
+                    } catch (e: Throwable) {
+                        Log.w(TAG, "custom music open failed: ${e.message}")
+                    }
+                }
+            }
+            if (!usedCustom) {
+                ctx.assets.openFd("assets/sounds/sound.mp3").use { afd: AssetFileDescriptor ->
+                    mp.setDataSource(afd.fileDescriptor, afd.startOffset, afd.length)
+                }
             }
             mp.isLooping = true
             mp.setVolume(musicVolume, musicVolume)
@@ -128,6 +144,16 @@ object AudioEngine {
         } catch (e: Throwable) {
             Log.w(TAG, "music failed: ${e.message}")
         }
+    }
+
+    /** Recreate the MediaPlayer after the user picked/reset a custom track. */
+    @JvmStatic
+    fun reloadMusic() {
+        try { music?.release() } catch (_: Throwable) { }
+        music = null
+        musicPreparing = false
+        musicStarted = false
+        startMusic()
     }
 
     @JvmStatic

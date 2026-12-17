@@ -437,8 +437,12 @@ ported into shared \code{HILocal}; local best runs persist in
 axes/buttons (\code{dispatchKeyEvent}/\code{dispatchGenericMotionEvent}) and a
 rotation-vector/orientation-sensor gyro VR camera with tap calibration and
 drag-look fallback are platform adapters feeding shared input/camera state.
-The launcher icon uses adaptive + legacy mipmap resources generated from the
-shared ship artwork. Browser-hosted WebRTC rooms are listed from Nostr but not
+Time Trial ghost records capture per tick and load/save the Web framed+gzip
+GhostData format, rendered at 50\% alpha; the Social screen edits/persists the
+Nostr relay list and requests receive invoices, and Settings can copy a custom
+soundtrack via Android DocumentsUI (AudioEngine reloads it). The launcher icon
+uses adaptive + legacy mipmap resources generated from the shared ship
+artwork. Browser-hosted WebRTC rooms are listed from Nostr but not
 joinable natively, VR is single-view gyro look (no stereo split/WebXR), and
 live wallet/shop payments and physical-device/audio checks remain untested;
 these gaps are listed honestly in \code{docs/PLATFORM\_PARITY.md}.

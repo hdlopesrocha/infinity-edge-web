@@ -962,6 +962,10 @@ void EngineHost::startLevel(const std::string& key, bool menuBackground) {
     return;
   }
   applyAimbotToGame();
+  ghostRecords_.clear();
+  bestGhostRecords_.clear();
+  ghostCursor_ = 0;
+  if (!menuBackground && !level->importGhost.empty()) loadGhost(level->importGhost);
   if (!game_->selected) {
     for (ie::Abstract3D* o : game_->map.live) {
       if (auto* s = dynamic_cast<ie::SpaceShip*>(o)) { game_->selected = s; break; }
@@ -1237,7 +1241,6 @@ bool EngineHost::activateRegion(const std::string& id) {
     }
     return true;
   }
-  if (id == "row:music" || id == "row:music-reset") { paintMenu(); renderer_.setHudImage(hudImage_); return true; }
   if (id == "row:clear") {
     username_ = "Infinity Fan";
     distance_ = 192; renderDistance_ = 192;
@@ -1325,7 +1328,17 @@ bool EngineHost::activateRegion(const std::string& id) {
   }
   if (id == "refresh-wallet") { ieandroid::walletRefresh(); return true; }
   if (id == "refresh-social") { ieandroid::socialRefresh(); return true; }
+  if (id == "relays-config") {
+    beginPrompt("relays", "Nostr relays (comma-separated ws:// or wss://)", relaysCsv_, 300);
+    return true;
+  }
+  if (id == "wallet-receive") {
+    beginPrompt("wallet-amount", "Invoice amount (sats)", "1000", 12);
+    return true;
+  }
   if (id == "lobby-refresh") { ieandroid::lobbyRefresh(); return true; }
+  if (id == "row:music") { ieandroid::pickMusicFile(); return true; }
+  if (id == "row:music-reset") { ieandroid::resetMusicFile(); return true; }
   if (id == "vr-toggle") {
     vrEnabled_ = !vrEnabled_;
     vrBaseYaw_ = vrRawYaw_; vrBasePitch_ = vrRawPitch_; vrBaseRoll_ = vrRawRoll_;
@@ -1758,6 +1771,113 @@ void EngineHost::saveScoreAndPublish() {
   }
 }
 
+namespace {
+std::string ghostBaseName(const std::string& file) {
+  size_t slash = file.find_last_of("/\\");
+  std::string base = slash == std::string::npos ? file : file.substr(slash + 1);
+  if (base.empty()) base = "ghost.ghs";
+  return base;
+}
+}  // namespace
+
+void EngineHost::loadGhost(const std::string& file) {
+  bestGhostRecords_.clear();
+  ghostCursor_ = 0;
+  if (dataDir_.empty() || file.empty()) return;
+  const std::string path = dataDir_ + "/" + ghostBaseName(file);
+  std::ifstream in(path, std::ios::binary);
+  if (!in) return;
+  std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+  if (bytes.size() < ie::proto::HEADER_SIZE) return;
+  try {
+    const ie::proto::DecodedFrame df = ie::proto::decodeFrame(bytes.data(), bytes.size());
+    if (df.type != 9) return;  // MsgType.GhostData
+    if (df.payload.size() < 2) return;
+    const size_t nameLen = static_cast<size_t>(df.payload[0] | (df.payload[1] << 8));
+    const size_t start = 2 + nameLen;
+    if (df.payload.size() < start) return;
+    const size_t recordBytes = df.payload.size() - start;
+    const size_t count = recordBytes / 32;
+    bestGhostRecords_.reserve(count);
+    for (size_t i = 0; i < count; ++i) {
+      float f[8];
+      std::memcpy(f, df.payload.data() + start + i * 32, sizeof(f));
+      GhostRecord r;
+      r.timeMs = f[0] * 1000.0f;
+      r.pos = ie::v3(f[1], f[2], f[3]);
+      r.rot = ie::Quat{f[4], f[5], f[6], f[7]};
+      bestGhostRecords_.push_back(r);
+    }
+    LOGI("ghost loaded: %s (%zu records)", file.c_str(), bestGhostRecords_.size());
+  } catch (const std::exception& e) {
+    LOGI("ghost load failed: %s", e.what());
+  }
+}
+
+bool EngineHost::saveGhost(const std::string& file) {
+  if (dataDir_.empty() || ghostRecords_.empty()) return false;
+  const std::string name = ghostBaseName(file);
+  std::vector<uint8_t> payload;
+  const uint16_t nl = static_cast<uint16_t>(std::min<size_t>(name.size(), 65535));
+  payload.push_back(static_cast<uint8_t>(nl & 0xff));
+  payload.push_back(static_cast<uint8_t>((nl >> 8) & 0xff));
+  payload.insert(payload.end(), name.begin(), name.begin() + nl);
+  for (const GhostRecord& r : ghostRecords_) {
+    const float f[8] = {r.timeMs / 1000.0f, r.pos.x, r.pos.y, r.pos.z,
+                        r.rot.x, r.rot.y, r.rot.z, r.rot.w};
+    const size_t off = payload.size();
+    payload.resize(off + sizeof(f));
+    std::memcpy(payload.data() + off, f, sizeof(f));
+  }
+  try {
+    const auto framed = ie::proto::encodeFrame(9, payload.data(), payload.size(), true);
+    FILE* out = std::fopen((dataDir_ + "/" + name).c_str(), "wb");
+    if (!out) return false;
+    const size_t wrote = std::fwrite(framed.data(), 1, framed.size(), out);
+    std::fclose(out);
+    if (wrote == framed.size()) {
+      LOGI("ghost saved: %s (%zu records)", name.c_str(), ghostRecords_.size());
+      return true;
+    }
+  } catch (const std::exception& e) {
+    LOGE("ghost save failed: %s", e.what());
+  }
+  return false;
+}
+
+void EngineHost::captureGhost() {
+  if (!game_ || netActive_ || game_->gameType == ie::GameType::BACK) return;
+  ie::SpaceObject* sel = game_->selected;
+  if (!sel || !sel->active) return;
+  GhostRecord r;
+  r.pos = sel->pos;
+  r.rot = sel->rot;
+  r.timeMs = sel->team ? sel->team->timeMs : 0.0f;
+  ghostRecords_.push_back(r);
+  if (ghostRecords_.size() > 30000) ghostRecords_.erase(ghostRecords_.begin());
+}
+
+void EngineHost::drawGhost() {
+  if (netActive_ || bestGhostRecords_.empty() || !game_ || !game_->selected) return;
+  const ie::SpaceObject* sel = game_->selected;
+  if (!sel->model) return;
+  const float time = sel->team ? sel->team->timeMs : 0.0f;
+  while (ghostCursor_ + 1 < bestGhostRecords_.size() &&
+         bestGhostRecords_[ghostCursor_ + 1].timeMs < time) {
+    ++ghostCursor_;
+  }
+  if (ghostCursor_ >= bestGhostRecords_.size()) return;
+  const GhostRecord& gr = bestGhostRecords_[ghostCursor_];
+  if (gr.timeMs > time + 1500.0f) return;
+  DrawModelParams p{};
+  mat4Compose(p.world, gr.pos, gr.rot, sel->scale);
+  p.emissive[0] = 0.2f; p.emissive[1] = 0.2f; p.emissive[2] = 0.2f;
+  p.alpha = 0.5f;
+  p.light = true;
+  p.mode = 1;
+  if (renderer_.hasModel(sel->model->name)) renderer_.drawModel(sel->model->name, p);
+}
+
 void EngineHost::refreshServiceState() {
   const std::string js = ieandroid::servicesStatusJson();
   if (js.empty() || js == "{}") return;
@@ -1777,6 +1897,11 @@ void EngineHost::refreshServiceState() {
     s("socialStatus", &socialStatus_);
     s("lobbyStatus", &lobbyStatus_);
     s("relayStatus", &relayStatus_);
+    s("relays", &relaysCsv_);
+    s("invoice", &walletInvoice_);
+    s("musicName", &musicName_);
+    const ie::Json& hcm = j["hasCustomMusic"];
+    if (hcm.isBool()) hasCustomMusic_ = hcm.asBool();
     const ie::Json& wc = j["walletConnected"];
     if (wc.isBool()) walletConnected_ = wc.asBool();
     const ie::Json& sats = j["sats"];
@@ -1871,6 +1996,16 @@ void EngineHost::applyPromptResult(const std::string& value) {
     else if (promptAction_ == "social-to") socialTo_ = value.substr(0, 80);
     else if (promptAction_ == "social-body") socialBody_ = value.substr(0, 200);
     else if (promptAction_ == "net-url") netUrl_ = value;
+    else if (promptAction_ == "relays") {
+      relaysCsv_ = value;
+      if (!ieandroid::setRelays(value)) socialStatus_ = "invalid relay list (use ws:// or wss://)";
+      else socialStatus_ = "relays updated";
+      refreshServiceState();
+    } else if (promptAction_ == "wallet-amount") {
+      const int amount = std::atoi(value.c_str());
+      if (amount > 0) ieandroid::walletMakeInvoice(amount);
+      else walletStatus_ = "enter a positive amount";
+    }
   }
   if (inMenu()) { paintMenu(); renderer_.setHudImage(hudImage_); }
 }
@@ -2607,8 +2742,9 @@ void EngineHost::tick(float dtSeconds) {
     if (game_ && game_->gameType == ie::GameType::BACK && screen_ != UiScreen::Game)
       spinBackdropObjects(*game_, static_cast<float>(step * 1000.0));
     if (screen_ == UiScreen::Game) {
-      consumeGameEvents();
       if (game_->finished && game_->resultSet) { finishedNow = true; break; }
+      captureGhost();
+      consumeGameEvents();
     }
     accumulator_ -= step;
     ++steps;
@@ -2619,6 +2755,11 @@ void EngineHost::tick(float dtSeconds) {
     resultMessage_ = game_->resultMessage;
     resultDraw_ = resultReward_ == "Draw";
     saveScoreAndPublish();
+    if (resultWon_ && !ghostRecords_.empty()) {
+      if (const ie::Level* lv = levels_.get(levelKey_)) {
+        if (!lv->importGhost.empty()) saveGhost(lv->importGhost);
+      }
+    }
     // Web hands over to the result route, whose backdrop is the menu scene.
     startLevel("background", true);
     screen_ = UiScreen::Result;
@@ -3000,6 +3141,9 @@ void EngineHost::renderScene() {
       }
     }
   }
+
+  // Best-run Time Trial ghost (Web drawGhost: 50% alpha, same ship model).
+  drawGhost();
 
   // King of the System sun + scoring region.
   const float skyRadius = models_.get("Sky1") && models_.get("Sky1")->radius > 0 ? models_.get("Sky1")->radius : 1.0f;
@@ -4251,7 +4395,7 @@ void EngineHost::paintMenu() {
         textMid("DATA", rightX + 20, colY + 22 + 4, 19, 255, 255, 255, 255, 0, false, true);
         {
           const float availableR = colH - 46 - 34 - 26;
-          const float rowHR = std::max(34.0f, std::min(56.0f, availableR / 3.0f));
+          const float rowHR = std::max(34.0f, std::min(56.0f, availableR / (hasCustomMusic_ ? 4.0f : 3.0f)));
           const float fsR = std::max(14.0f, std::min(18.0f, rowHR * 0.31f));
           float ry = colY + 22 + 34;
           auto buttonRow = [&](const std::string& label, const std::string& id) {
@@ -4265,7 +4409,8 @@ void EngineHost::paintMenu() {
             addRegion(id, bx, by, bw, bh);
             ry += rowHR + 6;
           };
-          buttonRow("Music File  \xC2\xB7  Default soundtrack", "row:music");
+          buttonRow("Music File  \xC2\xB7  " + (musicName_.empty() ? std::string("Default soundtrack") : musicName_), "row:music");
+          if (hasCustomMusic_) buttonRow("Reset Music", "row:music-reset");
           buttonRow("Clear All", "row:clear");
           textMid("scores, settings, ghost data and the music file", rightX + 20, ry, 13, 255, 255, 255,
                   128, 0, false, false);
@@ -4435,8 +4580,16 @@ void EngineHost::paintMenu() {
         rowButton("wallet-disconnect", "Unlink wallet", "", leftX + 20, ly, leftW - 40, 40); ly += 48;
       }
       rowButton("refresh-social", "Refresh social / scores", "", leftX + 20, ly, leftW - 40, 40); ly += 48;
+      rowButton("wallet-receive", "Create receive invoice", walletConnected_ ? "amount in sats" : "link a wallet first",
+                leftX + 20, ly, leftW - 40, 40); ly += 48;
+      rowButton("relays-config", "Nostr relays", relaysCsv_.empty() ? "defaults" : relaysCsv_.substr(0, 26),
+                leftX + 20, ly, leftW - 40, 40); ly += 48;
       if (!socialStatus_.empty()) {
         textMid(socialStatus_.substr(0, 48), leftX + 20, ly, 12, 255, 212, 121, 255, 0, false, false);
+        ly += 18;
+      }
+      if (!walletInvoice_.empty()) {
+        textMid("invoice copied: " + walletInvoice_.substr(0, 32) + "\xE2\x80\xA6", leftX + 20, ly, 11, 170, 235, 210, 230, 0, false, false);
       }
 
       // Right: identity + inbox + composer.

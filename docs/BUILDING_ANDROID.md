@@ -151,6 +151,9 @@ menus/HUD remain part of the engine rendering.
   screens; Background menu scene spins ship/Base in place.
 - Shared C++ `ie::Game` drives TT/CTF/KOTS/SURV levels at 30 Hz with Web input
   mapping, countdown, goal/result hand-over, voice text notifications and SFX.
+  Local best runs persist in `ie_scores.txt` and show in briefings; Time Trial
+  ghost records capture per tick, load/save in the Web framed+gzip GhostData
+  format (`<importGhost>` in the app files dir) and draw at 50% alpha.
 - Vulkan renderer uses shared SPIR-V shaders for sky/lit models (opaque,
   alpha cull-back, double-sided, additive), unlit walls/sun/region, additive
   billboard batches, 3D Perlin smoke, plume, glow and `ui_quad`; generated
@@ -184,7 +187,7 @@ menus/HUD remain part of the engine rendering.
 - Launcher icon: adaptive + legacy mipmaps generated from the shared ship
   artwork (`res/mipmap-*/ic_launcher*`, `mipmap-anydpi-v26/*.xml`,
   `@color/ic_launcher_background`); manifest sets `android:icon` and
-  `android:roundIcon`. Version 1.1.0 (versionCode 5).
+  `android:roundIcon`. Version 1.1.1 (versionCode 6).
 
 ## Current limitations / untested configurations
 
@@ -212,9 +215,12 @@ menus/HUD remain part of the engine rendering.
   hardware; VR is single-view gyro look (no stereo split view, WebXR/OpenXR or
   VR world-space menu plane); no configurable touch layout yet.
 - High-score rows are saved locally and briefings show local best runs, and
-  winning runs attempt NIP-78 profile publication; ghost replay files are not
-  ported. Profile publish on a real match result and full relay merge behavior
-  were not exercised end-to-end.
+  winning runs attempt NIP-78 profile publication; Time Trial ghost loading and
+  rendering were verified with a generated `TT_E_01.ghs`, but ghost save on a
+  real winning Time Trial finish and profile publication on a real match result
+  were not exercised end-to-end. Custom soundtrack picking opens DocumentsUI
+  and persists the copy; audible playback of a picked file was not verified on
+  the `-no-audio` emulator.
 - Native post chain runs single-buffered (`kFramesInFlight=1`); double-buffered
   targets, separate sharp-ships zoom overlay and GPU timestamp instrumentation
   are future work. Model LOD selection, texture compression (ASTC/KTX2),

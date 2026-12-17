@@ -194,6 +194,15 @@ class EngineHost {
   void netSendJoin();
   void addLocalScore(const std::string& type, const std::string& save, const std::string& name,
                      int points, int timeMs, int score, bool control);
+  struct GhostRecord {
+    ie::Vec3 pos;
+    ie::Quat rot;
+    float timeMs = 0.0f;
+  };
+  void loadGhost(const std::string& file);
+  bool saveGhost(const std::string& file);
+  void captureGhost();
+  void drawGhost();
 
   // Menu helpers
   void resetRegions();
@@ -304,6 +313,9 @@ class EngineHost {
     long long at = 0;
   };
   std::vector<LocalScoreRun> localScores_;
+  std::vector<GhostRecord> ghostRecords_;
+  std::vector<GhostRecord> bestGhostRecords_;
+  size_t ghostCursor_ = 0;
   double servicePollTimer_ = 0.0;
   bool serviceRefreshRequested_ = true;
   std::string identityNpub_, identityPubkey_, identityStatus_;
@@ -311,14 +323,16 @@ class EngineHost {
   std::string identityNsecCache_;
   bool walletConnected_ = false;
   long long walletSats_ = -1;
-  std::string walletStatus_, walletLud16_, nwcUriInput_;
+  std::string walletStatus_, walletLud16_, nwcUriInput_, walletInvoice_;
+  std::string musicName_;
+  bool hasCustomMusic_ = false;
   std::string shopStatus_, shopSeller_;
   std::vector<std::string> ownedItems_;
   std::string socialStatus_;
   std::vector<ServiceHighScore> highScores_;
   std::vector<ServiceInboxMessage> inbox_;
   std::string socialTo_, socialBody_, identityInput_;
-  std::string lobbyStatus_, relayStatus_;
+  std::string lobbyStatus_, relayStatus_, relaysCsv_;
   std::vector<ServiceRoom> lobbyRooms_;
   std::string netUrl_ = "ws://10.0.2.2:8091/game";
   std::string netLevel_ = "ctf-easy";
