@@ -2336,7 +2336,7 @@ void VulkanRenderer::drawSky(const std::string& modelName) {
   writeF("uHue", skyHsb_[0]);
   writeF("uSat", skyHsb_[1]);
   writeF("uVal", skyHsb_[2]);
-  writeF("uContrast", 1.0f);
+  writeF("uContrast", skyContrast_);
   writeV3("uColor", 1.0f, 1.0f, 1.0f);
   writeF("uAlpha", 1.0f);
   writeB("uHasTex", true);

@@ -6,6 +6,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstring>
 #include <map>
@@ -326,6 +327,8 @@ std::string queryVulkanInfo() {
 
 // ------------------------------------------------------------- audio bridge
 JavaVM* gAudioVm = nullptr;
+std::atomic<float> gMusicEnergy{0.0f};
+std::atomic<float> gMusicBass{0.0f};
 jclass gAudioClass = nullptr;
 jclass gServicesClassPreloaded = nullptr;
 jmethodID gAudioPlaySfx = nullptr;
@@ -400,6 +403,20 @@ void ieAudioPause(bool paused) {
   if (env->ExceptionCheck()) env->ExceptionClear();
 }
 
+void ieAudioMusicLevels(float* energy, float* bass) {
+  if (energy) *energy = gMusicEnergy.load(std::memory_order_relaxed);
+  if (bass) *bass = gMusicBass.load(std::memory_order_relaxed);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_infinityedge_game_AudioEngine_nativeSetMusicLevels(JNIEnv*, jobject,
+    jfloat energy, jfloat bass) {
+  gMusicEnergy.store(std::max(0.0f, std::min(1.0f, static_cast<float>(energy))),
+                     std::memory_order_relaxed);
+  gMusicBass.store(std::max(0.0f, std::min(1.0f, static_cast<float>(bass))),
+                   std::memory_order_relaxed);
+}
+
 
 // ---------------------------------------------------------- services bridge
 namespace {
@@ -422,6 +439,7 @@ struct ServicesJni {
   jmethodID publishScore = nullptr;
   jmethodID lobbyDeleteRoom = nullptr;
   jmethodID lobbyRefresh = nullptr;
+  jmethodID mpSetMaxAge = nullptr;
   jmethodID relaysText = nullptr;
   jmethodID setRelays = nullptr;
   jmethodID pickMusicFile = nullptr;
@@ -485,6 +503,7 @@ ServicesJni* servicesJni(JNIEnv* env) {
   gSvc.publishScore = m("publishScore", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;III)V");
   gSvc.lobbyDeleteRoom = m("lobbyDeleteRoom", "(Ljava/lang/String;Ljava/lang/String;)V");
   gSvc.lobbyRefresh = m("lobbyRefresh", "()V");
+  gSvc.mpSetMaxAge = m("mpSetMaxAge", "(I)V");
   gSvc.relaysText = m("relaysText", "()Ljava/lang/String;");
   gSvc.setRelays = m("setRelays", "(Ljava/lang/String;)Z");
   gSvc.pickMusicFile = m("pickMusicFile", "()V");
@@ -628,6 +647,14 @@ void socialRefresh() {
 void lobbyRefresh() {
   JNIEnv* env = audioEnv(); ServicesJni* svc = servicesJni(env);
   if (env && svc) callVoidNoArg(svc->lobbyRefresh);
+}
+void mpSetMaxAge(int hours) {
+  JNIEnv* env = audioEnv();
+  if (!env) return;
+  ServicesJni* svc = servicesJni(env);
+  if (!svc || !svc->mpSetMaxAge) return;
+  env->CallStaticVoidMethod(svc->cls, svc->mpSetMaxAge, static_cast<jint>(hours));
+  if (env->ExceptionCheck()) env->ExceptionClear();
 }
 std::string relaysText() {
   JNIEnv* env = audioEnv();

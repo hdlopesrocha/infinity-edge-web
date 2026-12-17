@@ -334,7 +334,7 @@ simulation (it fails if the guest's HUD speed does not rise). Screenshots of
 the lobby and of the guest's match are written to `/tmp/opencode/shots`
 (override with `MP_E2E_SHOTS`).
 
-### Native Android parity (1.1.7)
+### Native Android parity (1.1.8)
 
 The Android app implements the same browser-room protocol natively with
 `MpClient.kt` + `MpCrypto.kt` + `MpProtocol.kt` and libdatachannel + mbedTLS
@@ -346,11 +346,17 @@ room (roster, teams, bots, chat, mic, bets), following PLAY into the shared
 `NetGame` renderer, dedicated-server rooms, and native hosting (create room,
 heartbeat, offer pool, waiting-room state/chat/bot edits/teams/mic/bets, PLAY
 streaming the shared C++ `ie::Game` through `MatchStream`, per-guest HILocal
-input). Known differences: leaving a native-hosted waiting room via Back
-closes the room instead of keeping it alive for `RETURN TO ROOM`; the local
-emulator host→browser validation used a coturn relay via the `iceServers`
-preference because of emulator NAT; audible voice and live bet payouts were
-not verified.
+input). The lobby lists rooms with a persisted 1/3/6/12/24 h age filter and
+room age labels; waiting-room bot rows show the Web AI labels; leaving a
+native-hosted waiting room via Back keeps the room, roster, chat and peer
+connections alive and exposes `RETURN TO ROOM` in the lobby (explicit DELETE
+closes the host session, and starting a regular local match closes it; the
+room is not preserved across app restarts). The native guest also joined a
+dedicated `ie-server` WebRTC room using the guest-offer flow. Known
+differences: host bot editing uses inline team/AI/remove chips rather than the
+Web dropdown overlay; the local emulator host→browser validation used a coturn
+relay via the `iceServers` preference because of emulator NAT; audible voice
+and live bet payouts were not verified.
 
 `tools/room-e2e.mjs` focuses on the waiting room and uses **real input** only
 (CDP mouse/key events): the host creates a CTF room and does not start the

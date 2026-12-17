@@ -99,6 +99,7 @@ object GameServices {
 
     // Lobby
     private val roomsByKey = LinkedHashMap<String, MpRoomInfo>()
+    @Volatile private var roomMaxAgeHours: Int = 6
     @Volatile private var lobbyStatus: String = "offline"
     private val fetchIds = AtomicInteger(0)
 
@@ -124,10 +125,11 @@ object GameServices {
         loadIdentity()
         loadOwned()
         loadNwc()
+        val prefs = try { ctx.getSharedPreferences("ie_prefs", Context.MODE_PRIVATE) } catch (_: Exception) { null }
         val relays = try {
-            ctx.getSharedPreferences("ie_prefs", Context.MODE_PRIVATE)
-                .getString("relays", DEFAULT_RELAYS) ?: DEFAULT_RELAYS
+            prefs?.getString("relays", DEFAULT_RELAYS) ?: DEFAULT_RELAYS
         } catch (_: Exception) { DEFAULT_RELAYS }
+        roomMaxAgeHours = prefs?.getInt("mpMaxAgeHours", 6)?.takeIf { it in listOf(1, 3, 6, 12, 24) } ?: 6
         relayList = relays.split(',').map { it.trim() }.filter { it.isNotEmpty() }
             .ifEmpty { DEFAULT_RELAYS.split(',') }
         val p = RelayPool(relayList)
@@ -226,7 +228,8 @@ object GameServices {
 
     // ----------------------------------------------------------- relay helpers
     private fun RelayPool.subscribeRooms() {
-        val since = System.currentTimeMillis() / 1000 - 6 * 3600 - 600
+        // Fetch the widest selectable age window; the lobby filters locally.
+        val since = System.currentTimeMillis() / 1000 - 24 * 3600 - 600
         val filter = JsonObject().apply {
             val kinds = JsonArray(); kinds.add(NostrCrypto.KIND_ROOM); kinds.add(NostrCrypto.KIND_DELETE)
             add("kinds", kinds)
@@ -359,8 +362,10 @@ object GameServices {
         val owned: List<String>
         val scores = highScores
         val msgs = inbox
+        val cutoff = System.currentTimeMillis() / 1000 - roomMaxAgeHours * 3600L
         synchronized(stateLock) {
-            rooms = roomsByKey.values.sortedWith(compareBy<MpRoomInfo> { if (it.hostPubkey == pubkeyHex) 0 else 1 }.thenByDescending { it.created })
+            rooms = roomsByKey.values.filter { it.created >= cutoff || it.hostPubkey == pubkeyHex }
+                .sortedWith(compareBy<MpRoomInfo> { if (it.hostPubkey == pubkeyHex) 0 else 1 }.thenByDescending { it.created })
             owned = ownedItems.toList()
         }
         o.addProperty("identityNpub", npub)
@@ -398,6 +403,7 @@ object GameServices {
         }
         o.add("inbox", ia)
         o.addProperty("lobbyStatus", lobbyStatus)
+        o.addProperty("mpMaxAgeHours", roomMaxAgeHours)
         o.addProperty("relayStatus", relayStatus)
         val ra = JsonArray()
         for (r in rooms) {
@@ -1006,6 +1012,16 @@ object GameServices {
                 android.util.Log.w("InfinityEdge", "custom music failed: ${e.message}")
             }
         }
+    }
+
+    @JvmStatic
+    fun mpSetMaxAge(hours: Int) {
+        val allowed = listOf(1, 3, 6, 12, 24)
+        if (hours !in allowed) return
+        roomMaxAgeHours = hours
+        appContext?.getSharedPreferences("ie_prefs", Context.MODE_PRIVATE)?.edit()
+            ?.putInt("mpMaxAgeHours", hours)?.apply()
+        updateLobbyStatus()
     }
 
     @JvmStatic

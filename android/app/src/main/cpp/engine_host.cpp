@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <cstring>
 #include <ctime>
+#include <dirent.h>
 #include <fstream>
 #include <set>
 #include <sstream>
@@ -24,6 +25,7 @@ void ieAudioPlay(const std::string& name, float volume, float pan);
 void ieAudioSetMusicVolume(float volume);
 void ieAudioStartMusic();
 void ieAudioPause(bool paused);
+void ieAudioMusicLevels(float* energy, float* bass);
 
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, "InfinityEdge", __VA_ARGS__)
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, "InfinityEdge", __VA_ARGS__)
@@ -700,6 +702,90 @@ struct PointerMark {
   std::string label;
 };
 
+struct PartyRgb { float r = 0, g = 0, b = 0; };
+
+PartyRgb rgbFromHex(uint32_t v) {
+  return PartyRgb{static_cast<float>((v >> 16) & 0xff) / 255.0f,
+                  static_cast<float>((v >> 8) & 0xff) / 255.0f,
+                  static_cast<float>(v & 0xff) / 255.0f};
+}
+
+void rgbToHsv(const PartyRgb& c, float* h, float* s, float* v) {
+  const float mx = std::max(c.r, std::max(c.g, c.b));
+  const float mn = std::min(c.r, std::min(c.g, c.b));
+  const float d = mx - mn;
+  float hh = 0.0f;
+  if (d > 1e-8f) {
+    if (mx == c.r) hh = std::fmod((c.g - c.b) / d, 6.0f);
+    else if (mx == c.g) hh = (c.b - c.r) / d + 2.0f;
+    else hh = (c.r - c.g) / d + 4.0f;
+    hh /= 6.0f;
+    if (hh < 0.0f) hh += 1.0f;
+  }
+  *h = hh;
+  *s = mx > 0.0f ? d / mx : 0.0f;
+  *v = mx;
+}
+
+PartyRgb hsvToRgb(float h, float s, float v) {
+  h = std::fmod(h, 1.0f);
+  if (h < 0.0f) h += 1.0f;
+  s = std::max(0.0f, std::min(1.0f, s));
+  v = std::max(0.0f, std::min(1.0f, v));
+  const float hh = h * 6.0f;
+  const int i = static_cast<int>(std::floor(hh));
+  const float f = hh - static_cast<float>(i);
+  const float p = v * (1.0f - s);
+  const float q = v * (1.0f - f * s);
+  const float t = v * (1.0f - (1.0f - f) * s);
+  switch (((i % 6) + 6) % 6) {
+    case 0: return {v, t, p};
+    case 1: return {q, v, p};
+    case 2: return {p, v, t};
+    case 3: return {p, q, v};
+    case 4: return {t, p, v};
+    default: return {v, p, q};
+  }
+}
+
+PartyRgb partyHueShift(const PartyRgb& c, float turns) {
+  float h, s, v;
+  rgbToHsv(c, &h, &s, &v);
+  h = std::fmod(h + turns, 1.0f);
+  if (h < 0.0f) h += 1.0f;
+  return hsvToRgb(h, s, v);
+}
+
+PartyRgb avoidCloseHues(PartyRgb color, const std::vector<PartyRgb>& avoid, float minSeparation = 0.09f) {
+  float h, s, v;
+  rgbToHsv(color, &h, &s, &v);
+  if (s < 0.15f) return color;
+  std::vector<float> forbidden;
+  for (const PartyRgb& a : avoid) {
+    float ah, as, av;
+    rgbToHsv(a, &ah, &as, &av);
+    if (as < 0.25f) continue;
+    forbidden.push_back(ah);
+  }
+  if (forbidden.empty()) return color;
+  float hh = h;
+  for (int iter = 0; iter < 6; ++iter) {
+    bool changed = false;
+    for (float f : forbidden) {
+      float diff = hh - f;
+      diff -= std::round(diff);
+      if (std::fabs(diff) < minSeparation) {
+        hh = f + (diff >= 0.0f ? 1.0f : -1.0f) * minSeparation;
+        changed = true;
+      }
+    }
+    if (!changed) break;
+  }
+  hh = std::fmod(hh, 1.0f);
+  if (hh < 0.0f) hh += 1.0f;
+  return hsvToRgb(hh, s, v);
+}
+
 }  // namespace
 
 // ============================================================================
@@ -738,6 +824,103 @@ int64_t hostNowMs() {
 }  // namespace
 
 EngineHost::EngineHost() : assets_(nullptr) {}
+void EngineHost::updateParty(float dtMs) {
+  if (!partyMode_) {
+    partyActive_ = false;
+    partyHue_ = partyShownHue_ = partyPulse_ = 0.0f;
+    partyEnergy_ = partyAverage_ = 0.0f;
+    partyBass_ = partyBassRise_ = partyBassAverage_ = partyBassPulse_ = 0.0f;
+    partyLastBeat_ = -1e9f;
+    partyClock_ = 0.0f;
+    return;
+  }
+  float energy = 0.0f, bassIn = 0.0f;
+  ieAudioMusicLevels(&energy, &bassIn);
+  const float dt = std::max(0.0f, std::min(100.0f, dtMs));
+  partyActive_ = true;
+  partyClock_ += dt;
+  partyEnergy_ = clampf(energy, 0.0f, 1.0f);
+  const float bass = clampf(bassIn, 0.0f, 1.0f);
+  partyBassRise_ = bass - partyBass_;
+  partyBass_ = bass;
+  partyAverage_ += (partyEnergy_ - partyAverage_) * (1.0f - std::exp(-dt / 180.0f));
+  partyBassAverage_ += (partyBass_ - partyBassAverage_) * (1.0f - std::exp(-dt / 160.0f));
+  const bool beat = partyBass_ > 0.06f && partyBassRise_ > 0.05f &&
+                    partyClock_ - partyLastBeat_ > 140.0f;
+  if (beat) {
+    partyLastBeat_ = partyClock_;
+    partyBassPulse_ = clampf(partyBass_, 0.0f, 1.0f);
+    const float hit = clampf(partyBass_ * 0.5f + partyBassPulse_ * 0.5f, 0.0f, 1.0f);
+    partyHue_ = std::fmod(partyHue_ + 0.09f + hit * 0.46f, 1.0f);
+    partyPulse_ = 1.0f;
+  } else {
+    partyPulse_ *= std::exp(-dt / 160.0f);
+    partyBassPulse_ *= std::exp(-dt / 110.0f);
+  }
+  float delta = partyHue_ - partyShownHue_;
+  if (delta > 0.5f) delta -= 1.0f;
+  else if (delta < -0.5f) delta += 1.0f;
+  const float k = 1.0f - std::exp(-dt / 90.0f);
+  partyShownHue_ = std::fmod(partyShownHue_ + delta * k, 1.0f);
+  if (partyShownHue_ < 0.0f) partyShownHue_ += 1.0f;
+}
+
+void EngineHost::partyPlayerColor(float out[3]) const {
+  PartyRgb base = rgbFromHex(teamColors_[0] & 0xffffffu);
+  out[0] = base.r; out[1] = base.g; out[2] = base.b;
+  if (!partyMode_ || !partyActive_) return;
+  float h, s, v;
+  rgbToHsv(base, &h, &s, &v);
+  h = std::fmod(h + partyShownHue_, 1.0f);
+  if (h < 0.0f) h += 1.0f;
+  const float flash = clampf(partyBassPulse_ * (0.7f + 0.5f * clampf(partyBass_, 0.0f, 1.0f)), 0.0f, 1.0f);
+  s = std::min(1.0f, s + flash * 0.40f);
+  v = std::min(1.0f, v + flash * 0.26f);
+  PartyRgb rgb = hsvToRgb(h, s, v);
+  std::vector<PartyRgb> avoid;
+  avoid.push_back(rgbFromHex(teamColors_[1] & 0xffffffu));
+  for (int i = 2; i < 4; ++i) avoid.push_back(rgbFromHex(teamColors_[i] & 0xffffffu));
+  rgb = avoidCloseHues(rgb, avoid);
+  out[0] = rgb.r; out[1] = rgb.g; out[2] = rgb.b;
+}
+
+void EngineHost::applyTeamColorsToGame() {
+  if (!game_) return;
+  ie::Team* playerTeam = game_->selected ? game_->selected->team : nullptr;
+  if (!playerTeam) {
+    auto it = game_->teams.find("team1");
+    if (it != game_->teams.end()) playerTeam = it->second.get();
+  }
+  if (!playerTeam) return;
+  const PartyRgb enemyRgb = rgbFromHex(teamColors_[1] & 0xffffffu);
+  float partyRgb[3] = {0, 0, 0};
+  partyPlayerColor(partyRgb);
+  auto explicitColor = [&](const std::string& name, bool* found) -> PartyRgb {
+    *found = true;
+    if (name == "team1") return rgbFromHex(teamColors_[0] & 0xffffffu);
+    if (name == "team2") return rgbFromHex(teamColors_[1] & 0xffffffu);
+    if (name == "team3") return rgbFromHex(teamColors_[2] & 0xffffffu);
+    if (name == "team4") return rgbFromHex(teamColors_[3] & 0xffffffu);
+    *found = false;
+    return enemyRgb;
+  };
+  for (auto& kv : game_->teams) {
+    ie::Team* team = kv.second.get();
+    if (team->name == "ambient") continue;
+    PartyRgb target{enemyRgb.r, enemyRgb.g, enemyRgb.b};
+    bool found = false;
+    if (team == playerTeam && partyMode_) {
+      target = PartyRgb{partyRgb[0], partyRgb[1], partyRgb[2]};
+    } else {
+      target = explicitColor(team->name, &found);
+      if (!found) target = enemyRgb;
+    }
+    team->color.x = target.r;
+    team->color.y = target.g;
+    team->color.z = target.b;
+  }
+}
+
 EngineHost::~EngineHost() { shutdown(); }
 
 bool EngineHost::init(AAssetManager* mgr, ANativeWindow* window, std::string* err) {
@@ -998,6 +1181,13 @@ bool EngineHost::inMenu() const {
 void EngineHost::startLevel(const std::string& key, bool menuBackground) {
   const ie::Level* level = levels_.get(key);
   if (!level) return;
+  if (!menuBackground && !applyHostRoster_ && mpHost_ && !mpHostingMatch_) {
+    // Starting a regular match closes a hosted waiting room (Web endSession).
+    ieandroid::mpLeave();
+    mpHost_ = false;
+    mpInRoom_ = false;
+    clearMpRoomLocal();
+  }
   levelKey_ = key;
   levelTitle_ = level->name;
   game_ = std::make_unique<ie::Game>(&models_, seed_);
@@ -1422,13 +1612,29 @@ bool EngineHost::activateRegion(const std::string& id) {
     distance_ = 192; renderDistance_ = 192;
     detailLevel_ = 2; detail_ = 2;
     musicVolume_ = 0.5f; dwellTime_ = 2.0f; partyMode_ = false;
+    aimbotId_ = "rookie";
     ieAudioSetMusicVolume(musicVolume_);
     axisX_ = axisY_ = false;
     showMs_ = true; billboards_ = true; zoomBlur_ = true;
     const uint32_t defs[4] = {0x40e0d0u, 0xff0000u, 0x4dd9ffu, 0xff8ce6u};
     for (int i = 0; i < 4; ++i) teamColors_[i] = defs[i];
     localScores_.clear();
-    if (!dataDir_.empty()) std::remove((dataDir_ + "/ie_scores.txt").c_str());
+    ghostRecords_.clear(); bestGhostRecords_.clear(); ghostCursor_ = 0;
+    if (!dataDir_.empty()) {
+      std::remove((dataDir_ + "/ie_scores.txt").c_str());
+      // Wipe every saved ghost/save file in the app data dir (Web clears
+      // .ie3d/.svg/.ghs saves; Android stores ghosts here).
+      if (DIR* dir = opendir(dataDir_.c_str())) {
+        while (dirent* ent = readdir(dir)) {
+          const std::string name = ent->d_name;
+          if (name.size() > 4 && name.substr(name.size() - 4) == ".ghs") {
+            std::remove((dataDir_ + "/" + name).c_str());
+          }
+        }
+        closedir(dir);
+      }
+    }
+    ieandroid::resetMusicFile();
     paintMenu(); renderer_.setHudImage(hudImage_);
     return true;
   }
@@ -1548,6 +1754,16 @@ bool EngineHost::activateRegion(const std::string& id) {
     return true;
   }
   if (id == "lobby-refresh") { ieandroid::lobbyRefresh(); return true; }
+  if (id == "lobby-age") {
+    static const int kAges[] = {1, 3, 6, 12, 24};
+    int cur = 0;
+    for (int i = 0; i < 5; ++i) if (mpMaxAgeHours_ == kAges[i]) cur = i;
+    mpMaxAgeHours_ = kAges[(cur + 1) % 5];
+    ieandroid::mpSetMaxAge(mpMaxAgeHours_);
+    ieandroid::lobbyRefresh();
+    paintMenu(); renderer_.setHudImage(hudImage_);
+    return true;
+  }
   if (id.rfind("room-join:", 0) == 0) {
     const std::string key = id.substr(10);
     bool found = false, locked = false;
@@ -1749,7 +1965,26 @@ bool EngineHost::activateRegion(const std::string& id) {
   if (id.rfind("room-del:", 0) == 0 && id.size() > 9) {
     const std::string key = id.substr(9);
     const size_t sep = key.find(':');
-    if (sep != std::string::npos) ieandroid::lobbyDeleteRoom(key.substr(0, sep), key.substr(sep + 1));
+    if (sep != std::string::npos) {
+      if (mpHost_ && key == mpHostPubkey_ + ":" + mpRoomId_) {
+        ieandroid::mpLeave();
+        mpInRoom_ = false;
+        mpHost_ = false;
+        mpHostingMatch_ = false;
+        clearMpRoomLocal();
+      }
+      ieandroid::lobbyDeleteRoom(key.substr(0, sep), key.substr(sep + 1));
+    }
+    return true;
+  }
+  if (id == "room-return") {
+    if (mpHost_) {
+      mpInRoom_ = true;
+      enterScreen(UiScreen::Room);
+      refreshServiceState();
+      paintMenu();
+      renderer_.setHudImage(hudImage_);
+    }
     return true;
   }
   if (id == "row:username" || id == "nwc-uri" || id == "identity-nsec" || id == "social-to" || id == "social-body" || id == "net-url") {
@@ -2292,6 +2527,8 @@ void EngineHost::refreshServiceState() {
     s("lobbyStatus", &lobbyStatus_);
     s("relayStatus", &relayStatus_);
     s("relays", &relaysCsv_);
+    const ie::Json& maxAge = j["mpMaxAgeHours"];
+    if (maxAge.isNumber()) mpMaxAgeHours_ = std::max(1, maxAge.asInt(6));
     s("invoice", &walletInvoice_);
     s("musicName", &musicName_);
     const ie::Json& hcm = j["hasCustomMusic"];
@@ -2344,6 +2581,8 @@ void EngineHost::refreshServiceState() {
       mpMicLevel_ = static_cast<float>(j["mpMicLevel"].asNumber(0));
       const ie::Json& room = j["mpRoom"];
       if (room.isObject()) {
+        mpRoomId_ = room["id"].asString();
+        mpHostPubkey_ = room["hostPubkey"].asString();
         mpRoomLevel_ = room["level"].asString();
         mpRoomTitle_ = room["title"].asString();
         mpProtected_ = room["protected"].asBool(false);
@@ -2619,6 +2858,8 @@ void EngineHost::clearMpRoomLocal() {
   mpSettlement_.clear();
   mpRoomTitle_.clear();
   mpRoomLevel_.clear();
+  mpRoomId_.clear();
+  mpHostPubkey_.clear();
   mpTeams_.clear();
   mpPlayers_.clear();
   mpBots_.clear();
@@ -2652,6 +2893,17 @@ void EngineHost::beginMpJoin(const std::string& key, const std::string& password
 }
 
 void EngineHost::leaveMpRoom() {
+  if (mpHost_ && mpPhase_ == "waiting" && !mpHostingMatch_ && !netActive_ && !netJoining_) {
+    // Back from a hosted waiting room keeps the room, roster, chat and peer
+    // connections alive; the lobby shows RETURN TO ROOM (Web rejoinRoom).
+    mpInRoom_ = false;
+    enterScreen(UiScreen::Multiplayer);
+    ieandroid::lobbyRefresh();
+    paintMenu();
+    renderer_.setHudImage(hudImage_);
+    LOGI("mp host: room kept alive, returning to lobby");
+    return;
+  }
   if (netActive_ || netJoining_ || netOpen_) {
     stopNetGame(true);
   } else {
@@ -2659,6 +2911,7 @@ void EngineHost::leaveMpRoom() {
   }
   mpInRoom_ = false;
   mpMatchStarted_ = false;
+  mpHost_ = false;
   clearMpRoomLocal();
   enterScreen(UiScreen::Multiplayer);
   ieandroid::lobbyRefresh();
@@ -3712,6 +3965,8 @@ void EngineHost::updateNet(float dtSeconds) {
 // ============================================================================
 void EngineHost::tick(float dtSeconds) {
   if (!game_) return;
+  updateParty(dtSeconds * 1000.0f);
+  applyTeamColorsToGame();
   if (statusTimer_ > 0) {
     statusTimer_ -= dtSeconds;
     if (statusTimer_ <= 0) statusMessage_.clear();
@@ -3737,6 +3992,7 @@ void EngineHost::tick(float dtSeconds) {
     handleMpRoomTick();
     if (netActive_ || netJoining_) {
       updateNet(dtSeconds);
+      applyTeamColorsToGame();
     } else {
       gameTime_ += dtSeconds;
     }
@@ -3744,6 +4000,7 @@ void EngineHost::tick(float dtSeconds) {
   }
   if (netActive_ || netJoining_) {
     updateNet(dtSeconds);
+    applyTeamColorsToGame();
     return;
   }
   if (screen_ == UiScreen::Paused || gameFrozen_) return;
@@ -3828,6 +4085,7 @@ void EngineHost::tick(float dtSeconds) {
     renderer_.setHudImage(hudImage_);
     return;
   }
+  applyTeamColorsToGame();
   gameTime_ += dtSeconds;
   if (screen_ == UiScreen::Game) {
     const float dtMs = dtSeconds * 1000.0f;
@@ -4035,11 +4293,24 @@ void EngineHost::renderScene() {
     if (dynamic_cast<ie::HomingMissile*>(o)) {
       p.emissive[0] = 0.2f; p.emissive[1] = 0.2f; p.emissive[2] = 0.2f;
     } else if (dynamic_cast<ie::Bullet*>(o)) {
-      p.emissive[0] = 1.0f; p.emissive[1] = 0.55f; p.emissive[2] = 0.0f;
+      const PartyRgb ec = partyActive_ ? partyHueShift(PartyRgb{1.0f, 0.55f, 0.0f}, partyShownHue_)
+                                        : PartyRgb{1.0f, 0.55f, 0.0f};
+      p.emissive[0] = ec.r; p.emissive[1] = ec.g; p.emissive[2] = ec.b;
     } else if (dynamic_cast<ie::Flag*>(o)) {
       p.emissive[0] = 0.2f; p.emissive[1] = 0.2f; p.emissive[2] = 0.2f;
     } else {
       p.emissive[0] = o->color.x; p.emissive[1] = o->color.y; p.emissive[2] = o->color.z;
+    }
+    if (auto* ship = dynamic_cast<ie::SpaceShip*>(o)) {
+      if ((ship->isPlayer || ship == game_->selected) && partyActive_ && ship->team) {
+        const float k = std::min(1.0f, 0.62f + 0.18f * partyEnergy_ + 0.16f * partyBassPulse_);
+        const float tc[3] = {ship->team->color.x, ship->team->color.y, ship->team->color.z};
+        p.tint[0] = 1.0f + (tc[0] - 1.0f) * k;
+        p.tint[1] = 1.0f + (tc[1] - 1.0f) * k;
+        p.tint[2] = 1.0f + (tc[2] - 1.0f) * k;
+      }
+    } else if (dynamic_cast<ie::Asteroid*>(o) && partyActive_) {
+      p.hue = partyShownHue_ * 360.0f;
     }
     p.alpha = o->alpha;
     p.light = true;
@@ -4188,7 +4459,9 @@ void EngineHost::renderScene() {
                       missile->pos.z - missile->dir.z * r);
         mat4Scale(sc, 0.6f, 0.6f, 0.6f);
         float w[16]; mat4Mul(w, m, sc);
-        const float c[3] = {1.0f, 0.62f, 0.2f};
+        const PartyRgb mc = partyActive_ ? partyHueShift(PartyRgb{1.0f, 0.62f, 0.2f}, partyShownHue_)
+                                          : PartyRgb{1.0f, 0.62f, 0.2f};
+        const float c[3] = {mc.r, mc.g, mc.b};
         renderer_.drawGlow(w, c, 0.9f, 2.2f);
       }
     } else if (auto* bullet = dynamic_cast<ie::Bullet*>(o)) {
@@ -4197,7 +4470,9 @@ void EngineHost::renderScene() {
         mat4Translate(m, bullet->pos.x, bullet->pos.y, bullet->pos.z);
         mat4Scale(sc, 0.55f, 0.55f, 0.55f);
         float w[16]; mat4Mul(w, m, sc);
-        const float c[3] = {1.0f, 1.0f, 0.35f};
+        const PartyRgb bc = partyActive_ ? partyHueShift(PartyRgb{1.0f, 1.0f, 0.35f}, partyShownHue_)
+                                          : PartyRgb{1.0f, 1.0f, 0.35f};
+        const float c[3] = {bc.r, bc.g, bc.b};
         renderer_.drawGlow(w, c, 0.85f, 2.2f);
       }
     }
@@ -4357,7 +4632,19 @@ void EngineHost::render() {
                           (screenW_ * 0.5f) / std::max(1.0f, screenH_), 0.1f, renderDistance_);
   }
   lastCam_ = cam;
-  renderer_.setCamera(cam, skyHsb_, 0.1f, renderDistance_);
+  float renderSkyHsb[3] = {skyHsb_[0], skyHsb_[1], skyHsb_[2]};
+  float skyContrast = 1.0f;
+  if (partyActive_) {
+    const float bassLevel = clampf(std::max(partyBass_, partyBassPulse_), 0.0f, 1.0f);
+    renderSkyHsb[0] = skyHsb_[0] +
+                      std::sin(partyShownHue_ * 2.0f * kPi) * 26.0f +
+                      std::sin(clampf(partyBassPulse_, 0.0f, 1.0f) * kPi * 0.5f) * 12.0f;
+    renderSkyHsb[2] = std::min(1.6f, skyHsb_[2] *
+                      (1.0f + partyEnergy_ * 0.30f + bassLevel * 0.55f));
+    skyContrast = 1.0f + partyEnergy_ * 0.45f + partyPulse_ * 0.20f + bassLevel * 0.15f;
+  }
+  renderer_.setSkyContrast(skyContrast);
+  renderer_.setCamera(cam, renderSkyHsb, 0.1f, renderDistance_);
   renderer_.setTime(gameTime_);
   // Web post-chain present options (lens flare + speed zoom blur; flat focus
   // veil is disabled in Web's renderer, so focusStrength stays 0).
@@ -4404,7 +4691,7 @@ void EngineHost::render() {
       mat4LookAt(eyeCam.view, p, c, u);
       eyeCam.pos[0] = ep.x; eyeCam.pos[1] = ep.y; eyeCam.pos[2] = ep.z;
       lastCam_ = eyeCam;
-      renderer_.setCamera(eyeCam, skyHsb_, 0.1f, renderDistance_);
+      renderer_.setCamera(eyeCam, renderSkyHsb, 0.1f, renderDistance_);
       renderer_.setTime(gameTime_);
       renderScene();
       renderer_.flushEffects();
@@ -4456,6 +4743,7 @@ void EngineHost::renderIfReady(float dtSeconds) {
 // HUD painting (matches the Web hud3d overlay layout)
 void EngineHost::paintHud() {
   if (hudImage_.rgba.empty()) return;
+  applyTeamColorsToGame();
   std::fill(hudImage_.rgba.begin(), hudImage_.rgba.end(), static_cast<uint8_t>(0));
   const float W = 1280.0f;
   const float H = 1280.0f * screenH_ / std::max(1.0f, screenW_) * (stereoVr() ? 2.0f : 1.0f);
@@ -4987,7 +5275,18 @@ void EngineHost::paintMenu() {
   p.fillAll(4, 8, 14, 107);  // menu dim over the 3D background
   resetRegions();
   uint8_t accent[3] = {64, 224, 208};
-  { const uint32_t c = teamColors_[0]; accent[0] = static_cast<uint8_t>((c >> 16) & 0xff); accent[1] = static_cast<uint8_t>((c >> 8) & 0xff); accent[2] = static_cast<uint8_t>(c & 0xff); }
+  if (partyMode_ && partyActive_) {
+    float pc[3];
+    partyPlayerColor(pc);
+    accent[0] = static_cast<uint8_t>(clampf(pc[0], 0.0f, 1.0f) * 255.0f);
+    accent[1] = static_cast<uint8_t>(clampf(pc[1], 0.0f, 1.0f) * 255.0f);
+    accent[2] = static_cast<uint8_t>(clampf(pc[2], 0.0f, 1.0f) * 255.0f);
+  } else {
+    const uint32_t c = teamColors_[0];
+    accent[0] = static_cast<uint8_t>((c >> 16) & 0xff);
+    accent[1] = static_cast<uint8_t>((c >> 8) & 0xff);
+    accent[2] = static_cast<uint8_t>(c & 0xff);
+  }
   auto imgFile = [&](const std::string& file) -> const ImageData* { return cpuImage(file, false); };
   auto drawIcon = [&](const std::string& file, float x, float y, float w, float h, uint8_t a = 255) {
     if (const ImageData* im = imgFile(file)) p.drawImage(*im, x, y, w, h, a);
@@ -5912,6 +6211,23 @@ void EngineHost::paintMenu() {
       rowButton("room-pass", "Password", mpCreatePassword_.empty() ? "open room" : "protected (tap to change)",
                 leftX + 20, ly, leftW - 40, 34); ly += 40;
       rowButton("room-create", "Host on this device", "CREATE ROOM", leftX + 20, ly, leftW - 40, 38); ly += 44;
+      if (mpHost_ && mpPhase_ == "waiting" && !mpHostingMatch_) {
+        rowButton("room-return", "Return to hosted room",
+                  mpRoomTitle_.empty() ? "ACTIVE" : mpRoomTitle_.substr(0, 24),
+                  leftX + 20, ly, leftW - 40, 36);
+        ly += 40;
+      }
+      rowButton("lobby-age", "Listed rooms", "younger than " + std::to_string(mpMaxAgeHours_) + "h",
+                leftX + 20, ly, leftW - 40, 34);
+      ly += 38;
+      auto ageLabel = [](long long created) -> std::string {
+        const long long now = static_cast<long long>(std::time(nullptr));
+        const long long diff = std::max(0LL, now - created);
+        if (diff < 60) return "just now";
+        if (diff < 3600) return std::to_string(diff / 60) + "m";
+        if (diff < 86400) return std::to_string(diff / 3600) + "h";
+        return std::to_string(diff / 86400) + "d";
+      };
       // Right: public rooms from Nostr.
       textMid("PUBLIC ROOMS", rightX + 20, colY + 22 + 4, 19, 255, 255, 255, 255, 0, false, true);
       float ry = colY + 22 + 34;
@@ -5944,8 +6260,9 @@ void EngineHost::paintMenu() {
             addRegion("room-join:" + r.key, rightX + rightW - 80, ry - 14, 60, 28);
           }
           ry += 20;
-          char sub[96];
-          std::snprintf(sub, sizeof(sub), "%s \xC2\xB7 %d/%d pilots", r.host.substr(0, 20).c_str(), r.players, r.maxPlayers);
+          char sub[128];
+          std::snprintf(sub, sizeof(sub), "%s \xC2\xB7 %d/%d pilots \xC2\xB7 %s",
+                        r.host.substr(0, 20).c_str(), r.players, r.maxPlayers, ageLabel(r.created).c_str());
           textMid(sub, rightX + 20, ry, 12, 255, 255, 255, 153, 0, false, false);
           ry += 24;
           ++shown;
@@ -6032,6 +6349,7 @@ void EngineHost::paintMenu() {
         py += 18;
         for (size_t i = 0; i < mpBots_.size() && py < colY + 398 && i < 7; ++i) {
           const auto& bot = mpBots_[i];
+          const std::string aiLabel = botAiLabelFor(bot.ai.c_str());
           textMid(bot.name.substr(0, 12), leftX + 18, py, 11, 255, 255, 255, 190, 0, false, true);
           if (mpHost_) {
             const float teamX = leftX + 108, aiX = leftX + 190, aiW = leftW - 190 - 76;
@@ -6041,7 +6359,7 @@ void EngineHost::paintMenu() {
             addRegion("room-bot-team:" + std::to_string(i), teamX, py - 9, 76, 18);
             p.fillRect(aiX, py - 9, aiW, 18, 10, 14, 22, 190);
             p.strokeRect(aiX, py - 9, aiW, 18, accent[0], accent[1], accent[2], 90);
-            textMid(bot.ai.substr(0, 18), aiX + aiW * 0.5f, py, 10, accent[0], accent[1], accent[2], 230, 1, false, true);
+            textMid(aiLabel.substr(0, 18), aiX + aiW * 0.5f, py, 10, accent[0], accent[1], accent[2], 230, 1, false, true);
             addRegion("room-bot-ai:" + std::to_string(i), aiX, py - 9, aiW, 18);
             const float rx = leftX + leftW - 34;
             p.fillRect(rx, py - 9, 24, 18, 64, 18, 18, 150);
@@ -6052,7 +6370,7 @@ void EngineHost::paintMenu() {
             char line[128];
             std::snprintf(line, sizeof(line), "\xC2\xB7 %s \xC2\xB7 %s",
                           bot.team.empty() ? "team1" : bot.team.c_str(),
-                          bot.ai.empty() ? "AIGoRandomOffensive" : bot.ai.c_str());
+                          aiLabel.empty() ? "Skirmisher" : aiLabel.c_str());
             textMid(line, leftX + 106, py, 11, 255, 255, 255, 160, 0, false, false);
           }
           py += 20;

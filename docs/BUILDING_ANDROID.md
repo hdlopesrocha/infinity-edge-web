@@ -168,7 +168,8 @@ menus/HUD remain part of the engine rendering.
   (Settings/Leave) → Result; Settings (General/Controls tabs, click/drag
   sliders for Draw Distance, 3D Detail, Music Volume and persisted VR Dwell
   Time (2.0 s default; drives the VR menu gaze dwell ring), team colour palette modal matching Web, checkboxes, Data/custom
-  music/reset/clear and Save with persistence), About and Message screens;
+  music/reset/clear (wipes options, local scores, `.ghs` ghosts and custom
+  soundtrack) and Save with persistence), About and Message screens;
   Background menu scene spins ship/Base in place.
 - HUD parity additions: AIMBOT indicator while the shared HILocal auto-aim is
   engaged, red lock-on crosshair when an enemy is inside the missile cone,
@@ -186,7 +187,12 @@ menus/HUD remain part of the engine rendering.
   menus using bundled DejaVu Sans/Noto Sans fonts.
 - AudioEngine (Kotlin, JNI from C++) loads 25 SoundPool cues and loops the
   soundtrack via MediaPlayer; music volume follows Settings; pause/resume on
-  lifecycle. (Emulator was launched with `-no-audio`; audible output untested.)
+  lifecycle. It attaches an Android `Visualizer` to the MediaPlayer session and
+  pushes FFT full-band/bass energy to C++ for party mode (Web `party.ts` port:
+  player/team hue flash, ship tint, asteroid hue, bullet/missile glows, sky
+  HSB/contrast, menu accent), with a synthetic 120 BPM fallback when no
+  Visualizer data is available. Team colour Settings apply live to game teams.
+  (Emulator was launched with `-no-audio`; audible output untested.)
 - Kotlin platform services (`GameServices.kt`, `NostrCrypto.kt`,
   `RelayPool.kt`, `SecureStore.kt`): Android Keystore AES-256-GCM storage for
   the Nostr nsec and NWC URI, BIP-340/NIP-19/NIP-04 crypto (JVM unit tested),
@@ -211,8 +217,10 @@ menus/HUD remain part of the engine rendering.
     (host-offer comment + NIP-04 DM answer/ICE, host P-256 certificate/BIP-340
     auth, password-protected PBKDF2/AES-GCM signalling, dedicated-server
     guest-offer fallback), waiting room (roster, teams, bots, chat, mic,
-    bets), follow-the-host PLAY into the shared C++ match renderer; native
-    host create room (level/max/password), room event publish/heartbeat,
+    bets with Web AI display labels), follow-the-host PLAY into the shared C++
+    match renderer; native host create room (level/max/password), room event
+    publish/heartbeat, waiting-room Back keep-alive with lobby
+    `Return to hosted room` (explicit DELETE closes the host session),
     offer-comment pool, host certificate/offer signatures, NIP-04 answer/ICE
     handling, auth-ack, roster/chat/team/bot-edit/mic/bet state broadcast, PLAY
     starts the local shared `ie::Game` and streams Scene/Snapshot/Events/Hud/
@@ -223,13 +231,16 @@ menus/HUD remain part of the engine rendering.
     permission). Verified on the emulator + Chrome headless against a local
     NIP-01 relay (Android host↔browser guest open/password rooms, chat, team,
     bet 50 accept, bot add, MIC state, PLAY match streaming + guest thrust
-    SPD 64; Android guest joining browser open/password room and following
-    PLAY to NetGame Scene/HUD). Emulator host→browser testing used a local
-    coturn relay via the `iceServers` preference because of emulator NAT.
+    SPD 64, host Back→Return keeping the Chrome guest and chat alive; Android
+    guest joining browser open/password room and a dedicated `ie-server`
+    WebRTC room, following PLAY to NetGame Scene/HUD). Emulator host→browser
+    testing used a local coturn relay via the `iceServers` preference because
+    of emulator NAT. The public room list has a persisted 1/3/6/12/24 h age
+    filter and shows room ages.
 - Launcher icon: adaptive + legacy mipmaps generated from the shared ship
   artwork (`res/mipmap-*/ic_launcher*`, `mipmap-anydpi-v26/*.xml`,
   `@color/ic_launcher_background`); manifest sets `android:icon` and
-  `android:roundIcon`. Version 1.1.7 (versionCode 12).
+  `android:roundIcon`. Version 1.1.8 (versionCode 13).
 
 ## Current limitations / untested configurations
 
@@ -241,15 +252,14 @@ menus/HUD remain part of the engine rendering.
   future optimizations. SwiftShader multi-pass emulator FPS is ~10-14 at
   1280x640 (hardware GPU measurement pending).
 - Multiplayer: WebRTC host/guest and direct `ie-server` join work. Known
-  gaps: leaving a hosted room via back closes it instead of Web's leave-alive
-  "RETURN TO ROOM" behavior; host bot editing uses inline team/AI/remove chips
-  rather than the Web dropdown overlay; audible voice playback/capture and
-  physical-device LAN WebRTC without TURN were not verified (`-no-audio`
-  emulator; mic permission/state and frame path tested); live Lightning bet
-  payouts need a linked NWC wallet/LNURL and were not exercised; host
-  back-to-lobby doesn't preserve a room across app restarts. The Web app's
-  WebXR/OpenXR headset session equivalent remains unavailable in this
-  environment.
+  gaps: host back-to-lobby keeps the room/peers alive in-process (lobby
+  `RETURN TO ROOM`, verified with a Chrome guest) but not across app restarts;
+  host bot editing uses inline team/AI/remove chips rather than the Web
+  dropdown overlay; audible voice playback/capture and physical-device LAN
+  WebRTC without TURN were not verified (`-no-audio` emulator; mic
+  permission/state and frame path tested); live Lightning bet payouts need a
+  linked NWC wallet/LNURL and were not exercised. The Web app's WebXR/OpenXR
+  headset session equivalent remains unavailable in this environment.
 - Social: relay list is editable through a native prompt; live DM/profile
   polling works when relays are reachable; no contact picker/history paging.
 - NWC wallet: NIP-47 encryption/relay flow, Keystore persistence and UI were

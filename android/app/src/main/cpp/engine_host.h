@@ -217,6 +217,9 @@ class EngineHost {
   void updateGaze(float dtSeconds);
   bool stereoVr() const { return vrEnabled_ && screen_ == UiScreen::Game; }
   void updateNet(float dtSeconds);
+  void updateParty(float dtMs);
+  void applyTeamColorsToGame();
+  void partyPlayerColor(float out[3]) const;
   bool startNetGame();
   void stopNetGame(bool sendLeave);
   void netApplyScene(const std::vector<uint8_t>& payload);
@@ -307,6 +310,12 @@ class EngineHost {
   int detailLevel_ = 2;
   float musicVolume_ = 0.5f;
   bool partyMode_ = false;
+  // Party mode beat tracker (port of src/game/party.ts).
+  bool partyActive_ = false;
+  float partyHue_ = 0.0f, partyShownHue_ = 0.0f, partyPulse_ = 0.0f;
+  float partyEnergy_ = 0.0f, partyAverage_ = 0.0f;
+  float partyBass_ = 0.0f, partyBassRise_ = 0.0f, partyBassAverage_ = 0.0f, partyBassPulse_ = 0.0f;
+  float partyLastBeat_ = -1e9f, partyClock_ = 0.0f;
   bool axisX_ = false;
   bool axisY_ = false;
   uint32_t teamColors_[4] = {0x40e0d0u, 0xff0000u, 0x4dd9ffu, 0xff8ce6u};
@@ -391,6 +400,7 @@ class EngineHost {
   std::vector<ServiceInboxMessage> inbox_;
   std::string socialTo_, socialBody_, identityInput_;
   std::string lobbyStatus_, relayStatus_, relaysCsv_;
+  int mpMaxAgeHours_ = 6;
   std::vector<ServiceRoom> lobbyRooms_;
   // Native WebRTC room session mirrored from Kotlin MpClient status.
   bool mpInRoom_ = false;
@@ -408,6 +418,7 @@ class EngineHost {
   int mpBetAmount_ = 0;
   float mpMicLevel_ = 0.0f;
   std::string mpPhase_, mpStatus_, mpError_, mpRoomTitle_, mpRoomLevel_;
+  std::string mpRoomId_, mpHostPubkey_;
   std::string mpBetError_, mpPausedBy_, mpSettlement_;
   std::vector<std::string> mpTeams_;
   std::vector<ServiceRoomPlayer> mpPlayers_;

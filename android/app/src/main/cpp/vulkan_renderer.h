@@ -76,6 +76,7 @@ class VulkanRenderer {
   void setUiOverlayMode(bool overlay) { uiOverlayMode_ = overlay; }
 
   void setCamera(const RenderCamera& cam, const float skyHsb[3], float nearPlane = 0.1f, float farPlane = 192.0f);
+  void setSkyContrast(float contrast) { skyContrast_ = contrast; }
   void setTime(float seconds) { timeSeconds_ = seconds; }
 
   bool beginFrame();
@@ -339,6 +340,7 @@ class VulkanRenderer {
   uint32_t pendingSetCount_ = 0;
   RenderCamera cam_{};
   float skyHsb_[3] = {0, 1, 1};
+  float skyContrast_ = 1.0f;
   Stats stats_;
   std::vector<VkFence> pendingFences_;
 };

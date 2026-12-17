@@ -447,12 +447,17 @@ artwork. Native WebRTC multiplayer (libdatachannel + mbedTLS via JNI,
 (open/password browser-hosted rooms, waiting room, following PLAY) and native
 hosting (room create/publish/heartbeat, offer comments, NIP-04 answer/ICE,
 waiting-room chat/teams/bots/bets/mic, shared \code{ie::Game} + \code{MatchStream}
-streaming to guests); direct \code{ie-server} WebSocket join remains. Host
-back-to-lobby closes the room rather than keeping it alive, audible voice and
-physical-device LAN WebRTC without TURN are untested, VR has a gyro stereo
-split-view path with per-eye HUD and touch mapping (no WebXR/OpenXR headset
-session), and live wallet/shop/payout payments and physical-device/audio checks
-remain untested; these gaps are listed honestly in
+streaming to guests, lobby room-age filter, waiting-room bot AI labels); direct
+\code{ie-server} WebSocket join remains and the dedicated WebRTC guest flow is
+verified. Host back-to-lobby keeps the room and peer links alive for
+\code{RETURN TO ROOM} until explicit deletion or app restart. Party mode is a
+C++ port of \code{party.ts} fed by an Android \code{Visualizer} FFT bridge
+(with synthetic fallback) and team colours apply live to match teams; Settings
+Clear All wipes options, scores, ghosts and the custom soundtrack. Audible
+voice and physical-device LAN WebRTC without TURN are untested, VR has a gyro
+stereo split-view path with per-eye HUD and touch mapping (no WebXR/OpenXR
+headset session), and live wallet/shop/payout payments and physical-device/audio
+checks remain untested; these gaps are listed honestly in
 \code{docs/PLATFORM\_PARITY.md}.
 
 \section{Rendering optimization strategy}
@@ -584,7 +589,7 @@ WebGL2 feature gaps (compute/indirect/3D texture?) & Medium & Capability abstrac
 Vulkan capability fragmentation (float targets, ASTC, multiview, indirect) & High & Runtime feature/format queries; fallbacks RGBA8/CPU culling; device profiles from capabilities; test multiple GPUs.\\
 Tile-based GPU bandwidth/attachment overhead & High & Minimize targets/passes; reduced-res effects; load/store ops; profile GPU timers; quality profiles.\\
 Multiplayer compatibility/security regression & High & Freeze protocol; cross-platform e2e; shared crypto vectors; Keystore; no key logs; review cert/auth binding.\\
-Browser-hosted WebRTC from native (libdatachannel) interoperability & High & Completed 1.1.7: mbedTLS 3.6.8 + libdatachannel v0.23.2 (ReadCallback patch), guest/host rooms, cert/auth, password sealing, waiting room, shared MatchStream host streaming; emulator+Chrome verified.\\
+Browser-hosted WebRTC from native (libdatachannel) interoperability & High & Completed 1.1.7--1.1.8: mbedTLS 3.6.8 + libdatachannel v0.23.2 (ReadCallback patch), guest/host rooms, cert/auth, password sealing, waiting room, shared MatchStream host streaming, host keep-alive RETURN TO ROOM, dedicated-server WebRTC guest flow; emulator+Chrome verified.\\
 Asset pipeline / text decoding on native (PNG/JPG, JSON) & Medium & stb\_image or platform decode; asset validation/hashes; tests; later KTX2/ASTC.\\
 Android lifecycle/context loss & Medium & Separate CPU/GPU state; recreate swapchain/RHI; test pause/resume/background/rotation during game/loading/MP.\\
 Security: secrets in native storage & High & Keystore-backed encryption; audit identity/NWC/signing; no plaintext; input validation/rate limiting on host/server.\\

@@ -4,6 +4,9 @@
 #include <string>
 #include <vector>
 
+/** Latest party-mode music levels pushed from Android AudioEngine (0..1). */
+void ieAudioMusicLevels(float* energy, float* bass);
+
 /** JNI bridge to the Kotlin GameServices layer (Nostr identity, NIP-04 DMs,
  *  score profiles, NWC wallet, LNURL shop, relay rooms, WebSocket game
  *  transport, Android text prompts and clipboard). All calls are safe from the
@@ -27,6 +30,7 @@ void publishScore(const std::string& type, const std::string& save, const std::s
                   int points, int timeMs, int score);
 void lobbyDeleteRoom(const std::string& hostPubkey, const std::string& id);
 void lobbyRefresh();
+void mpSetMaxAge(int hours);
 std::string relaysText();
 bool setRelays(const std::string& csv);
 void pickMusicFile();
