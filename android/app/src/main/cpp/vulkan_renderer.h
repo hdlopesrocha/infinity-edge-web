@@ -30,6 +30,8 @@ struct DrawModelParams {
   float tint[3] = {1.0f, 1.0f, 1.0f};
   float hue = 0.0f;
   bool light = true;
+  // 0 = opaque (cull back), 1 = alpha blend (cull back), 2 = alpha blend double-sided.
+  int mode = 0;
 };
 
 /** Native Vulkan renderer consuming the shared SPIR-V shaders and shared
@@ -53,17 +55,31 @@ class VulkanRenderer {
   /** Creates GPU resources for a model alias/name (JSON + material textures). */
   bool preloadModel(const std::string& name, std::string* err = nullptr);
   bool hasModel(const std::string& name) const { return models_.count(name) > 0; }
+  void preloadTexture(const std::string& pathOrKey) { ensureTexture(pathOrKey); }
 
-  void setCamera(const RenderCamera& cam, const float skyHsb[3]);
+  void setCamera(const RenderCamera& cam, const float skyHsb[3], float nearPlane = 0.1f, float farPlane = 192.0f);
+  void setTime(float seconds) { timeSeconds_ = seconds; }
 
   bool beginFrame();
   bool endFrame();
   void drawSky(const std::string& modelName);
   void drawModel(const std::string& modelName, const DrawModelParams& params);
+  void drawUnlitModel(const std::string& modelName, const std::string& texPath,
+                      const float world[16], const float color[3], float alpha);
+  void drawWallQuad(const float corners[4][3], float tiling, const std::string& texPath,
+                    const float color[3], float alpha);
+  void drawGlow(const float world[16], const float color[3], float intensity, float softness = 2.2f);
+  void drawPlume(const float world[16], const float color[3], float intensity);
+  void drawBillboard(const std::string& texPath, float cx, float cy, float cz, float size,
+                     const float color[3], float alpha);
+  void drawSmoke(float cx, float cy, float cz, float size, float alpha, float seed,
+                 float age01, float turbulence, const float tint[3]);
+  /** Flushes queued billboards then smoke (called before the UI overlay). */
+  void flushEffects();
   void drawUiQuad(const std::string& textureKey);
   void drawUiQuadRect(const std::string& textureKey, float x, float y, float w, float h);
-  /** Stages the RGBA8 HUD strip (1024x64) for the next frame; uploaded inside
-   *  the frame command buffer (no vkQueueWaitIdle in the render loop). */
+  /** Stages the RGBA8 HUD/menu overlay (1024x512) for the next frame; uploaded
+   *  inside the frame command buffer (no vkQueueWaitIdle in the render loop). */
   bool setHudImage(const ImageData& image);
   /** Replaces the dynamic HUD/menu texture (RGBA8, top-left origin). */
   bool updateUiTexture(const std::string& key, const ImageData& image);
@@ -135,7 +151,16 @@ class VulkanRenderer {
     uint8_t* uboMapped = nullptr;
     VkDeviceSize uboCapacity = 0;
     VkDeviceSize uboOffset = 0;
+    Buffer dynVb;
+    uint8_t* dynMapped = nullptr;
+    VkDeviceSize dynCapacity = 0;
+    VkDeviceSize dynOffset = 0;
     VkDescriptorPool descPool = VK_NULL_HANDLE;
+  };
+  enum class VertexLayout { Model, Pos2, Bbq, Smoke };
+  struct PendingSmoke {
+    float vz = 0;
+    float v[72];  // 6 vertices x 12 floats (pos3 uv2 data4 tint3)
   };
 
   // setup
@@ -155,7 +180,7 @@ class VulkanRenderer {
 
   bool createPipeline(const std::string& key, const std::string& program,
                       VkPipelineColorBlendAttachmentState blend, bool depthTest,
-                      bool depthWrite, VkCullModeFlags cull, uint32_t vertexStride,
+                      bool depthWrite, VkCullModeFlags cull, VertexLayout layout,
                       std::string* err);
 
   // resources
@@ -165,8 +190,14 @@ class VulkanRenderer {
                           Buffer* out, std::string* err);
   bool createImage(uint32_t w, uint32_t h, VkFormat format, VkImageUsageFlags usage,
                    VkImage* image, VkDeviceMemory* mem, std::string* err);
+  bool createImage3D(uint32_t w, uint32_t h, uint32_t d, VkFormat format, VkImageUsageFlags usage,
+                     VkImage* image, VkDeviceMemory* mem, std::string* err);
   bool createTextureFromImage(const ImageData& img, Texture* out, const std::string& key, std::string* err);
+  bool createTexture3DFromData(const uint8_t* rgba, uint32_t size, Texture* out, const std::string& key,
+                               std::string* err);
+  bool createGeneratedTextures(std::string* err);
   bool loadTexture(const std::string& path, Texture** out);
+  Texture* ensureTexture(const std::string& pathOrKey);
   Texture* fallbackTexture();
   bool loadModel(const std::string& name, std::string* err);
   void destroyTexture(Texture* t);
@@ -178,6 +209,14 @@ class VulkanRenderer {
                              uint32_t uboRange, const std::vector<Texture*>& textures,
                              VkDescriptorSet* out);
   void recordDraw(PipelineInfo* pipe, VkDescriptorSet set, const Mesh* mesh, uint32_t vertexCount, bool indexed);
+  void recordDrawArrays(PipelineInfo* pipe, VkDescriptorSet set, const Buffer& vb, VkDeviceSize offset,
+                        uint32_t count);
+  bool allocDynamic(const void* data, VkDeviceSize bytes, VkDeviceSize* offset);
+  bool createMeshFromArrays(const std::vector<float>& interleaved, const std::vector<uint32_t>& indices,
+                            Mesh* out, std::string* err);
+  bool beginUbo(PipelineInfo* pipe, uint8_t** block, VkDeviceSize* offset);
+  void drawWithUbo(PipelineInfo* pipe, uint8_t* block, const std::vector<Texture*>& tex,
+                   VkBuffer vb, VkDeviceSize vbOffset, const Mesh* mesh, uint32_t count, bool indexed);
   VkCommandBuffer cmd() const { return frames_[currentFrame_].cmd; }
   Texture* textureByKey(const std::string& key);
 
@@ -218,7 +257,7 @@ class VulkanRenderer {
   ImageData pendingHud_;
   bool hudDirty_ = false;
   uint32_t hudWidth_ = 1024;
-  uint32_t hudHeight_ = 64;
+  uint32_t hudHeight_ = 512;
 
   static constexpr uint32_t kFramesInFlight = 2;
   Frame frames_[kFramesInFlight];
@@ -228,6 +267,13 @@ class VulkanRenderer {
   bool swapchainDirty_ = false;
 
   Buffer fullscreenVb_;
+  Mesh plumeMesh_;
+  Mesh glowMesh_;
+  std::map<std::string, std::vector<float>> bbqBatches_;
+  std::vector<PendingSmoke> smokeQuads_;
+  float timeSeconds_ = 0.0f;
+  float nearPlane_ = 0.1f;
+  float farPlane_ = 192.0f;
   VkDescriptorSet pendingSets_[2] = {VK_NULL_HANDLE, VK_NULL_HANDLE};
   uint32_t pendingSetCount_ = 0;
   RenderCamera cam_{};

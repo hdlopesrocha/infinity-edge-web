@@ -92,10 +92,16 @@ npm test                   # includes shader interface/source tests
 
 Current status: all 18 programs validate for GLSL ES 3.00 and Vulkan 1.1
 SPIR-V; `tests/shared-config.test.ts` compiles them when `glslangValidator` is
-installed. Android packages all SPIR-V modules; the native renderer currently
-creates pipelines for `lit`, `unlit` and `ui_quad` (sky, models, HUD), with the
-remaining shared programs (billboards, smoke, plume, glow, post chain, UI
-panel/border/cursor) ready for the next rendering increment.
+installed. Android packages all SPIR-V modules; the native renderer instantiates
+the shared programs `lit` (pipelines `lit_opaque`, `lit_blend`,
+`lit_blend_nocull`, `lit_add_alpha`), `unlit` (`unlit`, `unlit_sky`,
+`unlit_blend`), `bbq` (additive batched billboards), `smoke` (3D Perlin smoke),
+`plume` (engine plumes), `glow` (additive shells) and `ui_quad` (software-painted
+HUD/menus). The post-processing shaders (`post_motion_blur`, `post_bright`,
+`post_blur`, `post_focus_scene`, `post_composite`, `post_velocity_debug`) and
+the world-space UI panel/border/cursor shaders validate and package but are not
+yet instantiated by the native renderer. The native UI upload mirrors the Web
+overlay FBO compositing response without changing shared shader sources.
 
 ## Backend differences to preserve
 

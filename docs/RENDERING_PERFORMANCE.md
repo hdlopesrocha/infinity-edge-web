@@ -64,19 +64,56 @@ measures actual render work at ~2 ms/frame.
 
 ## Native Android baseline (emulator) — 2026-12-17
 
-- Device: Android 15 x86_64 emulator (`ie_test`, Google APIs image), Vulkan
-  via `SwiftShader Device (Subzero)`, 640x320 surface.
-- Build: `android/app/build/outputs/apk/debug/app-debug.apk` (debug, arm64-v8a + x86_64).
-- Scene: shared C++ `ie::Game`, level `ctf-easy` (19 ships, 8k asteroids,
-  frustum-culled each frame), sky `Sky1`, lit models, HUD strip via shared
-  `ui_quad` shader.
-- Observed log (emulator, FIFO present, 60 Hz loop): `fps=58.3 cpu=8.03ms
-  draws=22 tris=17159` at ~10 s runtime; early frame ~13.7 ms CPU under
-  SwiftShader. This validates startup/lifecycle/presentation; it is not a
-  hardware GPU target result.
-- Lifecycle test: KEYCODE_HOME triggered `APP_CMD_TERM_WINDOW`, re-entering the
-  task triggered `APP_CMD_INIT_WINDOW`; the process kept running and frame
-  count continued without reinitializing the CPU simulation.
+Environment: Android 15 x86_64 emulator `ie_test` (SwiftShader Device
+(Subzero), Vulkan 1.3), emulator launched with `-no-audio`, display override
+`wm size 1280x640`, `wm density 160`. Debug APK built from the working tree
+(`arm64-v8a` + `x86_64`). These numbers are software-rasterizer correctness
+measurements, **not** a mobile GPU performance proxy.
+
+Scene set (shared `ie::Game`): Background menu backdrop (spinning ship/Base,
+asteroids, miniStars, clouds), Time Trial `tt-easy-01` (Base interior, Arks,
+10k miniStar billboards, 1k cloud billboards), CTF `ctf-easy` (19 ships, 8k
+asteroids, 10k stars, 1k clouds) both at countdown and in combat. Native
+renderer path: single forward pass (sky → lit models → additive/alpha
+billboards/plumes/glows/smoke → UI quad) with shared SPIR-V shaders and a
+1024x512 software-painted overlay uploaded inside the frame command buffer.
+
+| Scene (1280x640 surface) | Draws | Triangles | Observed frame rate (log samples) | Notes |
+|---|---:|---:|---:|---|
+| Main menu backdrop | 36 | 27,435 | 31-37 FPS | Software-painted menu at 4 Hz |
+| TT `tt-easy-01` countdown | 30 | 10,425 | 42-56 FPS | Base interior + HUD, 20 Hz HUD paint |
+| CTF `ctf-easy` countdown | 28 | 14,313 | 51 FPS | Dark space + markers/touch controls |
+| CTF combat (thrust, smoke) | 34-37 | 18,706-38,405 | 12-27 FPS | SwiftShader fill-rate/CPU limited under smoke + many billboards |
+
+Earlier 640x320 surface run (same emulator, smaller framebuffer) reached
+~50-58 FPS in `ctf-easy`; the drop at 1280x640 is dominated by SwiftShader
+pixel fill (4x pixels) rather than game logic. Verified lifecycle test:
+KEYCODE_HOME triggers `APP_CMD_TERM_WINDOW`, re-entering triggers
+`APP_CMD_INIT_WINDOW`; process keeps running and frame counter continues.
+
+Native instrumentation currently logs every 3 s:
+`fps=... cpu=...ms draws=... tris=... frame=... screen=...` (the `cpu` field is
+the smoothed frame interval, not a CPU-only breakdown). GPU timestamps,
+frame-time percentiles and per-pass timing are not implemented yet.
+
+Known native rendering approximations (measured visually, no numeric speed
+claim):
+- The Web 6-stage post chain is not instantiated natively. The Web overlay
+  compositor response (overlay rendered into a transparent FBO with
+  `SRC_ALPHA` blending then mixed by its alpha) is mirrored in the software
+  overlay upload so menu/HUD translucency matches the Web screenshots; Base
+  translucency is approximated with two additive passes; menu/pause/result
+  letterbox bars get a static teal focus-veil tint.
+- Menus/HUD use a C++ software Painter with `stb_truetype` (DejaVu Sans for
+  menus, Noto Sans for HUD, matching the Web font stacks) and PNG blits,
+  painted at 4 Hz (menus) / 20 Hz (HUD) into a 1024x512 RGBA texture. The
+  painter cost is inside the frame loop and should be profiled on device;
+  HUD shadows currently use 8 offset glyph passes per character and are an
+  obvious optimization candidate (e.g. cached glyph bitmaps / baked shadow
+  atlas).
+- Clouds are generated from the shared Perlin noise port into seven 128x128
+  sprites; smoke uses a dummy 1x1 depth texture for its soft-particle fade
+  (no scene depth copy yet).
 
 ## Known renderer cost structure (from source audit)
 
@@ -103,4 +140,5 @@ DONT_CARE loads/stores, transient attachments, reduced-res effects).
 
 | Date | Change | Scene | Before | After | Result |
 |---|---|---|---|---|---|
-| — | Baseline recorded | — | — | — | Pending wall-clock/device measurement |
+| 2026-12-17 | Native baseline recorded (emulator, 1280x640, SwiftShader) | menu / TT / CTF | — | 31-51 FPS idle scenes; 12-27 FPS CTF combat | Correctness baseline only; no hardware GPU claim |
+| 2026-12-17 | UI texture upload moved into frame command buffer; 8 MiB mapped dynamic vertex arena for effects; single UBO ring shifted 256 B per draw | all scenes | — | — | Structural optimization; no before/after device timing yet |

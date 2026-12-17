@@ -392,16 +392,34 @@ same interface only if device coverage measurements justify it.
 \subsection{Android native architecture}
 
 Kotlin \code{:app}: \code{GameActivity} (androidx.games) hosts the native
-surface + Compose OS-level shell (settings, permissions, account/security
-status, debug overlay toggle); game menus/HUD stay in the engine-rendered
-texture/UI layer to preserve design. CMake builds \code{app/src/main/cpp}
-with the shared engine static library, SPIR-V shaders generated at build time,
-and packages \code{shared/assets} into APK assets. Native code uses
-\code{android\_asset} (AAssetManager), \code{AAudio} (later Oboe), Android
-Keystore via JNI boundary for secret storage, \code{AAssetManager/asset
-streaming off render thread}, and a Vulkan device/feature query feeding
+surface and immersive system-bar configuration; \code{SettingsActivity} is the
+Compose OS-level diagnostics shell. CMake builds \code{app/src/main/cpp} with
+the shared engine static library, SPIR-V shaders generated at build time, and
+packages \code{shared/assets} and \code{shared/config} into APK assets. The
+native engine uses \code{AAssetManager}, \code{stb\_image} and
+\code{stb\_truetype}, and a Vulkan device/feature query feeding
 \code{device-profiles.json} selectors. CPU simulation state is independent of
-GPU resources; surface loss recreates swapchain/RHI but not \code{ie::Game}.
+GPU resources; surface loss recreates swapchain/RHI/pipelines but not
+\code{ie::Game}. Settings persist in the app's internal files directory.
+
+Implemented UI/rendering boundary (2026-12-17): game menus, briefing, pause,
+result and HUD are painted in C++ by a software Canvas2D-compatible painter
+(straight-alpha source-over, PNG blits, \code{stb\_truetype} DejaVu Sans for
+menus and Noto Sans for the HUD from \code{shared/assets/fonts}) into a
+1024x512 RGBA texture and composited through the shared \code{ui\_quad}
+shader. The Vulkan renderer instantiates the shared lit/unlit/bbq/smoke/plume/
+glow/ui\_quad programs from the same SPIR-V pipeline as WebGL, drives the
+shared C++ \code{ie::Game} simulation (level lifecycle, countdown, TT/CTF/
+KOTS/SURV, pause, results, voice/SFX events), and maps the Web Control touch/
+keyboard layout into \code{PlayerInput}. Audio output is a platform adapter:
+Kotlin \code{AudioEngine} uses SoundPool for 25 MP3 cues and MediaPlayer for
+the looping soundtrack, called from C++ over JNI. The Web overlay FBO
+compositing response and Base double-pass translucency were mirrored to match
+Web screenshots; the full 6-stage post chain (offscreen targets, motion blur,
+lens flare, real focus veil, zoom blur) remains a tracked parity gap. Native
+WebSocket/WebRTC/Nostr multiplayer, social/hangar/shop/wallet + Android
+Keystore, gamepad/gyro and VR are not yet implemented and are listed honestly
+in \code{docs/PLATFORM\_PARITY.md}.
 
 \section{Rendering optimization strategy}
 

@@ -59,27 +59,50 @@ $ANDROID_HOME/platform-tools/adb shell am start -n com.infinityedge.game/.MainAc
 $ANDROID_HOME/platform-tools/adb logcat -s InfinityEdge:V
 ```
 
-The default level is `ctf-easy`. For deterministic tests choose another level
-with a system property before launching:
+The app starts on the native Main Menu rendered over the Background level
+scene. For deterministic tests choose a level directly with a system property
+before launching (the menu is used if the property is empty/unknown):
 
 ```sh
 adb shell setprop debug.ie.level tt-easy-01
+adb shell setprop debug.ie.level ctf-easy
+adb shell setprop debug.ie.result off   # or: victory | gold | silver | bronze | draw | defeat
 ```
 
 Runtime logging (`InfinityEdge` tag) reports Vulkan device/capabilities, the
-selected quality profile, level/model load status, and periodic
-`fps=... cpu=...ms draws=... tris=...` metrics. The native HUD strip at the top
-also shows level, HP, speed, score, time, FPS and draw calls.
+selected quality profile, engine/audio init (`AudioEngine ready: ... cues`,
+`music started`), and periodic
+`fps=... cpu=...ms draws=... tris=... frame=... screen=...` metrics. The HUD
+shows score/clock/life/speed/aim/markers/countdown/touch controls/chrome and
+the optional frame time (`showMs`). Menus, HUD and the software painter use the
+bundled shared assets fonts (DejaVu Sans for menus, Noto Sans for the HUD) via
+`stb_truetype`; the overlay is a 1024x512 RGBA texture uploaded through the
+shared `ui_quad` shader inside the frame command buffer.
 
-## Controls (current native build)
+For crisp screenshot comparisons at Web resolution:
 
-- Touch: left 45% of the screen is a virtual stick (origin where the finger
-  lands, deadzone 0.1); right side vertical thirds are bottom = fire, middle =
-  homing missile, top = nitro. Throttle currently defaults to full.
-- Keyboard (emulator/device keyboard/gamepad keys mapped to key events):
-  `W/A/S/D` or arrows steer, `Space` fire, `E` homing, `Q` nitro, `Esc` pause.
+```sh
+adb shell wm size 1280x640 && adb shell wm density 160
+adb shell settings put secure immersive_mode_confirmations confirmed
+```
+
+## Controls (native Web-parity layout)
+
+- Touch: left 2/3 of the screen is an analog stick (origin at the press point,
+  per-axis deadzone 0.10 with rescale); the far-right vertical track sets a
+  persistent cruise throttle (drag up to accelerate, value stays where left);
+  the three 96px buttons on the right are fire (bottom), homing missile
+  (middle) and nitro (top). Touching the top-right chrome back button
+  (1144..1184 x 56..96 logic pixels) pauses.
+- Keyboard: `W/A/S/D` or arrows steer, hold `C` thrust, `Space` fire, `M`
+  homing missile, `Shift` / `N` / `B` nitro, `Esc` / Backspace back (in a live
+  match pauses; in pause resumes; in menus goes back).
+- Pause action column: `resume`, `settings` (opens Settings over the frozen
+  match and reverts unsaved changes on back; Save persists to
+  `<internalDataDir>/ie_settings.txt`) and `leave match` (returns to that
+  level's Briefing screen over the Background backdrop).
 - Input is mapped into the shared `ie::InputState`; gameplay only reads those
-  common fields.
+  common fields through the shared C++ HILocal command.
 
 ## Lifecycle and resource recovery
 
@@ -108,20 +131,43 @@ Vulkan device capabilities and engine info via a JNI boundary
 (`adb shell am start -n com.infinityedge.game/.SettingsActivity`); in-game
 menus/HUD remain part of the engine rendering.
 
+## Implemented native features (this build)
+
+- Native Main Menu → Single Player → CTF/TT difficulty → Tracks → Briefing
+  (roster, filters, AI labels, Add Bot/remove, scroll, Start) → Game ↔ Pause
+  (Settings/Leave) → Result; Settings (General/Controls tabs, sliders, colour
+  cycling, checkboxes, Data/Clear All/Save with persistence), About and Message
+  screens; Background menu scene spins ship/Base in place.
+- Shared C++ `ie::Game` drives TT/CTF/KOTS/SURV levels at 30 Hz with Web input
+  mapping, countdown, goal/result hand-over, voice text notifications and SFX.
+- Vulkan renderer uses shared SPIR-V shaders for sky/lit models (opaque,
+  alpha cull-back, double-sided, additive), unlit walls/sun/region, additive
+  billboard batches, 3D Perlin smoke, plume, glow and `ui_quad`; generated
+  3D noise/cloud sprites; dynamic mapped vertex arena; software-painted HUD and
+  menus using bundled DejaVu Sans/Noto Sans fonts.
+- AudioEngine (Kotlin, JNI from C++) loads 25 SoundPool cues and loops the
+  soundtrack via MediaPlayer; music volume follows Settings; pause/resume on
+  lifecycle. (Emulator was launched with `-no-audio`; audible output untested.)
+
 ## Current limitations / untested configurations
 
 - Validated on Android 15 x86_64 emulator with SwiftShader Vulkan only; no
   physical arm64 device test was run in this environment.
-- Native rendering currently covers sky dome, lit models (frustum-culled from
-  the shared simulation), and the HUD strip. Billboard clouds/stars, smoke,
-  volumetric flares, glow shells, full 6-stage post chain (motion blur,
-  lens flare, focus veil, zoom blur), audio, touch-control configuration UI,
-  in-engine menus, multiplayer networking/Nostr/WebRTC, NWC wallet and Android
-  Keystore integration are not yet implemented or integrated.
-- Model LOD selection, texture compression (ASTC/KTX2), mipmaps, GPU-driven
-  culling/indirect draws, dynamic resolution, ADPF/Swappy and thermal
-  adaptation are not yet implemented.
-- `SettingsActivity` exported for diagnostics; restrict or gate behind debug
+- The full Web 6-stage post chain (motion blur, lens flare, real focus veil,
+  bloom/zoom blur) is not implemented natively; current compensating
+  approximations are documented in `docs/PLATFORM_PARITY.md` and
+  `docs/RENDERING_PERFORMANCE.md`.
+- Multiplayer (native WebSocket/WebRTC/Nostr, room auth, voice), Social
+  (Nostr identity/DMs), Hangar/Aimbot, Shop and NWC Lightning wallet/Android
+  Keystore are not implemented; those main-menu entries show an honest porting
+  message and direct users to the Web version. Settings persistence is a
+  simple internal file (not used for secrets).
+- No gamepad/gyro input, VR/OpenXR, configurable touch layout, high-score or
+  ghost persistence, or replay/hosted match modes yet.
+- Model LOD selection, texture compression (ASTC/KTX2), mipmaps, soft-particle
+  scene-depth copy, GPU-driven culling/indirect draws, dynamic resolution,
+  ADPF/Swappy and thermal adaptation are not yet implemented.
+- `SettingsActivity` is exported for diagnostics; restrict or gate behind debug
   builds before production release.
 - If a tool is missing, builds stop with an explicit error (no silent
   fallbacks); report missing SDK/NDK/device validation honestly.

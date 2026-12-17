@@ -1,6 +1,7 @@
 #include "vulkan_renderer.h"
 
 #include <android/log.h>
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <functional>
@@ -24,6 +25,79 @@ VkResult vkCheck(VkResult r, const char* what, std::string* err) {
 
 const char* kVertSpv = ".vert.spv";
 const char* kFragSpv = ".frag.spv";
+
+// ------------------------------------------------------------ Perlin noise
+void makePerm(uint32_t seed, uint8_t p[512]) {
+  uint8_t base[256];
+  for (int i = 0; i < 256; ++i) base[i] = static_cast<uint8_t>(i);
+  uint32_t s = seed;
+  auto next = [&]() {
+    s = s * 1664525u + 1013904223u;
+    return s;
+  };
+  for (int i = 255; i > 0; --i) {
+    const int j = static_cast<int>(next() % static_cast<uint32_t>(i + 1));
+    const uint8_t t = base[i];
+    base[i] = base[j];
+    base[j] = t;
+  }
+  for (int i = 0; i < 512; ++i) p[i] = base[i & 255];
+}
+
+float fade(float t) { return t * t * t * (t * (t * 6 - 15) + 10); }
+float lerp(float a, float b, float t) { return a + (b - a) * t; }
+
+float grad3(int hash, float x, float y, float z) {
+  const int h = hash & 15;
+  const float u = h < 8 ? x : y;
+  const float v = h < 4 ? y : (h == 12 || h == 14 ? x : z);
+  return ((h & 1) == 0 ? u : -u) + ((h & 2) == 0 ? v : -v);
+}
+
+float perlin3(float x, float y, float z, const uint8_t p[512], int period = 256) {
+  const int fx = static_cast<int>(std::floor(x)), fy = static_cast<int>(std::floor(y)), fz = static_cast<int>(std::floor(z));
+  auto wrap = [period](int v) { int r = v % period; return r < 0 ? r + period : r; };
+  const int X = wrap(fx), Y = wrap(fy), Z = wrap(fz);
+  const float xf = x - fx, yf = y - fy, zf = z - fz;
+  const float u = fade(xf), v = fade(yf), w = fade(zf);
+  const int A = p[X] + Y, AA = p[A & 255] + Z, AB = p[(A + 1) & 255] + Z;
+  const int B = p[(X + 1) & 255] + Y, BA = p[B & 255] + Z, BB = p[(B + 1) & 255] + Z;
+  const float x1 = lerp(grad3(p[AA & 255], xf, yf, zf), grad3(p[BA & 255], xf - 1, yf, zf), u);
+  const float x2 = lerp(grad3(p[AB & 255], xf, yf - 1, zf), grad3(p[BB & 255], xf - 1, yf - 1, zf), u);
+  const float y1 = lerp(x1, x2, v);
+  const float x3 = lerp(grad3(p[(AA + 1) & 255], xf, yf, zf - 1), grad3(p[(BA + 1) & 255], xf - 1, yf, zf - 1), u);
+  const float x4 = lerp(grad3(p[(AB + 1) & 255], xf, yf - 1, zf - 1), grad3(p[(BB + 1) & 255], xf - 1, yf - 1, zf - 1), u);
+  const float y2 = lerp(x3, x4, v);
+  return lerp(y1, y2, w);
+}
+
+float fbm3(float x, float y, float z, const uint8_t p[512], int octaves = 4) {
+  float sum = 0, amp = 0.5f, f = 1, norm = 0;
+  for (int o = 0; o < octaves; ++o) {
+    sum += amp * perlin3(x * f, y * f, z * f, p);
+    norm += amp;
+    amp *= 0.5f;
+    f *= 2;
+  }
+  return sum / norm;
+}
+
+float smoothstepf(float e0, float e1, float x) {
+  const float t = std::clamp((x - e0) / (e1 - e0), 0.0f, 1.0f);
+  return t * t * (3 - 2 * t);
+}
+
+float perlinCloudAlpha(float u, float v, const uint8_t p[512], float z) {
+  const float dx = u * 2 - 1, dy = v * 2 - 1;
+  const float r = std::sqrt(dx * dx + dy * dy);
+  const float warp = fbm3(u * 1.25f + 0.3f, v * 1.25f + 0.7f, z + 2, p, 3);
+  const float rr = r * (0.8f + 0.42f * warp);
+  const float detail = fbm3(u * 3.4f + 1.1f, v * 3.4f + 2.7f, z, p, 6);
+  const float fine = fbm3(u * 7 + 4.2f, v * 7 + 0.9f, z + 4.3f, p, 4);
+  const float shape = 0.5f + 0.5f * (detail * 0.7f + fine * 0.3f);
+  const float mask = 1 - smoothstepf(0.12f, 0.92f, rr);
+  return smoothstepf(0.45f, 0.58f, shape + 0.06f * mask) * mask;
+}
 
 }  // namespace
 
@@ -67,6 +141,51 @@ bool VulkanRenderer::init(ANativeWindow* window, const AssetLoader* assets, std:
       return false;
     }
     uiFrameTextures_[i] = std::move(t);
+  }
+  // Generated 3D Perlin noise + cloud sprites (shared by smoke/plume/clouds).
+  if (!createGeneratedTextures(err)) return false;
+  // Additive plume cone and glow sphere meshes (same shapes as the Web Draw).
+  {
+    std::vector<float> pos, nor, uv;
+    std::vector<uint32_t> idx;
+    const int segments = 14;
+    for (int i = 0; i <= segments; ++i) {
+      const float a = (static_cast<float>(i) / segments) * 6.28318530718f;
+      const float cx = std::cos(a), cz = std::sin(a);
+      const float base[8] = {cx * 0.5f, 0, cz * 0.5f, cx, 0.35f, cz, static_cast<float>(i) / segments, 0};
+      const float tip[8] = {cx * 0.06f, 1, cz * 0.06f, cx, 0.9f, cz, static_cast<float>(i) / segments, 1};
+      pos.insert(pos.end(), base, base + 8);
+      pos.insert(pos.end(), tip, tip + 8);
+    }
+    for (int i = 0; i < segments; ++i) {
+      const uint32_t a = i * 2, b = a + 1, c = a + 2, d = a + 3;
+      idx.insert(idx.end(), {a, c, b, b, c, d});
+    }
+    if (!createMeshFromArrays(pos, idx, &plumeMesh_, err)) return false;
+
+    pos.clear(); idx.clear();
+    const int rings = 8, segs = 12;
+    for (int y = 0; y <= rings; ++y) {
+      const float v = static_cast<float>(y) / rings;
+      const float phi = v * 3.14159265358979323846f;
+      for (int x = 0; x <= segs; ++x) {
+        const float u = static_cast<float>(x) / segs;
+        const float theta = u * 6.28318530717958647692f;
+        const float nx = std::sin(phi) * std::cos(theta);
+        const float ny = std::cos(phi);
+        const float nz = std::sin(phi) * std::sin(theta);
+        const float vert[8] = {nx, ny, nz, nx, ny, nz, u, v};
+        pos.insert(pos.end(), vert, vert + 8);
+      }
+    }
+    for (int y = 0; y < rings; ++y) {
+      for (int x = 0; x < segs; ++x) {
+        const uint32_t a = y * (segs + 1) + x;
+        const uint32_t b = a + segs + 1;
+        idx.insert(idx.end(), {a, b, a + 1, a + 1, b, b + 1});
+      }
+    }
+    if (!createMeshFromArrays(pos, idx, &glowMesh_, err)) return false;
   }
   if (!setWindow(window, err)) return false;
   LOGI("Vulkan renderer initialized: %s", deviceInfo_.c_str());
@@ -405,7 +524,7 @@ bool VulkanRenderer::createFramebuffers() {
 
 bool VulkanRenderer::createPipeline(const std::string& key, const std::string& program,
                                     VkPipelineColorBlendAttachmentState blend, bool depthTest,
-                                    bool depthWrite, VkCullModeFlags cull, uint32_t vertexStride,
+                                    bool depthWrite, VkCullModeFlags cull, VertexLayout layout,
                                     std::string* err) {
   PipelineInfo info;
   info.program = program;
@@ -548,15 +667,33 @@ bool VulkanRenderer::createPipeline(const std::string& key, const std::string& p
 
   VkVertexInputBindingDescription bind{};
   bind.binding = 0;
-  bind.stride = vertexStride;
   bind.inputRate = VK_VERTEX_INPUT_RATE_VERTEX;
   std::vector<VkVertexInputAttributeDescription> attrs;
-  if (vertexStride == 32) {
-    attrs = {{0, 0, VK_FORMAT_R32G32B32_SFLOAT, 0},
-             {1, 0, VK_FORMAT_R32G32B32_SFLOAT, 12},
-             {2, 0, VK_FORMAT_R32G32_SFLOAT, 24}};
-  } else {
-    attrs = {{0, 0, VK_FORMAT_R32G32_SFLOAT, 0}};
+  switch (layout) {
+    case VertexLayout::Model:
+      bind.stride = 32;
+      attrs = {{0, 0, VK_FORMAT_R32G32B32_SFLOAT, 0},
+               {1, 0, VK_FORMAT_R32G32B32_SFLOAT, 12},
+               {2, 0, VK_FORMAT_R32G32_SFLOAT, 24}};
+      break;
+    case VertexLayout::Pos2:
+      bind.stride = 8;
+      attrs = {{0, 0, VK_FORMAT_R32G32_SFLOAT, 0}};
+      break;
+    case VertexLayout::Bbq:
+      bind.stride = 36;
+      attrs = {{0, 0, VK_FORMAT_R32G32B32_SFLOAT, 0},
+               {2, 0, VK_FORMAT_R32G32_SFLOAT, 12},
+               {3, 0, VK_FORMAT_R32G32B32_SFLOAT, 20},
+               {4, 0, VK_FORMAT_R32_SFLOAT, 32}};
+      break;
+    case VertexLayout::Smoke:
+      bind.stride = 48;
+      attrs = {{0, 0, VK_FORMAT_R32G32B32_SFLOAT, 0},
+               {2, 0, VK_FORMAT_R32G32_SFLOAT, 12},
+               {3, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 20},
+               {4, 0, VK_FORMAT_R32G32B32_SFLOAT, 36}};
+      break;
   }
   VkPipelineVertexInputStateCreateInfo vi{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
   vi.vertexBindingDescriptionCount = 1;
@@ -632,11 +769,35 @@ bool VulkanRenderer::createPipelines(std::string* err) {
   blendOn.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
   blendOn.alphaBlendOp = VK_BLEND_OP_ADD;
 
-  if (!createPipeline("lit_opaque", "lit", blendOff, true, true, VK_CULL_MODE_BACK_BIT, 32, err)) return false;
-  if (!createPipeline("lit_blend", "lit", blendOn, true, false, VK_CULL_MODE_BACK_BIT, 32, err)) return false;
-  if (!createPipeline("unlit", "unlit", blendOff, true, true, VK_CULL_MODE_BACK_BIT, 32, err)) return false;
-  if (!createPipeline("unlit_sky", "unlit", blendOff, false, false, VK_CULL_MODE_NONE, 32, err)) return false;
-  if (!createPipeline("ui_quad", "ui_quad", blendOn, false, false, VK_CULL_MODE_NONE, 8, err)) return false;
+  VkPipelineColorBlendAttachmentState additive = blendOff;
+  additive.blendEnable = VK_TRUE;
+  additive.srcColorBlendFactor = VK_BLEND_FACTOR_ONE;
+  additive.dstColorBlendFactor = VK_BLEND_FACTOR_ONE;
+  additive.colorBlendOp = VK_BLEND_OP_ADD;
+  additive.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+  additive.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+  additive.alphaBlendOp = VK_BLEND_OP_ADD;
+  VkPipelineColorBlendAttachmentState addAlpha = blendOff;
+  addAlpha.blendEnable = VK_TRUE;
+  addAlpha.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
+  addAlpha.dstColorBlendFactor = VK_BLEND_FACTOR_ONE;
+  addAlpha.colorBlendOp = VK_BLEND_OP_ADD;
+  addAlpha.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+  addAlpha.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+  addAlpha.alphaBlendOp = VK_BLEND_OP_ADD;
+
+  if (!createPipeline("lit_opaque", "lit", blendOff, true, true, VK_CULL_MODE_BACK_BIT, VertexLayout::Model, err)) return false;
+  if (!createPipeline("lit_blend", "lit", blendOn, true, false, VK_CULL_MODE_BACK_BIT, VertexLayout::Model, err)) return false;
+  if (!createPipeline("lit_blend_nocull", "lit", blendOn, true, false, VK_CULL_MODE_NONE, VertexLayout::Model, err)) return false;
+  if (!createPipeline("lit_add_alpha", "lit", addAlpha, true, false, VK_CULL_MODE_NONE, VertexLayout::Model, err)) return false;
+  if (!createPipeline("unlit", "unlit", blendOff, true, true, VK_CULL_MODE_BACK_BIT, VertexLayout::Model, err)) return false;
+  if (!createPipeline("unlit_sky", "unlit", blendOff, false, false, VK_CULL_MODE_NONE, VertexLayout::Model, err)) return false;
+  if (!createPipeline("unlit_blend", "unlit", blendOn, true, false, VK_CULL_MODE_NONE, VertexLayout::Model, err)) return false;
+  if (!createPipeline("ui_quad", "ui_quad", blendOn, false, false, VK_CULL_MODE_NONE, VertexLayout::Pos2, err)) return false;
+  if (!createPipeline("bbq", "bbq", additive, true, false, VK_CULL_MODE_NONE, VertexLayout::Bbq, err)) return false;
+  if (!createPipeline("smoke", "smoke", blendOn, true, false, VK_CULL_MODE_NONE, VertexLayout::Smoke, err)) return false;
+  if (!createPipeline("plume", "plume", additive, true, false, VK_CULL_MODE_NONE, VertexLayout::Model, err)) return false;
+  if (!createPipeline("glow", "glow", additive, true, false, VK_CULL_MODE_NONE, VertexLayout::Model, err)) return false;
   return true;
 }
 
@@ -664,6 +825,13 @@ bool VulkanRenderer::createFrames(std::string* err) {
       return false;
     }
     vkMapMemory(device_, f.ubo.memory, 0, f.uboCapacity, 0, reinterpret_cast<void**>(&f.uboMapped));
+    f.dynCapacity = 8 * 1024 * 1024;
+    if (!createBuffer(f.dynCapacity, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
+                      VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                      &f.dynVb, err)) {
+      return false;
+    }
+    vkMapMemory(device_, f.dynVb.memory, 0, f.dynCapacity, 0, reinterpret_cast<void**>(&f.dynMapped));
     VkDescriptorPoolSize sizes[2] = {
         {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 2048},
         {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 2048},
@@ -720,6 +888,9 @@ void VulkanRenderer::destroyFrames() {
     if (f.uboMapped && f.ubo.memory) vkUnmapMemory(device_, f.ubo.memory);
     f.uboMapped = nullptr;
     destroyBuffer(&f.ubo);
+    if (f.dynMapped && f.dynVb.memory) vkUnmapMemory(device_, f.dynVb.memory);
+    f.dynMapped = nullptr;
+    destroyBuffer(&f.dynVb);
     destroyBuffer(&hudStaging_[i]);
     if (f.imageAvailable) vkDestroySemaphore(device_, f.imageAvailable, nullptr);
     if (f.renderFinished) vkDestroySemaphore(device_, f.renderFinished, nullptr);
@@ -783,6 +954,10 @@ void VulkanRenderer::destroyAllResources() {
   fallback_ = nullptr;
   uiTexture_ = nullptr;
   destroyBuffer(&fullscreenVb_);
+  destroyBuffer(&plumeMesh_.vertex);
+  destroyBuffer(&plumeMesh_.index);
+  destroyBuffer(&glowMesh_.vertex);
+  destroyBuffer(&glowMesh_.index);
   if (surface_ && instance_) { vkDestroySurfaceKHR(instance_, surface_, nullptr); surface_ = VK_NULL_HANDLE; }
   if (device_) { vkDestroyDevice(device_, nullptr); device_ = VK_NULL_HANDLE; }
   if (instance_) { vkDestroyInstance(instance_, nullptr); instance_ = VK_NULL_HANDLE; }
@@ -921,6 +1096,193 @@ bool VulkanRenderer::createImage(uint32_t w, uint32_t h, VkFormat format, VkImag
   return true;
 }
 
+bool VulkanRenderer::createImage3D(uint32_t w, uint32_t h, uint32_t d, VkFormat format,
+                                   VkImageUsageFlags usage, VkImage* image, VkDeviceMemory* mem,
+                                   std::string* err) {
+  VkImageCreateInfo ici{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+  ici.imageType = VK_IMAGE_TYPE_3D;
+  ici.format = format;
+  ici.extent = {w, h, d};
+  ici.mipLevels = 1;
+  ici.arrayLayers = 1;
+  ici.samples = VK_SAMPLE_COUNT_1_BIT;
+  ici.tiling = VK_IMAGE_TILING_OPTIMAL;
+  ici.usage = usage | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+  ici.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+  ici.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+  if (vkCheck(vkCreateImage(device_, &ici, nullptr, image), "vkCreateImage(3D)", err) != VK_SUCCESS) return false;
+  VkMemoryRequirements req{};
+  vkGetImageMemoryRequirements(device_, *image, &req);
+  VkPhysicalDeviceMemoryProperties mp{};
+  vkGetPhysicalDeviceMemoryProperties(physical_, &mp);
+  uint32_t type = UINT32_MAX;
+  for (uint32_t i = 0; i < mp.memoryTypeCount; ++i) {
+    if ((req.memoryTypeBits & (1u << i)) && (mp.memoryTypes[i].propertyFlags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)) {
+      type = i;
+      break;
+    }
+  }
+  VkMemoryAllocateInfo mai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+  mai.allocationSize = req.size;
+  mai.memoryTypeIndex = type;
+  if (type == UINT32_MAX || vkAllocateMemory(device_, &mai, nullptr, mem) != VK_SUCCESS) {
+    vkDestroyImage(device_, *image, nullptr);
+    *image = VK_NULL_HANDLE;
+    setErr(err, "3D image memory allocation failed");
+    return false;
+  }
+  vkBindImageMemory(device_, *image, *mem, 0);
+  return true;
+}
+
+bool VulkanRenderer::createTexture3DFromData(const uint8_t* rgba, uint32_t size, Texture* out,
+                                             const std::string& key, std::string* err) {
+  out->width = static_cast<int>(size);
+  out->height = static_cast<int>(size);
+  out->key = key;
+  if (!createImage3D(size, size, size, VK_FORMAT_R8G8B8A8_UNORM,
+                     VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+                     &out->image, &out->memory, err)) {
+    return false;
+  }
+  const VkDeviceSize bytes = static_cast<VkDeviceSize>(size) * size * size * 4;
+  Buffer staging;
+  if (!createBuffer(bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+                    VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                    &staging, err)) {
+    return false;
+  }
+  void* mapped = nullptr;
+  vkMapMemory(device_, staging.memory, 0, bytes, 0, &mapped);
+  std::memcpy(mapped, rgba, static_cast<size_t>(bytes));
+  vkUnmapMemory(device_, staging.memory);
+  bool ok = submitImmediate([&](VkCommandBuffer cmd) {
+    VkImageMemoryBarrier b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+    b.srcAccessMask = 0;
+    b.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    b.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    b.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    b.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    b.image = out->image;
+    b.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                         0, 0, nullptr, 0, nullptr, 1, &b);
+    VkBufferImageCopy copy{};
+    copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    copy.imageExtent = {size, size, size};
+    vkCmdCopyBufferToImage(cmd, staging.buffer, out->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
+    b.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    b.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+    b.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    b.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                         0, 0, nullptr, 0, nullptr, 1, &b);
+  });
+  destroyBuffer(&staging);
+  if (!ok) {
+    setErr(err, "3D texture upload failed");
+    return false;
+  }
+  VkImageViewCreateInfo vci{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+  vci.image = out->image;
+  vci.viewType = VK_IMAGE_VIEW_TYPE_3D;
+  vci.format = VK_FORMAT_R8G8B8A8_UNORM;
+  vci.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+  if (vkCreateImageView(device_, &vci, nullptr, &out->view) != VK_SUCCESS) {
+    setErr(err, "3D texture view failed");
+    return false;
+  }
+  VkSamplerCreateInfo sci{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
+  sci.magFilter = VK_FILTER_LINEAR;
+  sci.minFilter = VK_FILTER_LINEAR;
+  sci.mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR;
+  sci.addressModeU = VK_SAMPLER_ADDRESS_MODE_REPEAT;
+  sci.addressModeV = VK_SAMPLER_ADDRESS_MODE_REPEAT;
+  sci.addressModeW = VK_SAMPLER_ADDRESS_MODE_REPEAT;
+  sci.maxLod = 0.0f;
+  if (vkCreateSampler(device_, &sci, nullptr, &out->sampler) != VK_SUCCESS) {
+    setErr(err, "3D sampler creation failed");
+    return false;
+  }
+  return true;
+}
+
+bool VulkanRenderer::createGeneratedTextures(std::string* err) {
+  // Tileable RGBA 3D noise: R = Perlin fBm, G = ridged |Perlin|, B = coarse
+  // Perlin; identical to Web src/engine/noise.ts.
+  {
+    const uint32_t size = 48;
+    uint8_t perm[512];
+    makePerm(1337, perm);
+    std::vector<uint8_t> data(static_cast<size_t>(size) * size * size * 4);
+    const float scale = 4.0f / size;
+    size_t i = 0;
+    for (uint32_t z = 0; z < size; ++z) {
+      for (uint32_t y = 0; y < size; ++y) {
+        for (uint32_t x = 0; x < size; ++x) {
+          const float px = x * scale, py = y * scale, pz = z * scale;
+          const float fbm = fbm3(px, py, pz, perm, 4);
+          const float ridged = 1 - std::fabs(perlin3(px * 2, py * 2, pz * 2, perm));
+          const float coarse = perlin3(px * 0.5f, py * 0.5f, pz * 0.5f, perm);
+          data[i++] = static_cast<uint8_t>(std::lround((fbm * 0.5f + 0.5f) * 255));
+          data[i++] = static_cast<uint8_t>(std::lround(ridged * 255));
+          data[i++] = static_cast<uint8_t>(std::lround((coarse * 0.5f + 0.5f) * 255));
+          data[i++] = 255;
+        }
+      }
+    }
+    auto t = std::make_unique<Texture>();
+    if (!createTexture3DFromData(data.data(), size, t.get(), "__noise3d", err)) return false;
+    textures_["__noise3d"] = std::move(t);
+  }
+  // Seven 128x128 Perlin cloud sprites for additive cloud billboards.
+  for (int variant = 0; variant < 7; ++variant) {
+    uint8_t perm[512];
+    makePerm(0x1e3du + static_cast<uint32_t>(variant) * 0x9e3779b1u, perm);
+    const float z = variant * 13.7f + 0.5f;
+    ImageData img;
+    img.width = 128;
+    img.height = 128;
+    img.rgba.resize(128 * 128 * 4);
+    size_t i = 0;
+    for (int y = 0; y < 128; ++y) {
+      for (int x = 0; x < 128; ++x) {
+        const float a = perlinCloudAlpha(x / 127.0f, y / 127.0f, perm, z);
+        img.rgba[i++] = 150;
+        img.rgba[i++] = 150;
+        img.rgba[i++] = 150;
+        img.rgba[i++] = static_cast<uint8_t>(std::lround(a * 255));
+      }
+    }
+    auto t = std::make_unique<Texture>();
+    const std::string key = "__cloud" + std::to_string(variant);
+    if (!createTextureFromImage(img, t.get(), key, err)) return false;
+    textures_[key] = std::move(t);
+  }
+  // 1x1 white fallback also serves as the soft-particle depth dummy when no
+  // depth copy is bound (scene depth treated as far).
+  {
+    ImageData white;
+    white.width = 1;
+    white.height = 1;
+    white.rgba = {255, 255, 255, 255};
+    auto t = std::make_unique<Texture>();
+    if (!createTextureFromImage(white, t.get(), "__foreground", err)) return false;
+    textures_["__foreground"] = std::move(t);
+  }
+  return true;
+}
+
+VulkanRenderer::Texture* VulkanRenderer::ensureTexture(const std::string& pathOrKey) {
+  if (pathOrKey.empty()) return fallbackTexture();
+  auto it = textures_.find(pathOrKey);
+  if (it != textures_.end()) return it->second.get();
+  Texture* t = fallbackTexture();
+  loadTexture(pathOrKey, &t);
+  return t ? t : fallbackTexture();
+}
+
 void VulkanRenderer::destroyTexture(Texture* t) {
   if (!t) return;
   if (t->view) vkDestroyImageView(device_, t->view, nullptr);
@@ -937,6 +1299,64 @@ void VulkanRenderer::destroyBuffer(Buffer* b) {
   b->buffer = VK_NULL_HANDLE;
   b->memory = VK_NULL_HANDLE;
   b->size = 0;
+}
+
+bool VulkanRenderer::createMeshFromArrays(const std::vector<float>& interleaved,
+                                         const std::vector<uint32_t>& indices, Mesh* out,
+                                         std::string* err) {
+  out->indexCount = static_cast<uint32_t>(indices.size());
+  if (!createDeviceBuffer(interleaved.data(), interleaved.size() * sizeof(float),
+                          VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, &out->vertex, err)) {
+    return false;
+  }
+  if (!createDeviceBuffer(indices.data(), indices.size() * sizeof(uint32_t),
+                          VK_BUFFER_USAGE_INDEX_BUFFER_BIT, &out->index, err)) {
+    destroyBuffer(&out->vertex);
+    return false;
+  }
+  return true;
+}
+
+bool VulkanRenderer::allocDynamic(const void* data, VkDeviceSize bytes, VkDeviceSize* offset) {
+  if (!frameActive_ || bytes == 0) return false;
+  Frame& f = frames_[currentFrame_];
+  const VkDeviceSize aligned = (f.dynOffset + 3) & ~3ull;
+  if (aligned + bytes > f.dynCapacity) {
+    LOGE("dynamic vertex arena exhausted (%llu + %llu > %llu)",
+         static_cast<unsigned long long>(aligned), static_cast<unsigned long long>(bytes),
+         static_cast<unsigned long long>(f.dynCapacity));
+    return false;
+  }
+  std::memcpy(f.dynMapped + aligned, data, static_cast<size_t>(bytes));
+  *offset = aligned;
+  f.dynOffset = aligned + bytes;
+  return true;
+}
+
+bool VulkanRenderer::beginUbo(PipelineInfo* pipe, uint8_t** block, VkDeviceSize* offset) {
+  Frame& f = frames_[currentFrame_];
+  const VkDeviceSize aligned = (f.uboOffset + 255) & ~255ull;
+  const VkDeviceSize size = std::max<uint32_t>(pipe->uboSize, 16);
+  const VkDeviceSize padded = (size + 255) & ~255ull;
+  if (aligned + padded > f.uboCapacity) return false;
+  *offset = aligned;
+  *block = f.uboMapped + aligned;
+  std::memset(*block, 0, static_cast<size_t>(size));
+  f.uboOffset = aligned + padded;
+  return true;
+}
+
+void VulkanRenderer::recordDrawArrays(PipelineInfo* pipe, VkDescriptorSet /*set*/, const Buffer& vb,
+                                      VkDeviceSize offset, uint32_t count) {
+  if (!frameActive_ || !pipe) return;
+  VkCommandBuffer c = cmd();
+  vkCmdBindPipeline(c, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe->pipeline);
+  vkCmdBindDescriptorSets(c, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe->layout, 0,
+                          pendingSetCount_, pendingSets_, 0, nullptr);
+  vkCmdBindVertexBuffers(c, 0, 1, &vb.buffer, &offset);
+  vkCmdDraw(c, count, 1, 0, 0);
+  stats_.draws++;
+  stats_.triangles += count / 3;
 }
 
 bool VulkanRenderer::createTextureFromImage(const ImageData& img, Texture* out, const std::string& key,
@@ -1179,8 +1599,10 @@ bool VulkanRenderer::preloadModel(const std::string& name, std::string* err) {
   return loadModel(fileBase, err);
 }
 
-void VulkanRenderer::setCamera(const RenderCamera& cam, const float skyHsb[3]) {
+void VulkanRenderer::setCamera(const RenderCamera& cam, const float skyHsb[3], float nearPlane, float farPlane) {
   cam_ = cam;
+  nearPlane_ = nearPlane;
+  farPlane_ = farPlane;
   if (skyHsb) {
     skyHsb_[0] = skyHsb[0];
     skyHsb_[1] = skyHsb[1];
@@ -1211,6 +1633,9 @@ bool VulkanRenderer::beginFrame() {
   vkResetDescriptorPool(device_, f.descPool, 0);
   vkResetCommandBuffer(f.cmd, 0);
   f.uboOffset = 0;
+  f.dynOffset = 0;
+  bbqBatches_.clear();
+  smokeQuads_.clear();
   VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
   bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
   vkBeginCommandBuffer(f.cmd, &bi);
@@ -1415,7 +1840,10 @@ void VulkanRenderer::drawModel(const std::string& modelName, const DrawModelPara
     if (mit == models_.end()) return;
   }
   Model* model = mit->second.get();
-  auto pit = pipelines_.find(params.alpha < 0.999f ? "lit_blend" : "lit_opaque");
+  const char* key = params.mode == 3 ? "lit_add_alpha"
+                    : params.mode == 2 ? "lit_blend_nocull"
+                    : (params.mode == 1 || params.alpha < 0.999f) ? "lit_blend" : "lit_opaque";
+  auto pit = pipelines_.find(key);
   if (pit == pipelines_.end()) return;
   PipelineInfo* pipe = &pit->second;
   Frame& f = frames_[currentFrame_];
@@ -1538,6 +1966,275 @@ VulkanRenderer::Texture* VulkanRenderer::textureByKey(const std::string& key) {
   return it == textures_.end() ? fallbackTexture() : it->second.get();
 }
 
+namespace {
+inline const char* kTypeName(float) { return "float"; }
+}
+
+void VulkanRenderer::drawUnlitModel(const std::string& modelName, const std::string& texPath,
+                                    const float world[16], const float color[3], float alpha) {
+  if (!frameActive_) return;
+  auto mit = models_.find(modelName);
+  if (mit == models_.end()) {
+    if (!loadModel(modelName, nullptr)) return;
+    mit = models_.find(modelName);
+    if (mit == models_.end()) return;
+  }
+  Model* model = mit->second.get();
+  auto pit = pipelines_.find(alpha < 0.999f ? "unlit_blend" : "unlit");
+  if (pit == pipelines_.end()) return;
+  PipelineInfo* pipe = &pit->second;
+  uint8_t* block = nullptr;
+  VkDeviceSize offset = 0;
+  if (!beginUbo(pipe, &block, &offset)) return;
+  auto member = [&](const char* name) -> const UniformMember* {
+    for (const auto& m : pipe->members) if (m.name == name) return &m;
+    return nullptr;
+  };
+  auto wf = [&](const char* n, float v) { if (auto* m = member(n)) std::memcpy(block + m->offset, &v, 4); };
+  auto wb = [&](const char* n, bool v) { if (auto* m = member(n)) { uint32_t u = v ? 1u : 0u; std::memcpy(block + m->offset, &u, 4); } };
+  auto wm = [&](const char* n, const float* m4) { if (auto* m = member(n)) std::memcpy(block + m->offset, m4, 64); };
+  auto wv = [&](const char* n, const float* v3) { if (auto* m = member(n)) std::memcpy(block + m->offset, v3, 12); };
+  wm("uWorld", world);
+  wm("uView", cam_.view);
+  wm("uProj", cam_.proj);
+  wv("uColor", color);
+  wf("uAlpha", alpha);
+  wf("uHue", 0.0f);
+  wf("uSat", 1.0f);
+  wf("uVal", 1.0f);
+  wf("uContrast", 1.0f);
+  wb("uHasTex", !texPath.empty());
+  Texture* tex = ensureTexture(texPath);
+  Frame& f = frames_[currentFrame_];
+  VkDescriptorSet set = VK_NULL_HANDLE;
+  if (!allocateDescriptorSet(pipe, f.ubo, offset, pipe->uboSize, {tex}, &set)) return;
+  for (const auto& mesh : model->meshes) recordDraw(pipe, set, &mesh, 0, true);
+}
+
+void VulkanRenderer::drawWallQuad(const float corners[4][3], float tiling, const std::string& texPath,
+                                  const float color[3], float alpha) {
+  if (!frameActive_) return;
+  auto pit = pipelines_.find("unlit_blend");
+  if (pit == pipelines_.end()) return;
+  PipelineInfo* pipe = &pit->second;
+  const float uv[4][2] = {{0, 0}, {0, tiling}, {tiling, tiling}, {0, tiling}};
+  const int idx[6] = {0, 1, 2, 0, 2, 3};
+  float verts[6 * 8];
+  for (int k = 0; k < 6; ++k) {
+    const int c = idx[k];
+    float* v = verts + k * 8;
+    v[0] = corners[c][0]; v[1] = corners[c][1]; v[2] = corners[c][2];
+    v[3] = 0; v[4] = 0; v[5] = 0;
+    v[6] = uv[c][0]; v[7] = uv[c][1];
+  }
+  VkDeviceSize vbOffset = 0;
+  if (!allocDynamic(verts, sizeof(verts), &vbOffset)) return;
+  uint8_t* block = nullptr;
+  VkDeviceSize offset = 0;
+  if (!beginUbo(pipe, &block, &offset)) return;
+  auto member = [&](const char* name) -> const UniformMember* {
+    for (const auto& m : pipe->members) if (m.name == name) return &m;
+    return nullptr;
+  };
+  auto wf = [&](const char* n, float v) { if (auto* m = member(n)) std::memcpy(block + m->offset, &v, 4); };
+  auto wb = [&](const char* n, bool v) { if (auto* m = member(n)) { uint32_t u = v ? 1u : 0u; std::memcpy(block + m->offset, &u, 4); } };
+  auto wm = [&](const char* n, const float* m4) { if (auto* m = member(n)) std::memcpy(block + m->offset, m4, 64); };
+  auto wv = [&](const char* n, const float* v3) { if (auto* m = member(n)) std::memcpy(block + m->offset, v3, 12); };
+  static const float identity[16] = {1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1};
+  wm("uWorld", identity);
+  wm("uView", cam_.view);
+  wm("uProj", cam_.proj);
+  wv("uColor", color);
+  wf("uAlpha", alpha);
+  wf("uHue", 0.0f); wf("uSat", 1.0f); wf("uVal", 1.0f); wf("uContrast", 1.0f);
+  wb("uHasTex", true);
+  Texture* tex = ensureTexture(texPath);
+  Frame& f = frames_[currentFrame_];
+  VkDescriptorSet set = VK_NULL_HANDLE;
+  if (!allocateDescriptorSet(pipe, f.ubo, offset, pipe->uboSize, {tex}, &set)) return;
+  recordDrawArrays(pipe, set, f.dynVb, vbOffset, 6);
+}
+
+void VulkanRenderer::drawGlow(const float world[16], const float color[3], float intensity, float softness) {
+  if (!frameActive_ || intensity <= 0.002f || !glowMesh_.vertex.buffer) return;
+  auto pit = pipelines_.find("glow");
+  if (pit == pipelines_.end()) return;
+  PipelineInfo* pipe = &pit->second;
+  uint8_t* block = nullptr;
+  VkDeviceSize offset = 0;
+  if (!beginUbo(pipe, &block, &offset)) return;
+  auto member = [&](const char* name) -> const UniformMember* {
+    for (const auto& m : pipe->members) if (m.name == name) return &m;
+    return nullptr;
+  };
+  auto wf = [&](const char* n, float v) { if (auto* m = member(n)) std::memcpy(block + m->offset, &v, 4); };
+  auto wm = [&](const char* n, const float* m4) { if (auto* m = member(n)) std::memcpy(block + m->offset, m4, 64); };
+  auto wv = [&](const char* n, const float* v3) { if (auto* m = member(n)) std::memcpy(block + m->offset, v3, 12); };
+  wm("uWorld", world);
+  wm("uView", cam_.view);
+  wm("uProj", cam_.proj);
+  wv("uCamPos", cam_.pos);
+  wv("uColor", color);
+  wf("uIntensity", intensity);
+  wf("uSoftness", softness);
+  Frame& f = frames_[currentFrame_];
+  VkDescriptorSet set = VK_NULL_HANDLE;
+  if (!allocateDescriptorSet(pipe, f.ubo, offset, pipe->uboSize, {}, &set)) return;
+  recordDraw(pipe, set, &glowMesh_, 0, true);
+}
+
+void VulkanRenderer::drawPlume(const float world[16], const float color[3], float intensity) {
+  if (!frameActive_ || intensity <= 0.002f || !plumeMesh_.vertex.buffer) return;
+  auto pit = pipelines_.find("plume");
+  if (pit == pipelines_.end()) return;
+  PipelineInfo* pipe = &pit->second;
+  uint8_t* block = nullptr;
+  VkDeviceSize offset = 0;
+  if (!beginUbo(pipe, &block, &offset)) return;
+  auto member = [&](const char* name) -> const UniformMember* {
+    for (const auto& m : pipe->members) if (m.name == name) return &m;
+    return nullptr;
+  };
+  auto wf = [&](const char* n, float v) { if (auto* m = member(n)) std::memcpy(block + m->offset, &v, 4); };
+  auto wm = [&](const char* n, const float* m4) { if (auto* m = member(n)) std::memcpy(block + m->offset, m4, 64); };
+  auto wv = [&](const char* n, const float* v3) { if (auto* m = member(n)) std::memcpy(block + m->offset, v3, 12); };
+  wm("uWorld", world);
+  wm("uView", cam_.view);
+  wm("uProj", cam_.proj);
+  wv("uCamPos", cam_.pos);
+  wv("uColor", color);
+  wf("uIntensity", intensity);
+  wf("uTime", timeSeconds_);
+  Texture* noise = ensureTexture("__noise3d");
+  Frame& f = frames_[currentFrame_];
+  VkDescriptorSet set = VK_NULL_HANDLE;
+  if (!allocateDescriptorSet(pipe, f.ubo, offset, pipe->uboSize, {noise}, &set)) return;
+  recordDraw(pipe, set, &plumeMesh_, 0, true);
+}
+
+void VulkanRenderer::drawBillboard(const std::string& texPath, float cx, float cy, float cz, float size,
+                                   const float color[3], float alpha) {
+  if (!frameActive_ || alpha <= 0.001f || size <= 0) return;
+  const float* v = cam_.view;
+  const float sx = v[0], sy = v[4], sz = v[8];
+  const float ux = v[1], uy = v[5], uz = v[9];
+  const float s = size;
+  const float c[4][3] = {
+      {cx + (-ux - sx) * s, cy + (-uy - sy) * s, cz + (-uz - sz) * s},
+      {cx + (ux - sx) * s, cy + (uy - sy) * s, cz + (uz - sz) * s},
+      {cx + (-ux + sx) * s, cy + (-uy + sy) * s, cz + (-uz + sz) * s},
+      {cx + (ux + sx) * s, cy + (uy + sy) * s, cz + (uz + sz) * s},
+  };
+  const float uv[4][2] = {{1, 0}, {1, 1}, {0, 0}, {0, 1}};
+  const int idx[6] = {0, 1, 2, 1, 3, 2};
+  auto& batch = bbqBatches_[texPath];
+  for (int i = 0; i < 6; ++i) {
+    const int k = idx[i];
+    batch.insert(batch.end(), {c[k][0], c[k][1], c[k][2], uv[k][0], uv[k][1], color[0], color[1], color[2], alpha});
+  }
+}
+
+void VulkanRenderer::drawSmoke(float cx, float cy, float cz, float size, float alpha, float seed,
+                               float age01, float turbulence, const float tint[3]) {
+  if (!frameActive_ || alpha <= 0.003f || size <= 0) return;
+  const float* v = cam_.view;
+  const float sx = v[0], sy = v[4], sz = v[8];
+  const float ux = v[1], uy = v[5], uz = v[9];
+  const float s = size;
+  const float c[4][3] = {
+      {cx + (-ux - sx) * s, cy + (-uy - sy) * s, cz + (-uz - sz) * s},
+      {cx + (ux - sx) * s, cy + (uy - sy) * s, cz + (uz - sz) * s},
+      {cx + (-ux + sx) * s, cy + (-uy + sy) * s, cz + (-uz + sz) * s},
+      {cx + (ux + sx) * s, cy + (uy + sy) * s, cz + (uz + sz) * s},
+  };
+  const float uv[4][2] = {{0, 0}, {0, 1}, {1, 0}, {1, 1}};
+  const int idx[6] = {0, 1, 2, 1, 3, 2};
+  PendingSmoke q;
+  q.vz = v[2] * cx + v[6] * cy + v[10] * cz + v[14];
+  int out = 0;
+  for (int i = 0; i < 6; ++i) {
+    const int k = idx[i];
+    q.v[out++] = c[k][0]; q.v[out++] = c[k][1]; q.v[out++] = c[k][2];
+    q.v[out++] = uv[k][0]; q.v[out++] = uv[k][1];
+    q.v[out++] = seed; q.v[out++] = age01; q.v[out++] = alpha; q.v[out++] = turbulence;
+    q.v[out++] = tint[0]; q.v[out++] = tint[1]; q.v[out++] = tint[2];
+  }
+  smokeQuads_.push_back(q);
+}
+
+void VulkanRenderer::flushEffects() {
+  if (!frameActive_) return;
+  Frame& f = frames_[currentFrame_];
+  // Billboards: additive premultiplied batches, one draw per texture.
+  if (!bbqBatches_.empty()) {
+    auto pit = pipelines_.find("bbq");
+    if (pit != pipelines_.end()) {
+      PipelineInfo* pipe = &pit->second;
+      for (auto& kv : bbqBatches_) {
+        const std::vector<float>& verts = kv.second;
+        if (verts.empty()) continue;
+        VkDeviceSize vbOffset = 0;
+        if (!allocDynamic(verts.data(), verts.size() * sizeof(float), &vbOffset)) continue;
+        uint8_t* block = nullptr;
+        VkDeviceSize offset = 0;
+        if (!beginUbo(pipe, &block, &offset)) continue;
+        auto member = [&](const char* name) -> const UniformMember* {
+          for (const auto& m : pipe->members) if (m.name == name) return &m;
+          return nullptr;
+        };
+        if (auto* m = member("uView")) std::memcpy(block + m->offset, cam_.view, 64);
+        if (auto* m = member("uProj")) std::memcpy(block + m->offset, cam_.proj, 64);
+        Texture* tex = ensureTexture(kv.first);
+        VkDescriptorSet set = VK_NULL_HANDLE;
+        if (!allocateDescriptorSet(pipe, f.ubo, offset, pipe->uboSize, {tex}, &set)) continue;
+        recordDrawArrays(pipe, set, f.dynVb, vbOffset, static_cast<uint32_t>(verts.size() / 9));
+      }
+    }
+    bbqBatches_.clear();
+  }
+  // Smoke: alpha blended, far-to-near sorted, 3D noise + depth textures.
+  if (!smokeQuads_.empty()) {
+    auto pit = pipelines_.find("smoke");
+    if (pit != pipelines_.end()) {
+      PipelineInfo* pipe = &pit->second;
+      std::sort(smokeQuads_.begin(), smokeQuads_.end(),
+                [](const PendingSmoke& a, const PendingSmoke& b) { return a.vz < b.vz; });
+      std::vector<float> flat;
+      flat.reserve(smokeQuads_.size() * 72);
+      for (const auto& q : smokeQuads_) flat.insert(flat.end(), q.v, q.v + 72);
+      VkDeviceSize vbOffset = 0;
+      if (allocDynamic(flat.data(), flat.size() * sizeof(float), &vbOffset)) {
+        uint8_t* block = nullptr;
+        VkDeviceSize offset = 0;
+        if (beginUbo(pipe, &block, &offset)) {
+          auto member = [&](const char* name) -> const UniformMember* {
+            for (const auto& m : pipe->members) if (m.name == name) return &m;
+            return nullptr;
+          };
+          auto wf = [&](const char* n, float v) { if (auto* m = member(n)) std::memcpy(block + m->offset, &v, 4); };
+          auto wm = [&](const char* n, const float* m4) { if (auto* m = member(n)) std::memcpy(block + m->offset, m4, 64); };
+          wm("uView", cam_.view);
+          wm("uProj", cam_.proj);
+          wf("uTime", timeSeconds_);
+          wf("uNear", nearPlane_);
+          wf("uFar", farPlane_);
+          wf("uFreq", 0.09f);
+          wf("uSoftness", 1.4f);
+          wf("uDensity", 1.45f);
+          Texture* noise = ensureTexture("__noise3d");
+          Texture* depth = ensureTexture("__foreground");
+          VkDescriptorSet set = VK_NULL_HANDLE;
+          if (allocateDescriptorSet(pipe, f.ubo, offset, pipe->uboSize, {noise, depth}, &set)) {
+            recordDrawArrays(pipe, set, f.dynVb, vbOffset,
+                             static_cast<uint32_t>(smokeQuads_.size() * 6));
+          }
+        }
+      }
+    }
+    smokeQuads_.clear();
+  }
+}
+
 void VulkanRenderer::drawUiQuad(const std::string& textureKey) {
   if (!frameActive_) return;
   auto pit = pipelines_.find("ui_quad");
@@ -1553,6 +2250,21 @@ void VulkanRenderer::drawUiQuad(const std::string& textureKey) {
 bool VulkanRenderer::setHudImage(const ImageData& image) {
   if (image.width != static_cast<int>(hudWidth_) || image.height != static_cast<int>(hudHeight_)) return false;
   pendingHud_ = image;
+  // The Web compositor renders the screen-space overlay into a transparent FBO
+  // with SRC_ALPHA blending (producing premultiplied colour + squared alpha) and
+  // then mixes it with the scene by that alpha. Reproduce that exact response so
+  // translucent menu/HUD pixels match the Web output: GPU blend then computes
+  // scene*(1-a^2) + rgb*a^3.
+  uint8_t* px = pendingHud_.rgba.data();
+  const size_t count = static_cast<size_t>(pendingHud_.width) * pendingHud_.height;
+  for (size_t i = 0; i < count; ++i) {
+    const uint32_t a = px[i * 4 + 3];
+    const uint32_t a2 = (a * a + 127u) / 255u;
+    px[i * 4 + 0] = static_cast<uint8_t>((px[i * 4 + 0] * a + 127u) / 255u);
+    px[i * 4 + 1] = static_cast<uint8_t>((px[i * 4 + 1] * a + 127u) / 255u);
+    px[i * 4 + 2] = static_cast<uint8_t>((px[i * 4 + 2] * a + 127u) / 255u);
+    px[i * 4 + 3] = static_cast<uint8_t>(a2);
+  }
   hudDirty_ = true;
   return true;
 }
