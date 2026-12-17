@@ -1,0 +1,82 @@
+name: Release Android APK
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+
+      - name: Install shader tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y glslang-tools spirv-tools
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK packages
+        run: |
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018" "cmake;3.22.1"
+
+      - name: Install JavaScript dependencies
+        run: npm ci
+
+      - name: Validate shared config and shaders
+        run: npm run shared:validate
+
+      - name: Run Web and shared tests
+        run: npm test
+
+      - name: Build native Android APK
+        run: |
+          chmod +x android/gradlew
+          (cd android && ./gradlew :app:assembleDebug --no-daemon --console=plain)
+
+      - name: Prepare APK asset
+        run: |
+          cp android/app/build/outputs/apk/debug/app-debug.apk InfinityEdge-android.apk
+          sha256sum InfinityEdge-android.apk | tee apk.sha256
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="${GITHUB_REF_NAME}"
+          version="${tag#v}"
+          sha="$(cut -d' ' -f1 apk.sha256)"
+          cat > notes.md <<NOTES
+          Native Android build of Infinity Edge ${version}.
+
+          - Kotlin GameActivity shell + C++17 NDK shared engine + Vulkan renderer (no WebView)
+          - Same converted models, levels, config and shader algorithms as the Web version
+          - Requires Android 8.0+ (API 26) and a Vulkan-capable device
+          - Installable APK signed with the Android debug key for this build; allow installation from unknown sources when prompted
+
+          APK: \`InfinityEdge-android.apk\`
+          SHA-256: \`${sha}\`
+          NOTES
+          gh release create "${tag}" InfinityEdge-android.apk \
+            --title "Infinity Edge ${version}" \
+            --notes-file notes.md

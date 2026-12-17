@@ -8,6 +8,9 @@
 export const GITHUB_REPO = 'hdlopesrocha/infinity-edge-web';
 export const GITHUB_RELEASES_URL = `https://github.com/${GITHUB_REPO}/releases`;
 export const GITHUB_LATEST_RELEASE_URL = `${GITHUB_RELEASES_URL}/latest`;
+/** Stable asset name uploaded by the release workflow for every version. */
+export const ANDROID_APK_ASSET_NAME = 'InfinityEdge-android.apk';
+export const GITHUB_LATEST_APK_URL = `${GITHUB_LATEST_RELEASE_URL}/download/${ANDROID_APK_ASSET_NAME}`;
 export const GITHUB_RELEASES_API_URL = `https://api.github.com/repos/${GITHUB_REPO}/releases?per_page=10`;
 
 export interface ReleaseAssetLike {

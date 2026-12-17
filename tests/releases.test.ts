@@ -1,6 +1,8 @@
 // GitHub Releases APK lookup helpers for the landing page.
 import { describe, expect, it } from 'vitest';
 import {
+  ANDROID_APK_ASSET_NAME,
+  GITHUB_LATEST_APK_URL,
   GITHUB_RELEASES_API_URL,
   GITHUB_RELEASES_URL,
   fetchLatestApkRelease,
@@ -18,6 +20,8 @@ describe('landing page release lookup', () => {
   it('points at the repository GitHub releases endpoints', () => {
     expect(GITHUB_RELEASES_URL).toBe('https://github.com/hdlopesrocha/infinity-edge-web/releases');
     expect(GITHUB_RELEASES_API_URL).toBe('https://api.github.com/repos/hdlopesrocha/infinity-edge-web/releases?per_page=10');
+    expect(ANDROID_APK_ASSET_NAME).toBe('InfinityEdge-android.apk');
+    expect(GITHUB_LATEST_APK_URL).toBe('https://github.com/hdlopesrocha/infinity-edge-web/releases/latest/download/InfinityEdge-android.apk');
   });
 
   it('picks the arm64/universal APK asset when a release has several', () => {

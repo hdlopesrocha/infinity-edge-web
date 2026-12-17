@@ -9,6 +9,7 @@ import { store } from '../game/store';
 import { audio } from '../game/audio';
 import { loadWordmarkFont } from '../game/fonts';
 import {
+  GITHUB_LATEST_APK_URL,
   GITHUB_RELEASES_URL,
   fetchLatestApkRelease,
   formatBytes,
@@ -42,13 +43,21 @@ const loadLabel = computed(() => {
   return 'Web version ready';
 });
 
-const downloadHref = computed(() => release.value?.asset.downloadUrl ?? GITHUB_RELEASES_URL);
+const downloadHref = computed(() => {
+  if (releaseState.value === 'found' && release.value) return release.value.asset.downloadUrl;
+  // Rate-limited API / transient lookup failure: the release workflow always
+  // uploads the APK under this stable name, so the latest-release redirect is
+  // still a direct download when a release exists.
+  if (releaseState.value === 'error') return GITHUB_LATEST_APK_URL;
+  return GITHUB_RELEASES_URL;
+});
 const downloadLabel = computed(() => {
   if (releaseState.value === 'loading') return 'Android APK · checking GitHub Releases…';
   if (releaseState.value === 'found' && release.value) {
     const size = formatBytes(release.value.asset.size);
     return size ? `Download Android APK (${size})` : 'Download Android APK';
   }
+  if (releaseState.value === 'error') return 'Download Android APK';
   return 'Open GitHub Releases';
 });
 const releaseDetail = computed(() => {
@@ -61,7 +70,10 @@ const releaseDetail = computed(() => {
     if (r.prerelease) parts.push('pre-release');
     return parts.join(' · ');
   }
-  if (releaseState.value === 'none' || releaseState.value === 'error') {
+  if (releaseState.value === 'error') {
+    return `${releaseMessage.value} — using the latest release APK download link directly.`;
+  }
+  if (releaseState.value === 'none') {
     return `${releaseMessage.value} — the GitHub Releases page lists any published APK.`;
   }
   return 'Looking up the latest APK asset on GitHub Releases…';
