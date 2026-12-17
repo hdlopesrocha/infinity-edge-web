@@ -246,6 +246,7 @@ class EngineHost {
   UiScreen returnScreen_ = UiScreen::MainMenu;
   // Settings screen state (mirrors the Web Options model).
   int settingsTab_ = 0;
+  int colorPickerIndex_ = -1;
   std::string username_ = "Infinity Fan";
   float distance_ = 192.0f;
   int detailLevel_ = 2;

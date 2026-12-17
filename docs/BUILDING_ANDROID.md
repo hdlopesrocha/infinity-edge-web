@@ -149,9 +149,14 @@ menus/HUD remain part of the engine rendering.
 
 - Native Main Menu → Single Player → CTF/TT difficulty → Tracks → Briefing
   (roster, filters, AI labels, Add Bot/remove, scroll, Start) → Game ↔ Pause
-  (Settings/Leave) → Result; Settings (General/Controls tabs, sliders, colour
-  cycling, checkboxes, Data/Clear All/Save with persistence), About and Message
-  screens; Background menu scene spins ship/Base in place.
+  (Settings/Leave) → Result; Settings (General/Controls tabs, sliders, team
+  colour palette modal matching Web, checkboxes, Data/custom music/reset/clear
+  and Save with persistence), About and Message screens; Background menu scene
+  spins ship/Base in place.
+- HUD parity additions: AIMBOT indicator while the shared HILocal auto-aim is
+  engaged, red lock-on crosshair when an enemy is inside the missile cone,
+  blinking MISSILE LOCK warning for incoming homing missiles, and the death
+  cause line under the respawn countdown (net HUD fields where applicable).
 - Shared C++ `ie::Game` drives TT/CTF/KOTS/SURV levels at 30 Hz with Web input
   mapping, countdown, goal/result hand-over, voice text notifications and SFX.
   Local best runs persist in `ie_scores.txt` and show in briefings; Time Trial
@@ -190,7 +195,7 @@ menus/HUD remain part of the engine rendering.
 - Launcher icon: adaptive + legacy mipmaps generated from the shared ship
   artwork (`res/mipmap-*/ic_launcher*`, `mipmap-anydpi-v26/*.xml`,
   `@color/ic_launcher_background`); manifest sets `android:icon` and
-  `android:roundIcon`. Version 1.1.2 (versionCode 7).
+  `android:roundIcon`. Version 1.1.3 (versionCode 8).
 
 ## Current limitations / untested configurations
 

@@ -1100,6 +1100,7 @@ void EngineHost::loadLevelDecor(const std::string& key) {
 
 void EngineHost::enterScreen(UiScreen screen) {
   if (netJoining_ && screen != UiScreen::Multiplayer) stopNetGame(false);
+  if (screen == UiScreen::Settings) colorPickerIndex_ = -1;
   if (screen == UiScreen::Settings && screen_ != UiScreen::Settings) {
     if (screen_ != UiScreen::Paused) settingsReturn_ = UiScreen::MainMenu;
     bkUsername_ = username_;
@@ -1228,15 +1229,27 @@ bool EngineHost::activateRegion(const std::string& id) {
     return true;
   }
   if (id == "row:dwellTime") { paintMenu(); renderer_.setHudImage(hudImage_); return true; }
-  if (id.rfind("row:team", 0) == 0 && id.size() >= 12 && id.substr(8, 4) == "team") {
-    const int idx = std::atoi(id.c_str() + 12) - 1;
-    static const uint32_t kPalette[] = {0x40e0d0u, 0xff0000u, 0x4dd9ffu, 0xff8ce6u,
-                                        0x32cd32u, 0xffff00u, 0xffffffu, 0xff8c00u,
-                                        0x8a2be2u, 0xff69b4u, 0x00bfffu, 0x7fffd4u};
+  if (id.rfind("row:team", 0) == 0 && id.size() >= 11 && id.substr(4, 4) == "team") {
+    const int idx = std::atoi(id.c_str() + 8) - 1;
     if (idx >= 0 && idx < 4) {
-      int cur = 0;
-      for (int i = 0; i < 12; ++i) if (kPalette[i] == teamColors_[idx]) cur = i;
-      teamColors_[idx] = kPalette[(cur + 1) % 12];
+      colorPickerIndex_ = idx;
+      paintMenu(); renderer_.setHudImage(hudImage_);
+    }
+    return true;
+  }
+  if (id == "color:backdrop" || id == "color:close") {
+    colorPickerIndex_ = -1;
+    paintMenu(); renderer_.setHudImage(hudImage_);
+    return true;
+  }
+  if (id.rfind("color:", 0) == 0) {
+    const size_t sep = id.find(':', 6);
+    if (sep != std::string::npos) {
+      const int idx = std::atoi(id.substr(6, sep - 6).c_str());
+      const std::string hex = id.substr(sep + 1);
+      const uint32_t val = static_cast<uint32_t>(std::strtoul(hex.c_str(), nullptr, 16)) & 0xffffffu;
+      if (idx >= 0 && idx < 4) teamColors_[idx] = val;
+      colorPickerIndex_ = -1;
       paintMenu(); renderer_.setHudImage(hudImage_);
     }
     return true;
@@ -1513,6 +1526,12 @@ void EngineHost::goBackScreen() {
 }
 
 bool EngineHost::handleBack() {
+  if (colorPickerIndex_ >= 0) {
+    colorPickerIndex_ = -1;
+    paintMenu();
+    renderer_.setHudImage(hudImage_);
+    return true;
+  }
   if (screen_ == UiScreen::MainMenu) return false;
   goBackScreen();
   return true;
@@ -3442,6 +3461,11 @@ void EngineHost::paintHud() {
   };
   const auto accent8 = acc8(1.0f);
   const float padY = 64.0f;
+  bool hudLockOn = false;
+  bool hudAimbot = false;
+  if (auto* ps = dynamic_cast<ie::SpaceShip*>(sel)) {
+    if (!netActive_) hudAimbot = ps->aimbotActive;
+  }
 
   // ---- score text
   std::string score;
@@ -3503,6 +3527,9 @@ void EngineHost::paintHud() {
     const std::string clock = formatClockMs(left);
     if (left <= 30000.0f) p.text(clock, W / 2, padY + 52, 22, 255, 204, 85, 255, 1, true, false);
     else p.text(clock, W / 2, padY + 52, 22, accent8[0], accent8[1], accent8[2], 255, 1, true, false);
+  }
+  if (hudAimbot) {
+    p.text("AIMBOT", W / 2, padY + 74, 16, accent8[0], accent8[1], accent8[2], 255, 1, true, true);
   }
 
   // ---- speed + life bars
@@ -3573,6 +3600,30 @@ void EngineHost::paintHud() {
     ay = clampf(ay, margin, H - margin);
     lastAimX_ = ax; lastAimY_ = ay;
     drawImageFile("_aim.png", ax - 16, ay - 16, 32, 32);
+    if (netActive_ && netHudValid_) {
+      hudLockOn = netLockOn_;
+    } else if (game_ && sel->team) {
+      const float cosCone = std::cos(0.175f);
+      std::vector<ie::OctItem*> found;
+      game_->map.octree->sphereSelectInteractive(sel->sx, sel->sy, sel->sz, 256.0f, found);
+      for (ie::OctItem* it : found) {
+        auto* ship = dynamic_cast<ie::SpaceShip*>(it);
+        if (!ship || !ship->active || ship == sel) continue;
+        bool enemyShip = false;
+        for (const ie::Team* e : sel->team->enemys) if (e == ship->team) { enemyShip = true; break; }
+        if (!enemyShip) continue;
+        const float dx = ship->sx - sel->sx, dy = ship->sy - sel->sy, dz = ship->sz - sel->sz;
+        const float d = std::sqrt(dx * dx + dy * dy + dz * dz) || 1.0f;
+        if ((dx * sel->dir.x + dy * sel->dir.y + dz * sel->dir.z) / d > cosCone) { hudLockOn = true; break; }
+      }
+    }
+    if (hudLockOn) {
+      const ImageData* aim = cpuImage("_aim.png", false);
+      if (aim) {
+        const float red[3] = {1.0f, 0.3f, 0.24f};
+        p.drawImage(*aim, ax - 21.6f, ay - 21.6f, 43.2f, 43.2f, 255, red);
+      }
+    }
   }
 
   // ---- target / objective markers
@@ -3764,6 +3815,10 @@ void EngineHost::paintHud() {
       p.fillRect(bx + 12, by + bh - 16, bw - 24, 5, 255, 255, 255, 46);
       p.fillRect(bx + 12, by + bh - 16, (bw - 24) * frac, 5, outside ? 255 : accent8[0],
                  outside ? 122 : accent8[1], outside ? 82 : accent8[2], 255);
+      if (!outside) {
+        const std::string cause = netActive_ ? netDeathCause_ : (game_ ? game_->deathCause : std::string());
+        if (!cause.empty()) p.text(cause, W / 2, by + 64, 14, 255, 255, 255, 217, 1, true, false);
+      }
     }
   }
   if (game_ && ((netActive_ && netHudValid_ && netCountdown_ > 0) ||
@@ -3772,6 +3827,25 @@ void EngineHost::paintHud() {
                              : static_cast<int>(std::ceil(game_->startCountdownMs / 1000.0f));
     p.text(std::to_string(n), W / 2, H * 0.36f, 120, accent8[0], accent8[1], accent8[2], 255, 1, true);
     p.text("READY IN", W / 2, H * 0.36f - 52, 30, accent8[0], accent8[1], accent8[2], 255, 1, true);
+  }
+
+  // ---- missile lock warning
+  {
+    bool missileWarn = false;
+    if (netActive_ && netHudValid_) {
+      missileWarn = netMissileWarn_;
+    } else if (game_ && sel) {
+      for (ie::Abstract3D* obj : game_->map.live) {
+        auto* m = dynamic_cast<ie::HomingMissile*>(obj);
+        if (m && m->active && m->intelligence && m->intelligence->lockedTarget() == sel) {
+          missileWarn = true;
+          break;
+        }
+      }
+    }
+    if (missileWarn && std::fmod(gameTime_, 0.7f) < 0.45f) {
+      p.text("MISSILE LOCK", W / 2, padY + 104, 30, 255, 77, 61, 255, 1, true, true);
+    }
   }
 
   // ---- touch controls (right side)
@@ -3861,7 +3935,7 @@ void EngineHost::paintHud() {
     std::snprintf(buf, sizeof(buf), "%.1f ms", smoothedFrameMs_);
     p.text(buf, W / 2, H - padY - 20, 16, 255, 255, 255, 153, 1, true, false);
   }
-  lastLockOn_ = false;
+  lastLockOn_ = hudLockOn;
 }
 
 // ============================================================================
@@ -3879,7 +3953,8 @@ void EngineHost::paintMenu() {
   Painter p(hudImage_, 1280.0f, 720.0f, true);
   p.fillAll(4, 8, 14, 107);  // menu dim over the 3D background
   resetRegions();
-  const uint8_t accent[3] = {64, 224, 208};
+  uint8_t accent[3] = {64, 224, 208};
+  { const uint32_t c = teamColors_[0]; accent[0] = static_cast<uint8_t>((c >> 16) & 0xff); accent[1] = static_cast<uint8_t>((c >> 8) & 0xff); accent[2] = static_cast<uint8_t>(c & 0xff); }
   auto imgFile = [&](const std::string& file) -> const ImageData* { return cpuImage(file, false); };
   auto drawIcon = [&](const std::string& file, float x, float y, float w, float h, uint8_t a = 255) {
     if (const ImageData* im = imgFile(file)) p.drawImage(*im, x, y, w, h, a);
@@ -4888,6 +4963,52 @@ void EngineHost::paintMenu() {
     default: break;
   }
   paintChrome(primaryLabel, primaryId);
+
+  // Team colour palette modal (Web MenuUi.paintColorPicker).
+  if (colorPickerIndex_ >= 0 && colorPickerIndex_ < 4) {
+    static const uint32_t kPalette[36] = {
+        0xffffffu, 0xd9d9d9u, 0xa6a6a6u, 0x737373u, 0x404040u, 0x000000u,
+        0xff0000u, 0xff8000u, 0xffd000u, 0xbfff00u, 0x40ff40u, 0x40e0d0u,
+        0x00ffffu, 0x008cffu, 0x0000ffu, 0x8000ffu, 0xff00ffu, 0xff0080u,
+        0xff6666u, 0xffb366u, 0xffff66u, 0xb3ff66u, 0x66ffb3u, 0x66ffffu,
+        0x66b3ffu, 0x6666ffu, 0xb366ffu, 0xff66ffu, 0xff66b3u, 0xc0c0c0u,
+        0x800000u, 0x804000u, 0x808000u, 0x408000u, 0x008040u, 0x004080u,
+    };
+    p.fillRect(0, 0, 1280, 720, 0, 0, 0, 158);
+    addRegion("color:backdrop", 0, 0, 1280, 720);
+    const float w = 520.0f, h = 440.0f, x = (1280.0f - w) * 0.5f, y = (720.0f - h) * 0.5f;
+    p.fillRect(x, y, w, h, 7, 13, 21, 247);
+    p.strokeRect(x, y, w, h, accent[0], accent[1], accent[2], 128);
+    static const char* kLabels[4] = {"TEAM 1 COLOUR (YOU)", "TEAM 2 COLOUR", "TEAM 3 COLOUR", "TEAM 4 COLOUR"};
+    textMid(kLabels[colorPickerIndex_], x + 26, y + 36, 20, 255, 255, 255, 255, 0, false, true);
+    textMid("choose a colour swatch", x + 26, y + 59, 13, 255, 255, 255, 140, 0, false, false);
+    {
+      const float cbx = x + w - 42, cby = y + 18, cbs = 24;
+      p.drawLine(cbx + 6, cby + 6, cbx + cbs - 6, cby + cbs - 6, 2, 255, 255, 255, 200);
+      p.drawLine(cbx + cbs - 6, cby + 6, cbx + 6, cby + cbs - 6, 2, 255, 255, 255, 200);
+      addRegion("color:close", cbx, cby, cbs, cbs);
+    }
+    const int cols = 6; const float sw = 48, gap = 8;
+    const float gridW = cols * sw + (cols - 1) * gap;
+    const float gx = x + (w - gridW) * 0.5f, gy = y + 84;
+    const uint32_t selected = teamColors_[colorPickerIndex_] & 0xffffffu;
+    for (int i = 0; i < 36; ++i) {
+      const uint32_t col = kPalette[i];
+      const float cx = gx + (i % cols) * (sw + gap);
+      const float cy = gy + (i / cols) * (sw + gap);
+      p.fillRect(cx, cy, sw, sw, (col >> 16) & 0xff, (col >> 8) & 0xff, col & 0xff, 255);
+      if (col == selected) p.strokeRect(cx, cy, sw, sw, 255, 255, 255, 235);
+      else p.strokeRect(cx, cy, sw, sw, 255, 255, 255, 56);
+      if (col == selected) {
+        p.fillCircle(cx + sw * 0.5f, cy + sw * 0.5f, 6, 0, 0, 0, 170);
+        p.fillCircle(cx + sw * 0.5f, cy + sw * 0.5f, 2.5f, 255, 255, 255, 255);
+      }
+      char hex[16];
+      std::snprintf(hex, sizeof(hex), "%06x", col);
+      addRegion(std::string("color:") + std::to_string(colorPickerIndex_) + ":" + hex, cx, cy, sw, sw);
+    }
+    textMid("click outside to cancel", x + w * 0.5f, y + h - 20, 12, 255, 255, 255, 115, 1, false, false);
+  }
 }
 
 void EngineHost::paintSettings() { paintMenu(); }

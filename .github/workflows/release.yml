@@ -90,6 +90,7 @@ jobs:
           - Multiplayer: join an authoritative C++ game server over WebSocket; Nostr public room listing
           - Time Trial ghost replay, editable Nostr relay list, NWC receive invoice, custom soundtrack picker
           - Stereo split-view gyro VR with per-eye HUD/touch
+          - Team colour palette modal; HUD AIMBOT, lock-on, MISSILE LOCK and death-cause indicators
           - Adaptive launcher icon from the shared ship artwork
           - Requires Android 8.0+ (API 26) and a Vulkan-capable device
           - Browser-hosted WebRTC rooms are not joinable natively yet; see docs/PLATFORM_PARITY.md
