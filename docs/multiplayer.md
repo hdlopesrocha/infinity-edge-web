@@ -334,7 +334,7 @@ simulation (it fails if the guest's HUD speed does not rise). Screenshots of
 the lobby and of the guest's match are written to `/tmp/opencode/shots`
 (override with `MP_E2E_SHOTS`).
 
-### Native Android parity (1.1.14)
+### Native Android parity (1.1.15)
 
 The Android app implements the same browser-room protocol natively with
 `MpClient.kt` + `MpCrypto.kt` + `MpProtocol.kt` and libdatachannel + mbedTLS
@@ -369,7 +369,11 @@ host: closing the host peer mid-match froze the Web match, Android logged
 `mp reconnected in …` → `net: scene ready …`, the host reattached the same
 slot/ship, cleared `paused`, and streaming resumed. Host offers are deduped by
 `offerId` rather than the global seen-event set so re-delivered open offers
-are answerable on reconnect. Known differences: the local emulator host→browser
+are answerable on reconnect. The room roster (all players/bots + empty slots),
+chat history and lobby room list use clipped, touch-drag scrollable viewports
+with scrollbars (Web wheel maps to touch drag), with `+ ADD BOT` pinned in the
+room header; the roster picker dropdown parses `kind:row:option` correctly and
+updates the selected row. Known differences: the local emulator host→browser
 validation used a coturn relay via the `iceServers` preference
 because of emulator NAT; audible voice and live bet payouts were not verified.
 

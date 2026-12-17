@@ -356,6 +356,15 @@ class Painter {
   }
 
   void setFamily(int family) { fontFamily_ = family; }
+  /** Restrict subsequent painting to a logical-space rectangle (menu lists). */
+  void setClip(float x, float y, float w, float h) {
+    clipOn_ = true;
+    clipX0_ = static_cast<int>(std::floor(ox_ + x * sx_));
+    clipY0_ = static_cast<int>(std::floor(oy_ + y * sy_));
+    clipX1_ = static_cast<int>(std::ceil(ox_ + (x + w) * sx_));
+    clipY1_ = static_cast<int>(std::ceil(oy_ + (y + h) * sy_));
+  }
+  void clearClip() { clipOn_ = false; }
   int width() const { return W_; }
   int height() const { return H_; }
   float sx() const { return sx_; }
@@ -375,6 +384,7 @@ class Painter {
    *  the uploaded RGBA texture with SRC_ALPHA, ONE_MINUS_SRC_ALPHA. */
   void blendPixel(int x, int y, uint8_t r, uint8_t g, uint8_t b, uint8_t a) {
     if (x < 0 || y < 0 || x >= W_ || y >= H_ || a == 0) return;
+    if (clipOn_ && (x < clipX0_ || y < clipY0_ || x >= clipX1_ || y >= clipY1_)) return;
     uint8_t* p = img_.rgba.data() + (y * W_ + x) * 4;
     if (a == 255) {
       p[0] = r; p[1] = g; p[2] = b; p[3] = 255;
@@ -691,6 +701,8 @@ class Painter {
   int W_, H_;
   float lw_, lh_, sx_, sy_, s_, ox_, oy_;
   int fontFamily_ = 0;
+  bool clipOn_ = false;
+  int clipX0_ = 0, clipY0_ = 0, clipX1_ = 0, clipY1_ = 0;
 };
 
 struct PointerMark {
@@ -1610,6 +1622,11 @@ void EngineHost::enterScreen(UiScreen screen) {
     mpRosterFilter_ = "team1";
     roomPickKind_ = 0;
     roomPickIndex_ = 0;
+    roomRosterScroll_ = 0;
+    roomChatScroll_ = 0;
+  }
+  if (screen == UiScreen::Multiplayer && screen_ != UiScreen::Multiplayer) {
+    lobbyScroll_ = 0;
   }
   screen_ = screen;
   activeSlider_.clear();
@@ -1981,18 +1998,19 @@ bool EngineHost::activateRegion(const std::string& id) {
   }
   if (id == "room-filter:all" || id.rfind("room-filter:", 0) == 0) {
     mpRosterFilter_ = id == "room-filter:all" ? std::string() : id.substr(12);
+    roomRosterScroll_ = 0;
     paintMenu();
     renderer_.setHudImage(hudImage_);
     return true;
   }
   if (id.rfind("room-opt:", 0) == 0) {
     // room-opt:<kind>:<botOrPlayerIndex>:<optionIndex>
-    const int kind = std::atoi(id.c_str() + 9);
-    const size_t c1 = id.find(':', 9);
-    const size_t c2 = c1 == std::string::npos ? std::string::npos : id.find(':', c1 + 1);
-    if (c1 != std::string::npos && c2 != std::string::npos) {
-      const int idx = std::atoi(id.substr(9, c1 - 9).c_str());
-      const int opt = std::atoi(id.substr(c2 + 1).c_str());
+    const size_t k1 = id.find(':', 9);
+    const size_t k2 = k1 == std::string::npos ? std::string::npos : id.find(':', k1 + 1);
+    if (k1 != std::string::npos && k2 != std::string::npos) {
+      const int kind = std::atoi(id.substr(9, k1 - 9).c_str());
+      const int idx = std::atoi(id.substr(k1 + 1, k2 - (k1 + 1)).c_str());
+      const int opt = std::atoi(id.substr(k2 + 1).c_str());
       if (kind == 1 && idx >= 0 && idx < static_cast<int>(mpPlayers_.size())) {
         std::string value;
         if (opt > 0 && opt - 1 < static_cast<int>(mpTeams_.size())) value = mpTeams_[static_cast<size_t>(opt - 1)];
@@ -2429,6 +2447,25 @@ bool EngineHost::onPointerEvent(float x, float y, int phase) {
     pressedRegion_ = hit();
     pointerDragged_ = false;
     pointerStartScroll_ = briefingScroll_;
+    scrollDragTarget_ = 0;
+    if (screen_ == UiScreen::Briefing && dx < 552.0f && dy > 100.0f) {
+      scrollDragTarget_ = 1;
+    } else if (screen_ == UiScreen::Room && roomPickKind_ == 0 && colorPickerIndex_ < 0) {
+      if (dx >= roomRosterX_ && dx <= roomRosterX_ + roomRosterW_ && dy >= roomRosterY_ &&
+          dy <= roomRosterY_ + roomRosterH_) {
+        scrollDragTarget_ = 2;
+        pointerStartScroll_ = roomRosterScroll_;
+      } else if (dx >= roomChatX_ && dx <= roomChatX_ + roomChatW_ && dy >= roomChatY_ &&
+                 dy <= roomChatY_ + roomChatH_) {
+        scrollDragTarget_ = 3;
+        pointerStartScroll_ = roomChatScroll_;
+      }
+    } else if (screen_ == UiScreen::Multiplayer && dx >= lobbyListX_ &&
+               dx <= lobbyListX_ + lobbyListW_ && dy >= lobbyListY_ &&
+               dy <= lobbyListY_ + lobbyListH_) {
+      scrollDragTarget_ = 4;
+      pointerStartScroll_ = lobbyScroll_;
+    }
     if (screen_ == UiScreen::Settings && colorPickerIndex_ < 0 &&
         (pressedRegion_ == "row:distance" || pressedRegion_ == "row:detail" ||
          pressedRegion_ == "row:musicVolume" || pressedRegion_ == "row:dwellTime")) {
@@ -2444,16 +2481,31 @@ bool EngineHost::onPointerEvent(float x, float y, int phase) {
       updateSliderFromX(activeSlider_, dx);
       return true;
     }
-    if (screen_ == UiScreen::Briefing && dx < 552.0f && dy > 100.0f) {
+    if (scrollDragTarget_ != 0) {
       const float dyTotal = pointerDownY_ - dy;
       if (std::fabs(dyTotal) > 10.0f) {
         pointerDragged_ = true;
         pressedRegion_.clear();
-        const float rowH = 48.0f;
-        const int next = std::max(0, std::min(briefingMaxScroll_,
-                                              pointerStartScroll_ + static_cast<int>(std::lround(dyTotal / rowH))));
-        if (next != briefingScroll_) {
-          briefingScroll_ = next;
+        bool changed = false;
+        if (scrollDragTarget_ == 1) {
+          const int next = std::max(0, std::min(briefingMaxScroll_,
+              pointerStartScroll_ + static_cast<int>(std::lround(dyTotal / 48.0f))));
+          if (next != briefingScroll_) { briefingScroll_ = next; changed = true; }
+        } else if (scrollDragTarget_ == 2) {
+          const int next = std::max(0, std::min(roomRosterMaxScroll_,
+              pointerStartScroll_ + static_cast<int>(std::lround(dyTotal))));
+          if (next != roomRosterScroll_) { roomRosterScroll_ = next; changed = true; }
+        } else if (scrollDragTarget_ == 3) {
+          // Chat is bottom-anchored: dragging down reveals older lines.
+          const int next = std::max(0, std::min(roomChatMaxScroll_,
+              pointerStartScroll_ + static_cast<int>(std::lround(-dyTotal / 18.0f))));
+          if (next != roomChatScroll_) { roomChatScroll_ = next; changed = true; }
+        } else if (scrollDragTarget_ == 4) {
+          const int next = std::max(0, std::min(lobbyMaxScroll_,
+              pointerStartScroll_ + static_cast<int>(std::lround(dyTotal))));
+          if (next != lobbyScroll_) { lobbyScroll_ = next; changed = true; }
+        }
+        if (changed) {
           paintMenu();
           renderer_.setHudImage(hudImage_);
         }
@@ -2462,6 +2514,7 @@ bool EngineHost::onPointerEvent(float x, float y, int phase) {
     return true;
   }
   if (phase == 2) {
+    scrollDragTarget_ = 0;
     if (!activeSlider_.empty()) {
       activeSlider_.clear();
       pressedRegion_.clear();
@@ -6791,39 +6844,65 @@ void EngineHost::paintMenu() {
       float ry = colY + 22 + 34;
       textMid(lobbyStatus_.empty() ? relayStatus_ : lobbyStatus_.substr(0, 44), rightX + 20, ry, 12, 255, 255, 255, 153, 0, false, false);
       ry += 22;
+      const float listTop = ry;
+      const float listBottom = 704.0f;
+      const float listH = std::max(60.0f, listBottom - listTop);
+      lobbyListX_ = rightX + 8.0f;
+      lobbyListY_ = listTop;
+      lobbyListW_ = rightW - 16.0f;
+      lobbyListH_ = listH;
       if (lobbyRooms_.empty()) {
+        lobbyScroll_ = 0;
+        lobbyMaxScroll_ = 0;
         textMid("no public rooms in this window", rightX + 20, ry, 13, 255, 255, 255, 128, 0, false, false);
-        ry += 22;
       } else {
+        const float rowH = 60.0f;
+        const float padTop = 12.0f;
+        const int total = static_cast<int>(padTop + lobbyRooms_.size() * rowH);
+        lobbyMaxScroll_ = std::max(0, total - static_cast<int>(listH));
+        lobbyScroll_ = std::max(0, std::min(lobbyScroll_, lobbyMaxScroll_));
+        p.setClip(lobbyListX_, lobbyListY_, lobbyListW_, lobbyListH_);
         int shown = 0;
         for (const ServiceRoom& r : lobbyRooms_) {
-          if (shown >= 7) break;
-          const bool own = !identityPubkey_.empty() && r.hostPubkey == identityPubkey_;
-          std::string tag = r.type.empty() ? "GAME" : r.type;
-          if (r.srv) tag += " \xC2\xB7 SERVER";
-          if (own) tag += " \xC2\xB7 YOURS";
-          if (r.protectedRoom) tag += " \xC2\xB7 LOCKED";
-          textMid(tag, rightX + 20, ry, 11, 255, 200, 120, 235, 0, false, true);
-          ry += 16;
-          textMid(r.title.substr(0, 36), rightX + 20, ry, 15, 255, 255, 255, 255, 0, false, true);
-          if (own) {
-            p.fillRect(rightX + rightW - 80, ry - 14, 60, 28, 70, 18, 18, 120);
-            p.strokeRect(rightX + rightW - 80, ry - 14, 60, 28, 255, 122, 82, 150);
-            textMid("DELETE", rightX + rightW - 50, ry, 11, 255, 176, 160, 255, 1, false, true);
-            addRegion("room-del:" + r.key, rightX + rightW - 80, ry - 14, 60, 28);
-          } else {
-            p.fillRect(rightX + rightW - 80, ry - 14, 60, 28, 18, 54, 58, 160);
-            p.strokeRect(rightX + rightW - 80, ry - 14, 60, 28, accent[0], accent[1], accent[2], 150);
-            textMid(r.protectedRoom ? "LOCK" : "JOIN", rightX + rightW - 50, ry, 11, accent[0], accent[1], accent[2], 255, 1, false, true);
-            addRegion("room-join:" + r.key, rightX + rightW - 80, ry - 14, 60, 28);
+          const float top = listTop + padTop + static_cast<float>(shown) * rowH - static_cast<float>(lobbyScroll_);
+          if (top + rowH >= listTop && top <= listBottom) {
+            float yy = top;
+            const bool own = !identityPubkey_.empty() && r.hostPubkey == identityPubkey_;
+            std::string tag = r.type.empty() ? "GAME" : r.type;
+            if (r.srv) tag += " \xC2\xB7 SERVER";
+            if (own) tag += " \xC2\xB7 YOURS";
+            if (r.protectedRoom) tag += " \xC2\xB7 LOCKED";
+            textMid(tag, rightX + 20, yy, 11, 255, 200, 120, 235, 0, false, true);
+            yy += 16;
+            textMid(r.title.substr(0, 36), rightX + 20, yy, 15, 255, 255, 255, 255, 0, false, true);
+            if (own) {
+              p.fillRect(rightX + rightW - 80, yy - 14, 60, 28, 70, 18, 18, 120);
+              p.strokeRect(rightX + rightW - 80, yy - 14, 60, 28, 255, 122, 82, 150);
+              textMid("DELETE", rightX + rightW - 50, yy, 11, 255, 176, 160, 255, 1, false, true);
+              addRegion("room-del:" + r.key, rightX + rightW - 80, yy - 14, 60, 28);
+            } else {
+              p.fillRect(rightX + rightW - 80, yy - 14, 60, 28, 18, 54, 58, 160);
+              p.strokeRect(rightX + rightW - 80, yy - 14, 60, 28, accent[0], accent[1], accent[2], 150);
+              textMid(r.protectedRoom ? "LOCK" : "JOIN", rightX + rightW - 50, yy, 11, accent[0], accent[1], accent[2], 255, 1, false, true);
+              addRegion("room-join:" + r.key, rightX + rightW - 80, yy - 14, 60, 28);
+            }
+            yy += 20;
+            char sub[128];
+            std::snprintf(sub, sizeof(sub), "%s \xC2\xB7 %d/%d pilots \xC2\xB7 %s",
+                          r.host.substr(0, 20).c_str(), r.players, r.maxPlayers, ageLabel(r.created).c_str());
+            textMid(sub, rightX + 20, yy, 12, 255, 255, 255, 153, 0, false, false);
           }
-          ry += 20;
-          char sub[128];
-          std::snprintf(sub, sizeof(sub), "%s \xC2\xB7 %d/%d pilots \xC2\xB7 %s",
-                        r.host.substr(0, 20).c_str(), r.players, r.maxPlayers, ageLabel(r.created).c_str());
-          textMid(sub, rightX + 20, ry, 12, 255, 255, 255, 153, 0, false, false);
-          ry += 24;
           ++shown;
+        }
+        p.clearClip();
+        if (lobbyMaxScroll_ > 0) {
+          const float sx = rightX + rightW - 6.0f;
+          p.fillRect(sx, listTop, 3, listH, 255, 255, 255, 30);
+          const float frac = listH / static_cast<float>(listH + lobbyMaxScroll_);
+          const float knobH = std::max(24.0f, listH * frac);
+          const float knobY = listTop + (listH - knobH) *
+              (static_cast<float>(lobbyScroll_) / static_cast<float>(lobbyMaxScroll_));
+          p.fillRect(sx, knobY, 3, knobH, 255, 255, 255, 90);
         }
       }
       break;
@@ -6856,6 +6935,14 @@ void EngineHost::paintMenu() {
       p.strokeRect(leftX, colY + 58, leftW, 360, accent[0], accent[1], accent[2], 55);
       textMid("PLAYERS  " + std::to_string(mpPlayers_.size()) + "/" + std::to_string(mpMaxPlayers_),
               leftX + 14, colY + 78, 13, 255, 255, 255, 220, 0, false, true);
+      // Host + ADD BOT stays fixed in the panel header (Web roomui: reachable
+      // even when the roster scrolls).
+      if (mpHost_) {
+        p.fillRect(leftX + leftW - 104, colY + 64, 90, 22, 10, 18, 24, 190);
+        p.strokeRect(leftX + leftW - 104, colY + 64, 90, 22, accent[0], accent[1], accent[2], 110);
+        textMid("+ ADD BOT", leftX + leftW - 59, colY + 75, 10, accent[0], accent[1], accent[2], 240, 1, false, true);
+        addRegion("room-bot-add", leftX + leftW - 104, colY + 64, 90, 22);
+      }
       std::vector<std::string> roomTeamsPresent;
       for (const auto& pl : mpPlayers_) {
         const std::string t = pl.team.empty() ? "team1" : pl.team;
@@ -6893,101 +6980,147 @@ void EngineHost::paintMenu() {
           chip("room-filter:" + t, teamNameOf(t), c, mpRosterFilter_ == t);
         }
       }
-      float py = colY + 98;
+      // Roster viewport (players then bots then empty slots), clipped and
+      // scrollable like Web RoomUi.paintPlayers.
+      const float viewTop = colY + 94.0f;
+      const float viewBottom = colY + 404.0f;
+      const float viewH = viewBottom - viewTop;
+      roomRosterX_ = leftX + 4.0f;
+      roomRosterY_ = viewTop;
+      roomRosterW_ = leftW - 8.0f;
+      roomRosterH_ = viewH;
+      std::vector<size_t> visPlayers, visBots;
+      for (size_t i = 0; i < mpPlayers_.size(); ++i) {
+        const std::string pt = mpPlayers_[i].team.empty() ? "team1" : mpPlayers_[i].team;
+        if (mpRosterFilter_.empty() || pt == mpRosterFilter_) visPlayers.push_back(i);
+      }
+      for (size_t i = 0; i < mpBots_.size(); ++i) {
+        const std::string bt = mpBots_[i].team.empty() ? "team1" : mpBots_[i].team;
+        if (mpRosterFilter_.empty() || bt == mpRosterFilter_) visBots.push_back(i);
+      }
+      const bool showBotsSection = (!mpBots_.empty() && !visBots.empty()) || mpHost_;
+      const int emptySlots = mpRosterFilter_.empty()
+          ? std::max(0, std::min(6, mpMaxPlayers_ - static_cast<int>(mpPlayers_.size()))) : 0;
+      const float emptyRowH = 28.0f;
+      int totalRosterH = 14 + static_cast<int>(visPlayers.size()) * 38;
+      if (!mpPlayers_.empty() && visPlayers.empty()) totalRosterH += 22;
+      if (mpPlayers_.empty()) totalRosterH += 24;
+      if (showBotsSection) totalRosterH += 20 + static_cast<int>(visBots.size()) * 20;
+      totalRosterH += static_cast<int>(emptySlots * emptyRowH);
+      roomRosterMaxScroll_ = std::max(0, totalRosterH - static_cast<int>(viewH));
+      roomRosterScroll_ = std::max(0, std::min(roomRosterScroll_, roomRosterMaxScroll_));
+      p.setClip(roomRosterX_, roomRosterY_, roomRosterW_, roomRosterH_);
+      float py = viewTop + 14.0f - static_cast<float>(roomRosterScroll_);
       if (mpPlayers_.empty()) {
-        textMid(mpError_.empty() ? "connecting to room\xE2\x80\xA6" : "no roster",
-                leftX + 14, py + 6, 13, 255, 255, 255, 150, 0, false, false);
+        if (py + 24 > viewTop && py < viewBottom) {
+          textMid(mpError_.empty() ? "connecting to room\xE2\x80\xA6" : "no roster",
+                  leftX + 14, py + 6, 13, 255, 255, 255, 150, 0, false, false);
+        }
         py += 24;
       }
-      int shownPlayers = 0;
-      for (size_t i = 0; i < mpPlayers_.size(); ++i) {
+      for (size_t vi = 0; vi < visPlayers.size(); ++vi) {
+        const size_t i = visPlayers[vi];
         const auto& pl = mpPlayers_[i];
-        const std::string pteam = pl.team.empty() ? "team1" : pl.team;
-        if (!mpRosterFilter_.empty() && pteam != mpRosterFilter_) continue;
-        if (shownPlayers++ >= 8) break;
-        const bool me = static_cast<int>(i) == mpMeIndex_;
-        if (me) {
-          p.fillRect(leftX + 6, py - 14, leftW - 12, 34, accent[0], accent[1], accent[2], 26);
-          p.strokeRect(leftX + 6, py - 14, leftW - 12, 34, accent[0], accent[1], accent[2], 90);
-        }
-        std::string nm = pl.name.substr(0, 16);
-        if (pl.host) nm += "  [HOST]";
-        if (pl.mic) nm += "  [MIC]";
-        if (pl.betAccepted && mpBetAmount_ > 0) nm += "  [BET]";
-        textMid(nm, leftX + 16, py, 14, 255, 255, 255, me ? 255 : 220, 0, false, true);
-        std::string teamLabel = pl.team.empty() ? "auto" : pl.team;
-        const bool canPickTeam = mpHost_ || me;
-        const float chipX = leftX + leftW - (mpHost_ && !pl.host ? 166.0f : 116.0f);
-        if (canPickTeam) {
-          p.fillRect(chipX, py - 12, 104, 24, 10, 14, 22, 210);
-          p.strokeRect(chipX, py - 12, 104, 24, accent[0], accent[1], accent[2], 130);
-          textMid(teamLabel + "  \xE2\x96\xBE", chipX + 52, py, 12, accent[0], accent[1], accent[2], 255, 1, false, true);
-          addRegion("room-team:" + std::to_string(i), chipX, py - 12, 104, 24);
-        } else {
-          textMid(teamLabel, leftX + leftW - 14, py, 12, 255, 255, 255, 170, 2, false, false);
-        }
-        if (mpHost_ && !pl.host) {
-          const float kx = leftX + leftW - 58;
-          p.fillRect(kx, py - 12, 46, 24, 64, 18, 18, 140);
-          p.strokeRect(kx, py - 12, 46, 24, 255, 122, 82, 150);
-          textMid("KICK", kx + 23, py, 10, 255, 176, 160, 255, 1, false, true);
-          addRegion("room-kick:" + std::to_string(i), kx, py - 12, 46, 24);
+        const bool visible = py + 38 > viewTop && py < viewBottom;
+        const bool fullyVisible = py >= viewTop && py + 38 <= viewBottom;
+        if (visible) {
+          const bool me = static_cast<int>(i) == mpMeIndex_;
+          if (me) {
+            p.fillRect(leftX + 6, py - 14, leftW - 12, 34, accent[0], accent[1], accent[2], 26);
+            p.strokeRect(leftX + 6, py - 14, leftW - 12, 34, accent[0], accent[1], accent[2], 90);
+          }
+          std::string nm = pl.name.substr(0, 16);
+          if (pl.host) nm += "  [HOST]";
+          if (pl.mic) nm += "  [MIC]";
+          if (pl.betAccepted && mpBetAmount_ > 0) nm += "  [BET]";
+          textMid(nm, leftX + 16, py, 14, 255, 255, 255, me ? 255 : 220, 0, false, true);
+          std::string teamLabel = pl.team.empty() ? "auto" : pl.team;
+          const bool canPickTeam = mpHost_ || me;
+          const float chipX = leftX + leftW - (mpHost_ && !pl.host ? 166.0f : 116.0f);
+          if (canPickTeam) {
+            p.fillRect(chipX, py - 12, 104, 24, 10, 14, 22, 210);
+            p.strokeRect(chipX, py - 12, 104, 24, accent[0], accent[1], accent[2], 130);
+            textMid(teamLabel + "  \xE2\x96\xBE", chipX + 52, py, 12, accent[0], accent[1], accent[2], 255, 1, false, true);
+            if (fullyVisible) addRegion("room-team:" + std::to_string(i), chipX, py - 12, 104, 24);
+          } else {
+            textMid(teamLabel, leftX + leftW - 14, py, 12, 255, 255, 255, 170, 2, false, false);
+          }
+          if (mpHost_ && !pl.host) {
+            const float kx = leftX + leftW - 58;
+            p.fillRect(kx, py - 12, 46, 24, 64, 18, 18, 140);
+            p.strokeRect(kx, py - 12, 46, 24, 255, 122, 82, 150);
+            textMid("KICK", kx + 23, py, 10, 255, 176, 160, 255, 1, false, true);
+            if (fullyVisible) addRegion("room-kick:" + std::to_string(i), kx, py - 12, 46, 24);
+          }
         }
         py += 38;
       }
-      if (shownPlayers == 0 && !mpPlayers_.empty()) {
-        textMid("no pilots on this team", leftX + 16, py, 12, 255, 255, 255, 130, 0, false, false);
+      if (!mpPlayers_.empty() && visPlayers.empty()) {
+        if (py + 22 > viewTop && py < viewBottom)
+          textMid("no pilots on this team", leftX + 16, py, 12, 255, 255, 255, 130, 0, false, false);
         py += 22;
       }
-      // Bots list (host edits the same roster the match applies on PLAY).
-      bool anyBotMatch = false;
-      for (const auto& b : mpBots_) {
-        const std::string bt = b.team.empty() ? "team1" : b.team;
-        if (mpRosterFilter_.empty() || bt == mpRosterFilter_) { anyBotMatch = true; break; }
-      }
-      if ((!mpBots_.empty() && anyBotMatch) || mpHost_) {
+      // Bots (host edits the same roster the match applies on PLAY).
+      if (showBotsSection) {
         py += 2;
-        textMid("BOTS", leftX + 14, py + 4, 11, 255, 255, 255, 150, 0, false, true);
-        if (mpHost_) {
-          p.fillRect(leftX + leftW - 104, py - 7, 90, 22, 10, 18, 24, 190);
-          p.strokeRect(leftX + leftW - 104, py - 7, 90, 22, accent[0], accent[1], accent[2], 110);
-          textMid("+ ADD BOT", leftX + leftW - 59, py + 4, 10, accent[0], accent[1], accent[2], 240, 1, false, true);
-          addRegion("room-bot-add", leftX + leftW - 104, py - 7, 90, 22);
-        }
+        if (py + 18 > viewTop && py < viewBottom)
+          textMid("BOTS", leftX + 14, py + 4, 11, 255, 255, 255, 150, 0, false, true);
         py += 18;
-        int shownBots = 0;
-        for (size_t i = 0; i < mpBots_.size() && py < colY + 398; ++i) {
+        for (size_t bi = 0; bi < visBots.size(); ++bi) {
+          const size_t i = visBots[bi];
           const auto& bot = mpBots_[i];
-          const std::string bteam = bot.team.empty() ? "team1" : bot.team;
-          if (!mpRosterFilter_.empty() && bteam != mpRosterFilter_) continue;
-          if (shownBots++ >= 7) break;
-          const std::string aiLabel = botAiLabelFor(bot.ai.c_str());
-          textMid(bot.name.substr(0, 12), leftX + 18, py, 11, 255, 255, 255, 190, 0, false, true);
-          if (mpHost_) {
-            const float teamX = leftX + 108, aiX = leftX + 190, aiW = leftW - 190 - 76;
-            p.fillRect(teamX, py - 9, 76, 18, 10, 14, 22, 190);
-            p.strokeRect(teamX, py - 9, 76, 18, accent[0], accent[1], accent[2], 90);
-            textMid(bot.team.empty() ? "team1" : bot.team, teamX + 38, py, 10, accent[0], accent[1], accent[2], 230, 1, false, true);
-            addRegion("room-bot-team:" + std::to_string(i), teamX, py - 9, 76, 18);
-            p.fillRect(aiX, py - 9, aiW, 18, 10, 14, 22, 190);
-            p.strokeRect(aiX, py - 9, aiW, 18, accent[0], accent[1], accent[2], 90);
-            textMid(aiLabel.substr(0, 18), aiX + aiW * 0.5f, py, 10, accent[0], accent[1], accent[2], 230, 1, false, true);
-            addRegion("room-bot-ai:" + std::to_string(i), aiX, py - 9, aiW, 18);
-            const float rx = leftX + leftW - 34;
-            p.fillRect(rx, py - 9, 24, 18, 64, 18, 18, 150);
-            p.strokeRect(rx, py - 9, 24, 18, 255, 122, 82, 140);
-            textMid("\xC3\x97", rx + 12, py, 11, 255, 176, 160, 255, 1, false, true);
-            addRegion("room-bot-remove:" + std::to_string(i), rx, py - 9, 24, 18);
-          } else {
-            char line[128];
-            std::snprintf(line, sizeof(line), "\xC2\xB7 %s \xC2\xB7 %s",
-                          bot.team.empty() ? "team1" : bot.team.c_str(),
-                          aiLabel.empty() ? "Skirmisher" : aiLabel.c_str());
-            textMid(line, leftX + 106, py, 11, 255, 255, 255, 160, 0, false, false);
+          const bool visible = py + 20 > viewTop && py < viewBottom;
+          const bool fullyVisible = py >= viewTop && py + 20 <= viewBottom;
+          if (visible) {
+            const std::string aiLabel = botAiLabelFor(bot.ai.c_str());
+            textMid(bot.name.substr(0, 12), leftX + 18, py, 11, 255, 255, 255, 190, 0, false, true);
+            if (mpHost_) {
+              const float teamX = leftX + 108, aiX = leftX + 190, aiW = leftW - 190 - 76;
+              p.fillRect(teamX, py - 9, 76, 18, 10, 14, 22, 190);
+              p.strokeRect(teamX, py - 9, 76, 18, accent[0], accent[1], accent[2], 90);
+              textMid(bot.team.empty() ? "team1" : bot.team, teamX + 38, py, 10, accent[0], accent[1], accent[2], 230, 1, false, true);
+              if (fullyVisible) addRegion("room-bot-team:" + std::to_string(i), teamX, py - 9, 76, 18);
+              p.fillRect(aiX, py - 9, aiW, 18, 10, 14, 22, 190);
+              p.strokeRect(aiX, py - 9, aiW, 18, accent[0], accent[1], accent[2], 90);
+              textMid(aiLabel.substr(0, 18), aiX + aiW * 0.5f, py, 10, accent[0], accent[1], accent[2], 230, 1, false, true);
+              if (fullyVisible) addRegion("room-bot-ai:" + std::to_string(i), aiX, py - 9, aiW, 18);
+              const float rx = leftX + leftW - 34;
+              p.fillRect(rx, py - 9, 24, 18, 64, 18, 18, 150);
+              p.strokeRect(rx, py - 9, 24, 18, 255, 122, 82, 140);
+              textMid("\xC3\x97", rx + 12, py, 11, 255, 176, 160, 255, 1, false, true);
+              if (fullyVisible) addRegion("room-bot-remove:" + std::to_string(i), rx, py - 9, 24, 18);
+            } else {
+              char line[128];
+              std::snprintf(line, sizeof(line), "\xC2\xB7 %s \xC2\xB7 %s",
+                            bot.team.empty() ? "team1" : bot.team.c_str(),
+                            aiLabel.empty() ? "Skirmisher" : aiLabel.c_str());
+              textMid(line, leftX + 106, py, 11, 255, 255, 255, 160, 0, false, false);
+            }
           }
           py += 20;
         }
       }
+      for (int e = 0; e < emptySlots; ++e) {
+        if (py + emptyRowH > viewTop && py < viewBottom)
+          textMid("waiting for a pilot\xE2\x80\xA6", leftX + 22, py + 4, 12, 255, 255, 255, 60, 0, false, false);
+        py += emptyRowH;
+      }
+      p.clearClip();
+      if (roomRosterMaxScroll_ > 0) {
+        const float sx = leftX + leftW - 8.0f;
+        p.fillRect(sx, viewTop, 3, viewH, 255, 255, 255, 30);
+        const float frac = viewH / static_cast<float>(viewH + roomRosterMaxScroll_);
+        const float knobH = std::max(22.0f, viewH * frac);
+        const float knobY = viewTop + (viewH - knobH) *
+            (static_cast<float>(roomRosterScroll_) / static_cast<float>(roomRosterMaxScroll_));
+        p.fillRect(sx, knobY, 3, knobH, 255, 255, 255, 90);
+      }
+      textMid(mpHost_
+                  ? (roomRosterMaxScroll_ > 0
+                         ? "AI/team pickers + \xC3\x97 manage the roster; scroll for more"
+                         : "AI/team pickers + \xC3\x97 manage the roster")
+                  : "your team can be changed on your own row",
+              leftX + 14, colY + 410, 11, 255, 255, 255, 115, 0, false, false);
       // Bet control.
       {
         const float by = colY + colH - 68;
@@ -7010,10 +7143,14 @@ void EngineHost::paintMenu() {
       p.fillRect(rightX, colY + 58, rightW, 520, 8, 13, 22, 150);
       p.strokeRect(rightX, colY + 58, rightW, 520, accent[0], accent[1], accent[2], 55);
       textMid("CHAT", rightX + 14, colY + 78, 13, 255, 255, 255, 220, 0, false, true);
-      float cy = colY + 100;
-      int shownLines = 0;
-      const int maxLines = 24;
-      // Build wrapped lines from the tail so recent chat stays visible.
+      const float logTop = colY + 96.0f;
+      const float logBottom = colY + 558.0f;
+      roomChatX_ = rightX + 8.0f;
+      roomChatY_ = logTop;
+      roomChatW_ = rightW - 16.0f;
+      roomChatH_ = logBottom - logTop;
+      // Build wrapped lines from the history, then show the tail that fits;
+      // dragging down scrolls back through older messages like Web RoomUi.
       std::vector<std::pair<std::string, bool>> lines;
       for (const auto& c : mpChat_) {
         std::string full = c.system ? c.text : (c.from + ": " + c.text);
@@ -7026,14 +7163,31 @@ void EngineHost::paintMenu() {
         if (!cur.empty()) lines.push_back({cur, c.system});
         if (lines.size() > 200) lines.erase(lines.begin(), lines.begin() + (lines.size() - 200));
       }
-      const int first = std::max(0, static_cast<int>(lines.size()) - maxLines);
-      for (int i = first; i < static_cast<int>(lines.size()) && shownLines < maxLines; ++i, ++shownLines) {
+      const float lineH = 18.0f;
+      const int fits = std::max(1, static_cast<int>((roomChatH_ - 8.0f) / lineH));
+      const int totalLines = static_cast<int>(lines.size());
+      roomChatMaxScroll_ = std::max(0, totalLines - fits);
+      roomChatScroll_ = std::max(0, std::min(roomChatScroll_, roomChatMaxScroll_));
+      const int first = std::max(0, totalLines - fits - roomChatScroll_);
+      p.setClip(roomChatX_, roomChatY_, roomChatW_, roomChatH_);
+      float cy = logTop + 6.0f;
+      for (int i = first; i < std::min(totalLines, first + fits); ++i) {
         const auto& ln = lines[static_cast<size_t>(i)];
         textMid(ln.first, rightX + 16, cy, 12, 255, 255, 255, ln.second ? uint8_t(120) : uint8_t(225), 0, false, !ln.second);
-        cy += 18;
+        cy += lineH;
       }
       if (lines.empty()) {
-        textMid("room chat is shared with every pilot", rightX + 16, cy, 12, 255, 255, 255, 120, 0, false, false);
+        textMid("room chat is shared with every pilot", rightX + 16, logTop + 6, 12, 255, 255, 255, 120, 0, false, false);
+      }
+      p.clearClip();
+      if (roomChatMaxScroll_ > 0) {
+        const float sx = rightX + rightW - 8.0f;
+        p.fillRect(sx, logTop, 3, roomChatH_, 255, 255, 255, 35);
+        const float frac = static_cast<float>(fits) / static_cast<float>(totalLines);
+        const float knobH = std::max(22.0f, roomChatH_ * frac);
+        const float t = 1.0f - static_cast<float>(roomChatScroll_) / static_cast<float>(roomChatMaxScroll_);
+        const float knobY = logTop + (roomChatH_ - knobH) * t;
+        p.fillRect(sx, knobY, 3, knobH, 255, 255, 255, 95);
       }
       // Chat send + mic controls.
       {

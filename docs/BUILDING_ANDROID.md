@@ -252,14 +252,16 @@ menus/HUD remain part of the engine rendering.
     guest joining browser open/password room and a dedicated `ie-server`
     WebRTC room, following PLAY to NetGame Scene/HUD; Chrome host PLAY →
     Android guest, host peer close mid-match → guest reconnect reattached the
-    same slot/ship and resumed). Emulator host→browser
+    same slot/ship and resumed; room roster/chat and a 14-room lobby list
+    scrolled by touch drag with clipped viewports/scrollbars, and the AS9 bot AI
+    picker updated that exact row). Emulator host→browser
     testing used a local coturn relay via the `iceServers` preference because
     of emulator NAT. The public room list has a persisted 1/3/6/12/24 h age
     filter and shows room ages.
 - Launcher icon: adaptive + legacy mipmaps generated from the shared ship
   artwork (`res/mipmap-*/ic_launcher*`, `mipmap-anydpi-v26/*.xml`,
   `@color/ic_launcher_background`); manifest sets `android:icon` and
-  `android:roundIcon`. Version 1.1.14 (versionCode 19).
+  `android:roundIcon`. Version 1.1.15 (versionCode 20).
 
 ## Current limitations / untested configurations
 

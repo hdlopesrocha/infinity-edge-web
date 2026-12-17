@@ -391,6 +391,13 @@ class EngineHost {
   int briefingMaxScroll_ = 0;
   int pointerStartScroll_ = 0;
   bool pointerDragged_ = false;
+  int scrollDragTarget_ = 0;  // 1 briefing, 2 room roster, 3 room chat, 4 lobby list
+  int roomRosterScroll_ = 0, roomRosterMaxScroll_ = 0;
+  int roomChatScroll_ = 0, roomChatMaxScroll_ = 0;
+  int lobbyScroll_ = 0, lobbyMaxScroll_ = 0;
+  float roomRosterX_ = 0, roomRosterY_ = 0, roomRosterW_ = 0, roomRosterH_ = 0;
+  float roomChatX_ = 0, roomChatY_ = 0, roomChatW_ = 0, roomChatH_ = 0;
+  float lobbyListX_ = 0, lobbyListY_ = 0, lobbyListW_ = 0, lobbyListH_ = 0;
   std::string trackDiff_ = "easy";
   bool teamsMode_ = true;
   std::string messageTitle_;
