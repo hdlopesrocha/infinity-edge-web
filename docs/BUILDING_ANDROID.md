@@ -250,28 +250,30 @@ menus/HUD remain part of the engine rendering.
     bet 50 accept, bot add, MIC state, PLAY match streaming + guest thrust
     SPD 64, host Back→Return keeping the Chrome guest and chat alive; Android
     guest joining browser open/password room and a dedicated `ie-server`
-    WebRTC room, following PLAY to NetGame Scene/HUD). Emulator host→browser
+    WebRTC room, following PLAY to NetGame Scene/HUD; Chrome host PLAY →
+    Android guest, host peer close mid-match → guest reconnect reattached the
+    same slot/ship and resumed). Emulator host→browser
     testing used a local coturn relay via the `iceServers` preference because
     of emulator NAT. The public room list has a persisted 1/3/6/12/24 h age
     filter and shows room ages.
 - Launcher icon: adaptive + legacy mipmaps generated from the shared ship
   artwork (`res/mipmap-*/ic_launcher*`, `mipmap-anydpi-v26/*.xml`,
   `@color/ic_launcher_background`); manifest sets `android:icon` and
-  `android:roundIcon`. Version 1.1.13 (versionCode 18).
+  `android:roundIcon`. Version 1.1.14 (versionCode 19).
 
 ## Current limitations / untested configurations
 
 - Validated on Android 15 x86_64 emulator with SwiftShader Vulkan only; no
   physical arm64 device test was run in this environment.
 - Native post chain runs single-buffered (`kFramesInFlight=1`) to keep shared
-  offscreen targets race-free; double-buffered post targets, separate
-  sharp-ships overlay after zoom blur, and GPU timestamp instrumentation are
-  future optimizations. SwiftShader multi-pass emulator FPS is ~10-14 at
+  offscreen targets race-free; double-buffered post targets, a separate
+  sharp-ships overlay after zoom blur, and per-pass GPU timing are future
+  optimizations. SwiftShader multi-pass emulator FPS is ~10-14 at
   1280x640 (hardware GPU measurement pending).
 - Multiplayer: WebRTC host/guest and direct `ie-server` join work. Mid-match
-  host pause/reconnect/drop was verified with a headless Chrome guest; the
-  native-guest reconnect path is implemented but not independently exercised
-  end-to-end. Known
+  host pause/reconnect/drop was verified in both directions (headless Chrome
+  guest with Android host; Android guest with headless Chrome host, including
+  re-delivered-offer reconnect and same-slot reattach). Known
   gaps: host back-to-lobby keeps the room/peers alive in-process (lobby
   `RETURN TO ROOM`, verified with a Chrome guest) but not across app restarts;
   audible voice playback/capture and physical-device LAN

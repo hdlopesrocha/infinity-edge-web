@@ -555,12 +555,20 @@ class MpClient(
 
     private fun handleSignalEvent(g: Int, evt: NostrCrypto.Event) {
         if (g != generation) return
-        if (!seenEvent(evt.id)) return
         if (!NostrCrypto.verifyEvent(evt)) return
         val r = room ?: return
-        if (hostMode) { handleHostSignalEvent(g, evt, r); return }
+        if (hostMode) {
+            if (!seenEvent(evt.id)) return
+            handleHostSignalEvent(g, evt, r)
+            return
+        }
         if (evt.pubkey != r.hostPubkey) return
         if (evt.kind == KIND_OFFER) {
+            // Host offers are idempotent advertisements for one free slot. Do
+            // not add them to the global seen-event set: on a mid-match
+            // reconnect the subscription re-delivers the still-open offers,
+            // and treating them as already seen stalled the reconnect until
+            // the host happened to publish a new slot. Dedupe by offerId.
             if (serverFlow) return
             val coord = MpCrypto.roomCoordinate(r.hostPubkey, r.id)
             if (evt.tagValue("a") != coord) return
@@ -579,6 +587,7 @@ class MpClient(
             tryAnswerOffer(g, msg)
             return
         }
+        if (!seenEvent(evt.id)) return
         if (evt.kind != KIND_SIGNAL) return
         val msg = try { JsonParser.parseString(evt.content).asJsonObject } catch (_: Exception) { return }
         if (msg.get("v")?.takeIf { it.isJsonPrimitive }?.asInt != MP_PROTOCOL) return
@@ -789,8 +798,12 @@ class MpClient(
                 "closed" -> if (sessionActive && g == generation) onChannelClosed(g)
                 "state" -> {
                     val st = evt.get("state")?.takeIf { it.isJsonPrimitive }?.asString ?: ""
-                    if (st == "failed") fail(g, "connection failed")
-                    else if (st == "closed" && sessionActive && g == generation) onChannelClosed(g)
+                    // A failed/closed transport takes the same path as a
+                    // closed channel: mid-match guests keep the room session
+                    // and let EngineHost reconnect instead of failing out.
+                    if ((st == "failed" || st == "closed") && sessionActive && g == generation) {
+                        onChannelClosed(g)
+                    }
                 }
                 "error" -> log("rtc: " + (evt.get("message")?.takeIf { it.isJsonPrimitive }?.asString ?: ""))
             }

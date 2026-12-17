@@ -455,8 +455,9 @@ verified. Host back-to-lobby keeps the room and peer links alive for
 link loss pauses the host simulation with the Web-style waiting overlay,
 reconnecting guests reattach to their suspended ship/slot, and the host can
 drop missing guests to resume; \code{reconnectMatch}-equivalent native-guest
-rejoin is implemented, with the host side verified against a headless Chrome
-guest. Party mode is a
+rejoin is verified in both directions (headless Chrome guest with Android
+host; Android emulator guest with headless Chrome host, including
+re-delivered-open-offer reconnect and same-slot reattach). Party mode is a
 C++ port of \code{party.ts} fed by an Android \code{Visualizer} FFT bridge
 (with synthetic fallback) and team colours apply live to match teams; Settings
 Clear All wipes options, scores, ghosts and the custom soundtrack. The HUD

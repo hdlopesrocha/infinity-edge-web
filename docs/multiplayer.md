@@ -334,7 +334,7 @@ simulation (it fails if the guest's HUD speed does not rise). Screenshots of
 the lobby and of the guest's match are written to `/tmp/opencode/shots`
 (override with `MP_E2E_SHOTS`).
 
-### Native Android parity (1.1.13)
+### Native Android parity (1.1.14)
 
 The Android app implements the same browser-room protocol natively with
 `MpClient.kt` + `MpCrypto.kt` + `MpProtocol.kt` and libdatachannel + mbedTLS
@@ -363,8 +363,13 @@ Verified on the Android emulator with a headless Chrome guest (transport close
 → `mp host: guest … disconnected (paused)` / overlay; Chrome `reconnectMatch()`
 → `mp host: guest … reconnected as ship 1`; drop button → `dropped 1 missing
 guest(s)` and resume). The native-guest reconnect path (`reconnectGuest` +
-`updateNet` rejoin) is implemented symmetrically but was not independently
-exercised end-to-end. Known differences: the local emulator host→browser
+`updateNet` rejoin) was also verified end-to-end against a headless Chrome
+host: closing the host peer mid-match froze the Web match, Android logged
+`mp: guest link lost during match` → `mp guest: reconnecting to room` →
+`mp reconnected in …` → `net: scene ready …`, the host reattached the same
+slot/ship, cleared `paused`, and streaming resumed. Host offers are deduped by
+`offerId` rather than the global seen-event set so re-delivered open offers
+are answerable on reconnect. Known differences: the local emulator host→browser
 validation used a coturn relay via the `iceServers` preference
 because of emulator NAT; audible voice and live bet payouts were not verified.
 
