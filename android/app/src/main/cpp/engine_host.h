@@ -58,6 +58,7 @@ class EngineHost {
   /** True while an Android text-input dialog is open; the native frame loop
    *  suspends GPU work so the UI thread / soft keyboard stay responsive. */
   bool promptOpen() const { return promptPending_; }
+  bool isStereoVr() const { return stereoVr(); }
   void pollDialogs() { pollPromptResult(); }
   void openBriefing(const std::string& levelKey);
   bool isPointOverUI(float x, float y) const;
@@ -182,6 +183,7 @@ class EngineHost {
   void loadScores();
   void saveScoreAndPublish();
   void updateVrCamera(RenderCamera* cam);
+  bool stereoVr() const { return vrEnabled_ && screen_ == UiScreen::Game; }
   void updateNet(float dtSeconds);
   bool startNetGame();
   void stopNetGame(bool sendLeave);

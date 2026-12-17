@@ -80,6 +80,12 @@ class VulkanRenderer {
 
   bool beginFrame();
   bool endFrame();
+  /** Stereo split-view (gyro VR fallback): after beginFrame/renderScene and
+   *  endStereoEye(0,false), beginStereoEye starts the second eye's sky pass in
+   *  the same command buffer; endStereoEye(1,true) composites the right half
+   *  and submits/presents once. */
+  bool beginStereoEye();
+  bool endStereoEye(int eye, bool lastEye);
   void drawSky(const std::string& modelName);
   void drawModel(const std::string& modelName, const DrawModelParams& params);
   void drawUnlitModel(const std::string& modelName, const std::string& texPath,
@@ -238,6 +244,8 @@ class VulkanRenderer {
   void recordDraw(PipelineInfo* pipe, VkDescriptorSet set, const Mesh* mesh, uint32_t vertexCount, bool indexed);
   void recordDrawArrays(PipelineInfo* pipe, VkDescriptorSet set, const Buffer& vb, VkDeviceSize offset,
                         uint32_t count);
+  bool beginSkyPass();
+  bool finishEyeComposite(float x, float y, float w, float h, bool firstEye, bool lastEye);
   void endActivePass();
   void ensureScenePass();
   void ensureBbPass();
@@ -274,11 +282,13 @@ class VulkanRenderer {
   std::vector<VkImage> swapImages_;
   std::vector<VkImageView> swapViews_;
   VkRenderPass renderPass_ = VK_NULL_HANDLE;
+  VkRenderPass renderPassLoad_ = VK_NULL_HANDLE;
   VkRenderPass skyPass_ = VK_NULL_HANDLE;
   VkRenderPass scenePass_ = VK_NULL_HANDLE;
   VkRenderPass bbPass_ = VK_NULL_HANDLE;
   VkRenderPass colorPass_ = VK_NULL_HANDLE;
   std::vector<VkFramebuffer> framebuffers_;
+  std::vector<VkFramebuffer> framebuffersLoad_;
   Target skyTarget_, sceneTarget_, bbTarget_;
   Target brightTarget_, blurATarget_, blurBTarget_;
   Target flareATarget_, flareBTarget_;

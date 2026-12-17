@@ -102,12 +102,15 @@ adb shell settings put secure immersive_mode_confirmations confirmed
   (edge-latched so a short press is not lost), D-pad fallback. Injected
   gamepad `BUTTON_START` pause/resume was verified on the emulator; analog
   axes need a physical controller to exercise end to end.
-- Gyro/VR: tap the VR goggles in the menu/game chrome to toggle. The camera
-  applies the orientation-sensor delta from the last calibration tap (prefers
-  `TYPE_ORIENTATION` degrees, falls back to rotation-vector sensors); with no
-  sensor data, drag the upper scene strip to look and tap the scene to
-  re-centre. This is single-view gyro look; Web stereo split-view/WebXR is not
-  ported yet.
+- Gyro/VR: tap the VR goggles in the menu/game chrome to toggle. In a live
+  match the renderer switches to stereo split-view (two eye cameras offset
+  ±0.25 world units along the camera right axis, composited side by side with
+  per-eye HUD texture and duplicated touch/chrome hit mapping); paused/menus
+  remain flat full-screen. The camera applies the orientation-sensor delta
+  from the last calibration tap (prefers `TYPE_ORIENTATION` degrees, falls
+  back to rotation-vector sensors); with no sensor data, drag the upper scene
+  strip to look and tap the scene to re-centre. WebXR/OpenXR headset sessions
+  are not ported.
 - Pause action column: `resume`, `settings` (opens Settings over the frozen
   match and reverts unsaved changes on back; Save persists to
   `<internalDataDir>/ie_settings.txt`) and `leave match` (returns to that
@@ -187,7 +190,7 @@ menus/HUD remain part of the engine rendering.
 - Launcher icon: adaptive + legacy mipmaps generated from the shared ship
   artwork (`res/mipmap-*/ic_launcher*`, `mipmap-anydpi-v26/*.xml`,
   `@color/ic_launcher_background`); manifest sets `android:icon` and
-  `android:roundIcon`. Version 1.1.1 (versionCode 6).
+  `android:roundIcon`. Version 1.1.2 (versionCode 7).
 
 ## Current limitations / untested configurations
 
@@ -212,8 +215,9 @@ menus/HUD remain part of the engine rendering.
   `pay_invoice` and shop LNURL-pay purchase are implemented but not tested
   against live services; without `VITE_IE_SHOP_LUD16` the shop is read-only.
 - Gamepad analog axes and physical controller behavior are untested on
-  hardware; VR is single-view gyro look (no stereo split view, WebXR/OpenXR or
-  VR world-space menu plane); no configurable touch layout yet.
+  hardware; VR stereo split-view + gyro look + per-eye HUD/touch are verified
+  on the emulator, but WebXR/OpenXR headset sessions and a VR world-space menu
+  plane are not ported; no configurable touch layout yet.
 - High-score rows are saved locally and briefings show local best runs, and
   winning runs attempt NIP-78 profile publication; Time Trial ghost loading and
   rendering were verified with a generated `TT_E_01.ghs`, but ghost save on a

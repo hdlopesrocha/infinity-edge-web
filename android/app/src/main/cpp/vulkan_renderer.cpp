@@ -531,6 +531,44 @@ bool VulkanRenderer::createRenderPass() {
     rci.pDependencies = deps;
     if (vkCreateRenderPass(device_, &rci, nullptr, &renderPass_) != VK_SUCCESS) return false;
   }
+  // Same swapchain pass with LOAD_OP_LOAD so the second stereo eye can draw
+  // into the right half without clearing the first eye's left half.
+  {
+    VkAttachmentDescription atts[2]{};
+    atts[0].format = swapFormat_;
+    atts[0].samples = VK_SAMPLE_COUNT_1_BIT;
+    atts[0].loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+    atts[0].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    atts[0].stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+    atts[0].stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+    atts[0].initialLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+    atts[0].finalLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+    atts[1].format = depthFormat_;
+    atts[1].samples = VK_SAMPLE_COUNT_1_BIT;
+    atts[1].loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+    atts[1].storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+    atts[1].stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+    atts[1].stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+    atts[1].initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    atts[1].finalLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+    VkAttachmentReference colorRef{0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
+    VkAttachmentReference depthRef{1, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL};
+    VkSubpassDescription sub{};
+    sub.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
+    sub.colorAttachmentCount = 1;
+    sub.pColorAttachments = &colorRef;
+    sub.pDepthStencilAttachment = &depthRef;
+    VkSubpassDependency deps[2];
+    fillPassDeps(deps);
+    VkRenderPassCreateInfo rci{VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO};
+    rci.attachmentCount = 2;
+    rci.pAttachments = atts;
+    rci.subpassCount = 1;
+    rci.pSubpasses = &sub;
+    rci.dependencyCount = 2;
+    rci.pDependencies = deps;
+    if (vkCreateRenderPass(device_, &rci, nullptr, &renderPassLoad_) != VK_SUCCESS) return false;
+  }
   // Offscreen colour-only pass (sky, blur, bright, focus scene, post targets).
   auto makeColorPass = [&](VkRenderPass* out, bool withDepth, bool loadDepth, VkImageLayout initColor,
                            VkImageLayout finalColor, VkImageLayout initDepth, VkImageLayout finalDepth,
@@ -596,6 +634,7 @@ bool VulkanRenderer::createRenderPass() {
 
 bool VulkanRenderer::createFramebuffers() {
   framebuffers_.resize(swapViews_.size());
+  framebuffersLoad_.resize(swapViews_.size());
   for (size_t i = 0; i < swapViews_.size(); ++i) {
     VkImageView views[2] = {swapViews_[i], depthView_};
     VkFramebufferCreateInfo fci{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
@@ -606,6 +645,8 @@ bool VulkanRenderer::createFramebuffers() {
     fci.height = extent_.height;
     fci.layers = 1;
     if (vkCreateFramebuffer(device_, &fci, nullptr, &framebuffers_[i]) != VK_SUCCESS) return false;
+    fci.renderPass = renderPassLoad_;
+    if (vkCreateFramebuffer(device_, &fci, nullptr, &framebuffersLoad_[i]) != VK_SUCCESS) return false;
   }
   std::string err;
   const uint32_t w = extent_.width, h = extent_.height;
@@ -1036,6 +1077,11 @@ bool VulkanRenderer::createPipelines(std::string* err) {
                       VK_CULL_MODE_NONE, VertexLayout::Pos2, renderPass_, err)) return false;
   if (!createPipeline("ui_quad", "ui_quad", blendOn, false, false, VK_CULL_MODE_NONE,
                       VertexLayout::Pos2, renderPass_, err)) return false;
+  // Load-op variants for the second eye of stereo split-view VR.
+  if (!createPipeline("post_composite_load", "post_composite", blendOff, false, false,
+                      VK_CULL_MODE_NONE, VertexLayout::Pos2, renderPassLoad_, err)) return false;
+  if (!createPipeline("ui_quad_load", "ui_quad", blendOn, false, false, VK_CULL_MODE_NONE,
+                      VertexLayout::Pos2, renderPassLoad_, err)) return false;
   return true;
 }
 
@@ -1112,6 +1158,8 @@ void VulkanRenderer::destroySwapchainResources() {
   frameActive_ = false;
   for (auto fb : framebuffers_) vkDestroyFramebuffer(device_, fb, nullptr);
   framebuffers_.clear();
+  for (auto fb : framebuffersLoad_) vkDestroyFramebuffer(device_, fb, nullptr);
+  framebuffersLoad_.clear();
   destroyTarget(&skyTarget_);
   destroyTarget(&sceneTarget_);
   destroyTarget(&bbTarget_);
@@ -1127,6 +1175,7 @@ void VulkanRenderer::destroySwapchainResources() {
     if (p) { vkDestroyRenderPass(device_, p, nullptr); p = VK_NULL_HANDLE; }
   };
   killPass(renderPass_);
+  killPass(renderPassLoad_);
   killPass(skyPass_);
   killPass(scenePass_);
   killPass(bbPass_);
@@ -2098,7 +2147,11 @@ bool VulkanRenderer::beginFrame() {
   stats_.triangles = 0;
 
   // Stage 1: sky target (colour only, never blurred).
-  if (!skyTarget_.fb) return false;
+  return beginSkyPass();
+}
+
+bool VulkanRenderer::beginSkyPass() {
+  if (!skyTarget_.fb || !frameActive_) return false;
   VkClearValue clear{};
   clear.color = {{0.0f, 0.0f, 0.0f, 1.0f}};
   VkRenderPassBeginInfo rp{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
@@ -2107,15 +2160,16 @@ bool VulkanRenderer::beginFrame() {
   rp.renderArea = {{0, 0}, extent_};
   rp.clearValueCount = 1;
   rp.pClearValues = &clear;
-  vkCmdBeginRenderPass(f.cmd, &rp, VK_SUBPASS_CONTENTS_INLINE);
+  vkCmdBeginRenderPass(cmd(), &rp, VK_SUBPASS_CONTENTS_INLINE);
   VkViewport vp{0.0f, 0.0f, static_cast<float>(extent_.width), static_cast<float>(extent_.height), 0.0f, 1.0f};
   VkRect2D sc{{0, 0}, extent_};
-  vkCmdSetViewport(f.cmd, 0, 1, &vp);
-  vkCmdSetScissor(f.cmd, 0, 1, &sc);
+  vkCmdSetViewport(cmd(), 0, 1, &vp);
+  vkCmdSetScissor(cmd(), 0, 1, &sc);
   activePass_ = ActivePass::Sky;
+  scenePassDone_ = false;
+  bbPassDone_ = false;
   return true;
 }
-
 bool VulkanRenderer::runPostPass(const std::string& pipelineKey, VkFramebuffer fb, uint32_t w, uint32_t h,
                                  const std::vector<Texture*>& textures,
                                  const std::function<void(uint8_t* block, const PipelineInfo* pipe)>& writeUbo) {
@@ -2753,6 +2807,26 @@ void VulkanRenderer::drawUiQuadRect(const std::string& textureKey, float x, floa
 
 bool VulkanRenderer::endFrame() {
   if (!frameActive_) return false;
+  return finishEyeComposite(0.0f, 0.0f, static_cast<float>(extent_.width), static_cast<float>(extent_.height), true, true);
+}
+
+bool VulkanRenderer::beginStereoEye() {
+  if (!frameActive_) return false;
+  if (activePass_ != ActivePass::None) return false;
+  return beginSkyPass();
+}
+
+bool VulkanRenderer::endStereoEye(int eye, bool lastEye) {
+  if (!frameActive_) return false;
+  const float fullW = static_cast<float>(extent_.width);
+  const float halfW = static_cast<float>((extent_.width + 1) / 2);
+  const float x = eye == 0 ? 0.0f : halfW;
+  const float w = eye == 0 ? halfW : fullW - halfW;
+  return finishEyeComposite(x, 0.0f, w, static_cast<float>(extent_.height), eye == 0, lastEye);
+}
+
+bool VulkanRenderer::finishEyeComposite(float vx, float vy, float vw, float vh, bool firstEye, bool lastEye) {
+  if (!frameActive_) return false;
   if (activePass_ == ActivePass::Sky || activePass_ == ActivePass::Scene || activePass_ == ActivePass::None) {
     ensureBbPass();
   }
@@ -2840,8 +2914,8 @@ bool VulkanRenderer::endFrame() {
                 });
   }
 
-  // Stage 6: composite 1+4+2+3+5 into the swapchain image.
-  auto cit = pipelines_.find("post_composite");
+  // Stage 6: composite 1+4+2+3+5 into the swapchain image (or eye viewport).
+  auto cit = pipelines_.find(firstEye ? "post_composite" : "post_composite_load");
   if (cit == pipelines_.end()) {
     frameActive_ = false;
     return false;
@@ -2913,21 +2987,22 @@ bool VulkanRenderer::endFrame() {
   clears[0].color = {{0.0f, 0.0f, 0.0f, 1.0f}};
   clears[1].depthStencil = {1.0f, 0};
   VkRenderPassBeginInfo rp{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
-  rp.renderPass = renderPass_;
-  rp.framebuffer = framebuffers_[imageIndex_];
+  rp.renderPass = firstEye ? renderPass_ : renderPassLoad_;
+  rp.framebuffer = firstEye ? framebuffers_[imageIndex_] : framebuffersLoad_[imageIndex_];
   rp.renderArea = {{0, 0}, extent_};
   rp.clearValueCount = 2;
   rp.pClearValues = clears;
   vkCmdBeginRenderPass(f.cmd, &rp, VK_SUBPASS_CONTENTS_INLINE);
-  VkViewport vp{0.0f, 0.0f, static_cast<float>(w), static_cast<float>(h), 0.0f, 1.0f};
-  VkRect2D sc{{0, 0}, extent_};
+  VkViewport vp{vx, vy, vw, vh, 0.0f, 1.0f};
+  VkRect2D sc{{static_cast<int32_t>(vx), static_cast<int32_t>(vy)},
+              {static_cast<uint32_t>(vw), static_cast<uint32_t>(vh)}};
   vkCmdSetViewport(f.cmd, 0, 1, &vp);
   vkCmdSetScissor(f.cmd, 0, 1, &sc);
   recordDrawArrays(comp, compSet, fullscreenVb_, 0, 3);
   // Live-game HUD: straight-alpha overlay drawn after the composite (Web
   // GameCanvas calls drawHudTo(null, ...) after renderer.endFrame()).
   if (!uiOverlayMode_) {
-    auto uit = pipelines_.find("ui_quad");
+    auto uit = pipelines_.find(firstEye ? "ui_quad" : "ui_quad_load");
     if (uit != pipelines_.end()) {
       PipelineInfo* uip = &uit->second;
       VkDescriptorSet uiSet = VK_NULL_HANDLE;
@@ -2938,6 +3013,12 @@ bool VulkanRenderer::endFrame() {
   }
   vkCmdEndRenderPass(f.cmd);
   activePass_ = ActivePass::None;
+  if (!lastEye) {
+    // Keep the command buffer and swapchain image open for the next eye.
+    scenePassDone_ = false;
+    bbPassDone_ = false;
+    return true;
+  }
 
   vkEndCommandBuffer(f.cmd);
   VkPipelineStageFlags waitStage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;

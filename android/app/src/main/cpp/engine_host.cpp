@@ -1520,9 +1520,18 @@ bool EngineHost::handleBack() {
 
 bool EngineHost::onPointerEvent(float x, float y, int phase) {
   if (screen_ == UiScreen::Game) {
-    const float logicalH = 1280.0f * screenH_ / screenW_;
-    const float sx = 1280.0f / screenW_, sy = logicalH / screenH_;
-    const float dx = x * sx, dy = y * sy;
+    float logicalH = 1280.0f * screenH_ / std::max(1.0f, screenW_);
+    float dx = 0.0f, dy = 0.0f;
+    if (stereoVr()) {
+      logicalH *= 2.0f;
+      const float ew = std::max(1.0f, screenW_ * 0.5f);
+      const float ex = x >= ew ? x - ew : x;
+      dx = clampf(ex, 0.0f, ew - 1.0f) * 1280.0f / ew;
+      dy = clampf(y, 0.0f, std::max(1.0f, screenH_ - 1.0f)) * logicalH / std::max(1.0f, screenH_);
+    } else {
+      dx = x * 1280.0f / std::max(1.0f, screenW_);
+      dy = y * logicalH / std::max(1.0f, screenH_);
+    }
     // Game chrome buttons: 40px tiles at top=56, right=8 (back, VR, fullscreen).
     const float size = 40.0f, gap = 6.0f, y0 = 56.0f;
     const float startX = 1280.0f - 8.0f - (size * 3 + gap * 2);
@@ -3265,7 +3274,7 @@ std::vector<float> EngineHost::projectToCanvas(const ie::Vec3& p, bool* behind) 
   if (behind) *behind = w <= 0.0001f;
   if (std::fabs(w) < 1e-5f) return {-99999.0f, -99999.0f};
   const float lw = 1280.0f;
-  const float lh = 1280.0f * screenH_ / std::max(1.0f, screenW_);
+  const float lh = 1280.0f * screenH_ / std::max(1.0f, screenW_) * (stereoVr() ? 2.0f : 1.0f);
   // Vulkan's projection already negates clip Y (NDC y=-1 is screen top), so
   // the top-left pixel coordinate is directly ndc*0.5+0.5 (the old 1-ndc
   // formula mirrored aim/markers/zoom centres vertically).
@@ -3290,6 +3299,11 @@ void EngineHost::render() {
                   static_cast<uint32_t>(std::max(1.0f, screenH_)));
     if (vrEnabled_) updateVrCamera(&cam);
   }
+  if (stereoVr()) {
+    // Per-eye aspect (half-width viewport) for the stereo fallback.
+    mat4PerspectiveVulkan(cam.proj, kPi / 4.0f,
+                          (screenW_ * 0.5f) / std::max(1.0f, screenH_), 0.1f, renderDistance_);
+  }
   lastCam_ = cam;
   renderer_.setCamera(cam, skyHsb_, 0.1f, renderDistance_);
   renderer_.setTime(gameTime_);
@@ -3308,7 +3322,7 @@ void EngineHost::render() {
                                        lastCam_.pos[1] + (sel->vel.y / speed) * 1000.0f,
                                        lastCam_.pos[2] + (sel->vel.z / speed) * 1000.0f);
       const auto zp = projectToCanvas(farPoint);
-      const float logicalH = 1280.0f * screenH_ / std::max(1.0f, screenW_);
+      const float logicalH = 1280.0f * screenH_ / std::max(1.0f, screenW_) * (stereoVr() ? 2.0f : 1.0f);
       ps.zoomCenterX = zp[0] / 1280.0f;
       ps.zoomCenterY = zp[1] / std::max(1.0f, logicalH);
     }
@@ -3318,6 +3332,35 @@ void EngineHost::render() {
   renderer_.setPostSettings(ps);
   renderer_.setUiOverlayMode(screen_ != UiScreen::Game);
   if (!renderer_.beginFrame()) return;
+  if (stereoVr()) {
+    // Stereo split-view VR (Web GameCanvas gyro fallback): two eye cameras
+    // ±0.25 world units along the camera right axis, composited side by side
+    // into the swapchain image in one frame, with per-eye HUD quads.
+    const ie::Vec3 basePos = ie::v3(cam.pos[0], cam.pos[1], cam.pos[2]);
+    const ie::Vec3 right = ie::vnormalize(ie::v3(cam.view[0], cam.view[4], cam.view[8]));
+    const ie::Vec3 fwd = ie::vnormalize(ie::v3(-cam.view[2], -cam.view[6], -cam.view[10]));
+    const ie::Vec3 up = ie::vnormalize(ie::v3(cam.view[1], cam.view[5], cam.view[9]));
+    for (int eye = 0; eye < 2; ++eye) {
+      if (eye == 1 && !renderer_.beginStereoEye()) break;
+      const float sign = eye == 0 ? -1.0f : 1.0f;
+      const ie::Vec3 ep = ie::vadd(basePos, ie::vscale(right, 0.25f * sign));
+      const ie::Vec3 ec = ie::vadd(ep, ie::vscale(fwd, 100.0f));
+      RenderCamera eyeCam = cam;
+      const float p[3] = {ep.x, ep.y, ep.z};
+      const float c[3] = {ec.x, ec.y, ec.z};
+      const float u[3] = {up.x, up.y, up.z};
+      mat4LookAt(eyeCam.view, p, c, u);
+      eyeCam.pos[0] = ep.x; eyeCam.pos[1] = ep.y; eyeCam.pos[2] = ep.z;
+      lastCam_ = eyeCam;
+      renderer_.setCamera(eyeCam, skyHsb_, 0.1f, renderDistance_);
+      renderer_.setTime(gameTime_);
+      renderScene();
+      renderer_.flushEffects();
+      renderer_.endStereoEye(eye, eye == 1);
+    }
+    ++frameCount_;
+    return;
+  }
   renderScene();
   renderer_.flushEffects();
   renderer_.endFrame();
@@ -3363,12 +3406,16 @@ void EngineHost::paintHud() {
   if (hudImage_.rgba.empty()) return;
   std::fill(hudImage_.rgba.begin(), hudImage_.rgba.end(), static_cast<uint8_t>(0));
   const float W = 1280.0f;
-  const float H = 1280.0f * screenH_ / std::max(1.0f, screenW_);
+  const float H = 1280.0f * screenH_ / std::max(1.0f, screenW_) * (stereoVr() ? 2.0f : 1.0f);
   Painter p(hudImage_, W, H, false);
   p.setFamily(1);
   computeCamera(&lastCam_, static_cast<uint32_t>(std::max(1.0f, screenW_)),
                 static_cast<uint32_t>(std::max(1.0f, screenH_)));
   if (vrEnabled_ && screen_ == UiScreen::Game) updateVrCamera(&lastCam_);
+  if (stereoVr()) {
+    mat4PerspectiveVulkan(lastCam_.proj, kPi / 4.0f,
+                          (screenW_ * 0.5f) / std::max(1.0f, screenH_), 0.1f, renderDistance_);
+  }
   Frustum fr{};
   float vp[16];
   mat4Mul(vp, lastCam_.proj, lastCam_.view);

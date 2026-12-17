@@ -84,6 +84,7 @@ billboards/plumes/glows/smoke → UI quad) with shared SPIR-V shaders and a
 | TT `tt-easy-01` countdown (post chain) | 37 | 7,877 | ~11-14 FPS | Sky/scene/bb + 4 half-res blur + 3 quarter-res flare + composite + straight HUD |
 | CTF `ctf-easy` countdown/combat (post chain) | 35-48 | 14,320-31,048 | ~10-13 FPS | Depth copy, smoke, flare, zoom blur under SwiftShader |
 | Native multiplayer `ctf-easy` (local `ie-server`, full post chain) | 42 | 38,327 | ~10-11 FPS | Synthetic remote scene from Scene/Snapshot frames, HUD from Hud frames (SPD 0-64, 10 teams) |
+| Stereo split-view VR `tt-easy-01` (two eyes, full post chain each) | 106 | 17,622 | ~10 FPS | Per-eye camera offset ±0.25 units, two composites into the swapchain (clear + LOAD pass), per-eye HUD; ~2x scene/post cost under SwiftShader |
 
 Pre-post-chain baseline on the same emulator (single forward pass + UI quad,
 no offscreen targets, saved only for comparison) was 31-51 FPS for idle
@@ -100,7 +101,9 @@ the scripted join/play test showed ~42 draws, 38k triangles and ~10-11 FPS at
 Keystore, NWC/LNURL HTTP on background executors, text prompts) do not run in
 the render path; while an Android text dialog is open the native loop suspends
 GPU work so the UI thread/IME stay responsive. VR gyro mode adds no draw calls
-(it rotates the camera view matrix); stereo split-view VR is not implemented.
+(it rotates the camera view matrix); stereo split-view VR renders two eyes per
+frame and roughly doubles scene/post draws (106 draws / 17.6k tris vs 53 / 8.8k
+in flat TT) while staying ~10 FPS on SwiftShader at 1280x640.
 
 Earlier 640x320 surface run (same emulator, smaller framebuffer) reached
 ~50-58 FPS in `ctf-easy`; the drop at 1280x640 is dominated by SwiftShader

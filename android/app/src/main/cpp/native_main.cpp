@@ -33,6 +33,8 @@ double nowSeconds() {
   return static_cast<double>(ts.tv_sec) + static_cast<double>(ts.tv_nsec) * 1e-9;
 }
 
+bool gStereoVr = false;
+
 struct TouchState {
   std::map<int32_t, std::pair<float, float>> pointers;  // window pixels
   std::set<int32_t> uiPointers;
@@ -44,11 +46,23 @@ struct TouchState {
   float screenH = 720.0f;
 
   float logicalW() const { return 1280.0f; }
-  float logicalH() const { return 1280.0f * screenH / std::max(1.0f, screenW); }
+  float logicalH() const {
+    return 1280.0f * screenH / std::max(1.0f, screenW) * (gStereoVr ? 2.0f : 1.0f);
+  }
 
   void toLogical(float x, float y, float* lx, float* ly) const {
-    *lx = x * logicalW() / std::max(1.0f, screenW);
-    *ly = y * logicalH() / std::max(1.0f, screenH);
+    if (gStereoVr) {
+      // Stereo split-view: both eye halves map to the duplicated per-eye HUD
+      // layout (logical 1280 x logicalH()); controls in either eye work.
+      const float ew = std::max(1.0f, screenW * 0.5f);
+      const float ex = x >= ew ? x - ew : x;
+      *lx = std::max(0.0f, std::min(ew - 1.0f, ex)) * logicalW() / ew;
+      *ly = std::max(0.0f, std::min(std::max(1.0f, screenH - 1.0f), y)) * logicalH() /
+            std::max(1.0f, screenH);
+    } else {
+      *lx = x * logicalW() / std::max(1.0f, screenW);
+      *ly = y * logicalH() / std::max(1.0f, screenH);
+    }
   }
 
   void clearPointers(ie::InputState& in) {
@@ -792,6 +806,7 @@ extern "C" void android_main(struct android_app* app) {
       if (app->destroyRequested) break;
     }
     if (app->destroyRequested) break;
+    gStereoVr = gHost && gHost->isStereoVr();
     drainInput(app, gHost.get());
 
     if (gHost && gHost->promptOpen()) {
