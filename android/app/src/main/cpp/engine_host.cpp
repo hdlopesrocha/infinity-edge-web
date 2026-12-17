@@ -249,6 +249,16 @@ const EngineHost::AimbotPreset kAimbotPresets[] = {
     {"oracle", "Oracle", 0.5f, 256.0f, 0.75f, 1.0f, true},
     {"deadeye", "Deadeye", 0.4f, 288.0f, 0.85f, 1.1f, true},
 };
+const char* kBotAiIds[] = {"AIGoRandomOffensive", "AIHunt", "AIFlagCap", "AIFlagProt",
+                           "AIBodyGuard", "AISpawnKiller", "AIKingOfHill"};
+const char* kBotAiLabels[] = {"Skirmisher", "Hunter", "Flag Runner", "Flag Guard",
+                              "Escort", "Base Raider", "Hill Holder"};
+constexpr int kBotAiCount = 7;
+
+const char* botAiLabelFor(const char* id) {
+  for (int i = 0; i < kBotAiCount; ++i) if (std::strcmp(kBotAiIds[i], id) == 0) return kBotAiLabels[i];
+  return id;
+}
 
 // --------------------------------------------------------------- TTF fonts
 struct UiFont {
@@ -958,7 +968,76 @@ void EngineHost::startLevel(const std::string& key, bool menuBackground) {
   game_->playerDistance = renderDistance_;
   game_->axisX = false;
   game_->axisY = false;
-  if (!game_->create(*level)) {
+  // Apply Briefing roster edits (removed bots, retagged teams, added bots and
+  // per-bot AI brains) to the shared simulation level, mirroring Web
+  // agents.applyRoster + instance.start. Only when starting from Briefing.
+  const bool applyRoster = !menuBackground && screen_ == UiScreen::Briefing &&
+                           briefingLevel_ == key && !briefingRoster_.empty();
+  ie::Level effectiveLevel;
+  const ie::Level* levelToCreate = level;
+  if (applyRoster) {
+    effectiveLevel = *level;
+    effectiveLevel.objects.clear();
+    effectiveLevel.actions.clear();
+    std::map<std::string, std::string> teamBaseName;
+    for (const auto& o : level->objects) {
+      if (o.type == "spaceShip" || o.type == "spaceShipRespawn") {
+        const BriefingEntry* re = nullptr;
+        for (const auto& e : briefingRoster_) {
+          if (!e.added && e.name == o.name) { re = &e; break; }
+        }
+        if (!re) continue;  // removed from roster
+        ie::LevelObject copy = o;
+        if (!re->team.empty()) copy.team = re->team;
+        effectiveLevel.objects.push_back(copy);
+      } else {
+        ie::LevelObject copy = o;
+        if (copy.type == "base" && copy.name.empty()) {
+          copy.name = "__base_" + copy.team;
+          teamBaseName[copy.team] = copy.name;
+        }
+        effectiveLevel.objects.push_back(copy);
+      }
+    }
+    for (const auto& o : effectiveLevel.objects) {
+      if (o.type == "base" && !o.name.empty()) teamBaseName[o.team] = o.name;
+    }
+    for (const auto& e : briefingRoster_) {
+      if (!e.added) continue;
+      ie::LevelObject o;
+      o.team = e.team.empty() ? "team1" : e.team;
+      o.type = "spaceShip";
+      o.model = e.model.empty() ? "Fighter3" : e.model;
+      o.position = "";
+      o.name = e.name;
+      o.life = e.life.empty() ? "100|100|100" : e.life;
+      effectiveLevel.objects.push_back(o);
+    }
+    for (const auto& e : briefingRoster_) {
+      if (e.you) {
+        effectiveLevel.actions.push_back({"HILocal", e.name, ""});
+        continue;
+      }
+      if (e.aiAction.empty()) continue;
+      std::string action = e.aiAction;
+      std::string to;
+      if (action == "AIBodyGuard") {
+        auto it = teamBaseName.find(e.team);
+        if (it != teamBaseName.end()) to = it->second;
+        else action = "AIGoRandomOffensive";
+      } else if (action == "AISpawnKiller") {
+        for (const auto& kv : teamBaseName) {
+          if (kv.first != e.team) { to = kv.second; break; }
+        }
+        if (to.empty()) action = "AIGoRandomOffensive";
+      }
+      effectiveLevel.actions.push_back({action, e.name, to});
+    }
+    levelToCreate = &effectiveLevel;
+    LOGI("roster applied: %zu entries, %zu objects, %zu actions", briefingRoster_.size(),
+         effectiveLevel.objects.size(), effectiveLevel.actions.size());
+  }
+  if (!game_->create(*levelToCreate)) {
     LOGE("Game::create failed for %s", key.c_str());
     game_.reset();
     return;
@@ -1037,33 +1116,62 @@ void EngineHost::openBriefing(const std::string& levelKey) {
       if (briefingSave_.empty()) briefingSave_ = root["scoreBoard"]["save"].asString();
       if (briefingScoreType_.empty()) briefingScoreType_ = root["scoreBoard"]["type"].asString();
       const std::string cam = root["camara"]["value"].asString();
-      // Player marker always uses team1 in the single-player roster.
-      briefingRoster_.push_back(BriefingEntry{cam.empty() ? "HS1" : cam, "team1", "", true, false});
-      // Bots = remaining non-ambient ships with a matching level action.
-      auto aiLabelFor = [](const std::string& action) -> std::string {
-        if (action == "AIBodyGuard") return "Escort";
-        if (action == "AIFlagCap") return "Flag Runner";
-        if (action == "AIFlagProt") return "Flag Guard";
-        if (action == "AISpawnKiller") return "Base Raider";
-        if (action == "AIGoRandomOffensive") return "Skirmisher";
-        if (action == "AIGoRandom") return "Skirmisher";
-        return action.empty() ? "Skirmisher" : action;
-      };
+      const std::string playerName = cam.empty() ? "HS1" : cam;
+      // Raw AI action per level ship (HILocal identifies the player).
+      std::map<std::string, std::string> actionByShip;
+      for (const ie::Json& a : root["actions"].items()) {
+        const std::string from = a["from"].asString();
+        const std::string name = a["name"].asString();
+        if (!from.empty() && !name.empty()) actionByShip[from] = name;
+      }
+      std::string playerTeam = "team1", playerModel = "Fighter3", playerLife = "100|100|100";
+      std::vector<BriefingEntry> bots;
       for (const ie::Json& o : root["objects"].items()) {
         const std::string type = o["type"].asString();
         if (type != "spaceShip" && type != "spaceShipRespawn") continue;
         const std::string name = o["name"].asString();
-        if (name.empty() || name == (cam.empty() ? "HS1" : cam)) continue;
+        if (name.empty()) continue;
         const std::string team = o["team"].asString();
-        std::string ai = "Random";
-        for (const ie::Json& a : root["actions"].items()) {
-          if (a["from"].asString() == name) { ai = aiLabelFor(a["name"].asString()); break; }
+        const std::string model = o["model"].asString();
+        const std::string life = o["life"].asString();
+        if (name == playerName) {
+          if (!team.empty()) playerTeam = team;
+          if (!model.empty()) playerModel = model;
+          if (!life.empty()) playerLife = life;
+          continue;
         }
-        briefingRoster_.push_back(BriefingEntry{name, team, ai, false, true});
+        std::string ai = actionByShip.count(name) ? actionByShip[name] : "";
+        if (ai.empty() || ai == "HILocal") ai = "AIGoRandomOffensive";
+        if (ai == "AITimeTrial") ai = "AIGoRandomOffensive";
+        BriefingEntry e;
+        e.name = name;
+        e.team = team.empty() ? "team1" : team;
+        e.aiAction = ai;
+        e.aiLabel = botAiLabelFor(ai.c_str());
+        e.model = model.empty() ? "Fighter3" : model;
+        e.life = life.empty() ? "100|100|100" : life;
+        e.you = false;
+        e.removable = true;
+        e.added = false;
+        bots.push_back(e);
       }
+      BriefingEntry player;
+      player.name = playerName;
+      player.team = playerTeam;
+      player.aiLabel = "";
+      player.aiAction = "";
+      player.model = playerModel;
+      player.life = playerLife;
+      player.you = true;
+      player.removable = false;
+      player.added = false;
+      briefingRoster_.push_back(player);
+      for (const BriefingEntry& e : bots) briefingRoster_.push_back(e);
     } catch (...) {}
   }
-  if (briefingRoster_.empty()) briefingRoster_.push_back(BriefingEntry{"HS1", "team1", "", true, false});
+  if (briefingRoster_.empty()) {
+    briefingRoster_.push_back(BriefingEntry{"HS1", "team1", "", "", "Fighter3", "100|100|100", true, false, false});
+  }
   briefingFilter_ = 1;  // Web briefing defaults to the player's team filter
   briefingScroll_ = 0;
   enterScreen(UiScreen::Briefing);
@@ -1275,8 +1383,26 @@ bool EngineHost::activateRegion(const std::string& id) {
   }
   if (id == "briefing:start") { startLevel(briefingLevel_, false); return true; }
   if (id == "briefing:add") {
-    briefingRoster_.push_back(BriefingEntry{"Bot" + std::to_string(briefingRoster_.size()),
-                                             "team1", "Skirmisher", false, true});
+    int n = 1;
+    std::string name = "BOT1";
+    for (;;) {
+      bool taken = false;
+      for (const auto& e : briefingRoster_) if (e.name == name) { taken = true; break; }
+      if (!taken) break;
+      ++n;
+      name = "BOT" + std::to_string(n);
+    }
+    BriefingEntry e;
+    e.name = name;
+    e.team = "team1";
+    e.aiLabel = "Skirmisher";
+    e.aiAction = "AIGoRandomOffensive";
+    e.model = "Fighter3";
+    e.life = "100|100|100";
+    e.you = false;
+    e.removable = true;
+    e.added = true;
+    briefingRoster_.push_back(e);
     paintMenu(); renderer_.setHudImage(hudImage_);
     return true;
   }
@@ -1295,13 +1421,30 @@ bool EngineHost::activateRegion(const std::string& id) {
   if (id.rfind("briefing-team:", 0) == 0) {
     const int idx = std::atoi(id.c_str() + 14);
     if (idx >= 0 && idx < static_cast<int>(briefingRoster_.size())) {
-      briefingRoster_[static_cast<size_t>(idx)].team =
-          briefingRoster_[static_cast<size_t>(idx)].team == "team1" ? "team2" : "team1";
+      static const char* kTeams[] = {"team1", "team2", "team3", "team4"};
+      auto& team = briefingRoster_[static_cast<size_t>(idx)].team;
+      int cur = 0;
+      for (int i = 0; i < 4; ++i) if (team == kTeams[i]) cur = i;
+      team = kTeams[(cur + 1) % 4];
       paintMenu(); renderer_.setHudImage(hudImage_);
     }
     return true;
   }
-  if (id.rfind("briefing-ai:", 0) == 0) return true;
+  if (id.rfind("briefing-ai:", 0) == 0) {
+    const int idx = std::atoi(id.c_str() + 13);
+    if (idx >= 0 && idx < static_cast<int>(briefingRoster_.size())) {
+      auto& e = briefingRoster_[static_cast<size_t>(idx)];
+      if (!e.you) {
+        int cur = 0;
+        for (int i = 0; i < kBotAiCount; ++i) if (e.aiAction == kBotAiIds[i]) cur = i;
+        const int next = (cur + 1) % kBotAiCount;
+        e.aiAction = kBotAiIds[next];
+        e.aiLabel = kBotAiLabels[next];
+        paintMenu(); renderer_.setHudImage(hudImage_);
+      }
+    }
+    return true;
+  }
   if (id.rfind("briefing-remove:", 0) == 0) {
     const int idx = std::atoi(id.c_str() + 16);
     if (idx >= 0 && idx < static_cast<int>(briefingRoster_.size()) && briefingRoster_[idx].removable) {

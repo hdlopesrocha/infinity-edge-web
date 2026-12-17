@@ -148,7 +148,9 @@ menus/HUD remain part of the engine rendering.
 ## Implemented native features (this build)
 
 - Native Main Menu → Single Player → CTF/TT difficulty → Tracks → Briefing
-  (roster, filters, AI labels, Add Bot/remove, scroll, Start) → Game ↔ Pause
+  (roster, filters, per-bot AI cycling/hunt/flag/escort/raider/hill brains,
+  team cycling, Add Bot/remove, scroll, Start; edits are applied to the shared
+  C++ level on match start) → Game ↔ Pause
   (Settings/Leave) → Result; Settings (General/Controls tabs, click/drag
   sliders for Draw Distance, 3D Detail, Music Volume and persisted VR Dwell
   Time, team colour palette modal matching Web, checkboxes, Data/custom
@@ -196,7 +198,7 @@ menus/HUD remain part of the engine rendering.
 - Launcher icon: adaptive + legacy mipmaps generated from the shared ship
   artwork (`res/mipmap-*/ic_launcher*`, `mipmap-anydpi-v26/*.xml`,
   `@color/ic_launcher_background`); manifest sets `android:icon` and
-  `android:roundIcon`. Version 1.1.4 (versionCode 9).
+  `android:roundIcon`. Version 1.1.5 (versionCode 10).
 
 ## Current limitations / untested configurations
 

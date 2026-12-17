@@ -139,10 +139,14 @@ class EngineHost {
   };
   struct BriefingEntry {
     std::string name;
-    std::string team;    // "team1", "team2", ...
-    std::string aiLabel; // empty for the player
+    std::string team;     // "team1", "team2", ...
+    std::string aiLabel;  // empty for the player
+    std::string aiAction; // raw AI id (AIGoRandomOffensive, ...)
+    std::string model;
+    std::string life;
     bool you = false;
     bool removable = false;
+    bool added = false;
   };
 
   bool loadConfig();
