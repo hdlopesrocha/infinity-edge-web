@@ -173,9 +173,9 @@ Local Android 15 x86_64 SwiftShader evidence (1280x640): the gate passed
 twice (`menu`/`settings`/`briefing-tt-easy-01` SSIM 1.0000; `game-ctf-easy`
 SSIM 0.9997-0.9998, PSNR 53+). `.github/workflows/release.yml` enables KVM and
 runs the same gate on `reactivecircus/android-emulator-runner@v2` (API 35
-`google_apis` x86_64, SwiftShader) before creating a release. The tag v1.1.31
-and v1.1.32 GitHub Actions runs completed successfully with the Android visual
-regression gate step passing and published the APK asset.
+`google_apis` x86_64, SwiftShader) before creating a release. The tag v1.1.31,
+v1.1.32 and v1.1.33 GitHub Actions runs completed successfully with the Android
+visual regression gate step passing and published the APK asset.
 
 ## Controls (native Web-parity layout)
 

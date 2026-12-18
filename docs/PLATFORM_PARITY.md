@@ -47,6 +47,11 @@ Validation date: 2026-12-18 (native services / WebRTC multiplayer host+guest + h
   v1.1.32 GitHub Actions release run (50343395871) completed successfully
   (Web tests/build/visual gate, Android assembleDebug, API 35 emulator Android
   visual gate) and published the `InfinityEdge-android.apk` asset.
+- Modern renderer release v1.1.33: GitHub Actions run `50373403378` completed
+  successfully (shared config/shader validation, Web tests/build/visual gate,
+  Android `:app:assembleDebug`, API 35 emulator Android visual regression gate,
+  APK asset checks) and published `InfinityEdge-android.apk`
+  (`https://github.com/hdlopesrocha/infinity-edge-web/releases/tag/v1.1.33`).
 - Visual parity tooling: `tools/visual-parity.mjs` decodes Chrome/adb PNG
   captures and computes SSIM/PSNR/MAE/mean colour delta with ignore masks and
   optional diff PNGs; `tests/visual-parity.test.ts` (5 tests) covers codec
