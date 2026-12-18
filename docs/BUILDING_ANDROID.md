@@ -410,12 +410,13 @@ reference it. In-game menus/HUD remain part of the engine rendering.
   re-delivered-offer reconnect and same-slot reattach). Known
   gaps: host back-to-lobby keeps the room/peers alive in-process (lobby
   `RETURN TO ROOM`, verified with a Chrome guest) but not across app restarts;
-  audible voice playback/capture and physical-device LAN
-  WebRTC without TURN were not verified (voice mic permission/state and frame
-  path tested; the 1.1.30 WAV audio backend validated music/custom-track/focus
-  output, not voice audio); live Lightning bet payouts need a
-  linked NWC wallet/LNURL and were not exercised. The Web app's WebXR/OpenXR
-  headset session equivalent remains unavailable in this environment.
+  physical-device LAN WebRTC without TURN and peer-to-peer audible WebRTC voice
+  were not verified (the voice adapter's audible playback/capture paths were
+  validated through emulator WAV output/mic input in 1.1.31, and the frame path
+  is tested); live mainnet Lightning bet payouts need a linked live
+  NWC wallet/LNURL (local mock LNURL + NWC `payBetWinnersBlocking` payout was
+  verified in 1.1.31). The Web app's WebXR/OpenXR headset session equivalent
+  remains unavailable in this environment.
 - Social: relay list is editable through a native prompt; live DM/profile
   polling works when relays are reachable; contact picker/history paging are
   absent on Web too (native adds editable relay list).
@@ -449,8 +450,10 @@ reference it. In-game menus/HUD remain part of the engine rendering.
   publication; Time Trial ghost save-on-win + reload was verified end-to-end
   with `debug.ie.finish` + thrust (`TT_E_01.ghs`, 180 records, 367 ms score;
   briefing showed `Infinity Fan - 00:00.367`), while a manually driven gate
-  finish and live profile publication against relays were not exercised
-  end-to-end. Custom soundtrack picking opens DocumentsUI and persists the
+  finish was not exercised; score-profile publication was verified end-to-end
+  against a local relay in 1.1.31 (signed kind 30078 fetched/`verifyEvent` true,
+  Social showed `TIME TRIAL 0.53 s Infinity Fan`), while public mainnet relay
+  publication was not re-run. Custom soundtrack picking opens DocumentsUI and persists the
   copy; a seeded 20 s custom MP3 in the same prefs/files state was captured
   through the WAV backend (`music source: custom ie_custom_music.mp3`,
   dominant 880 Hz FFT peak), while playback through a physical speaker/headset
