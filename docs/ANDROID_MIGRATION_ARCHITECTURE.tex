@@ -421,8 +421,9 @@ pass while menus use the Web UI FBO response. Offscreen targets are
 double-buffered (\code{kFramesInFlight=2}) with per-slot targets, query pools
 and HUD texture versioning to eliminate races/flicker, plus one depth image per
 swapchain image; offscreen targets scale dynamically (0.85/0.70 at dynamic
-quality levels 1/2) while the swapchain and HUD stay full resolution.
-When zoom blur is active in a live match, a post-composite sharp-ships overlay
+quality levels 1/2) while the swapchain and HUD stay full resolution. 2D
+asset textures generate full mip chains with \code{LINEAR\_MIPMAP\_LINEAR}
+sampling matching Web \code{uploadTexture}. When zoom blur is active in a live match, a post-composite sharp-ships overlay
 render pass (colour LOAD, depth CLEAR, lit/glow/plume \code{\_overlay}
 pipelines on the swapchain) redraws visible ships, shields, plumes and team
 glows sharp over the blurred frame, matching Web \code{GameInstance.drawShipsSharp}.

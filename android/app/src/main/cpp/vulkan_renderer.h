@@ -273,7 +273,7 @@ class VulkanRenderer {
   bool createDeviceBuffer(const void* data, VkDeviceSize size, VkBufferUsageFlags usage,
                           Buffer* out, std::string* err);
   bool createImage(uint32_t w, uint32_t h, VkFormat format, VkImageUsageFlags usage,
-                   VkImage* image, VkDeviceMemory* mem, std::string* err);
+                   VkImage* image, VkDeviceMemory* mem, std::string* err, uint32_t mipLevels = 1);
   bool createImage3D(uint32_t w, uint32_t h, uint32_t d, VkFormat format, VkImageUsageFlags usage,
                      VkImage* image, VkDeviceMemory* mem, std::string* err);
   bool createTextureFromImage(const ImageData& img, Texture* out, const std::string& key, std::string* err);

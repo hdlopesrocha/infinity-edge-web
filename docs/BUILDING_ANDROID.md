@@ -294,7 +294,7 @@ menus/HUD remain part of the engine rendering.
 - Launcher icon: adaptive + legacy mipmaps generated from the shared ship
   artwork (`res/mipmap-*/ic_launcher*`, `mipmap-anydpi-v26/*.xml`,
   `@color/ic_launcher_background`); manifest sets `android:icon` and
-  `android:roundIcon`. Version 1.1.28 (versionCode 33).
+  `android:roundIcon`. Version 1.1.29 (versionCode 34).
 
 ## Current limitations / untested configurations
 
@@ -342,10 +342,10 @@ menus/HUD remain part of the engine rendering.
   hardware; VR stereo split-view + gyro look + per-eye HUD/touch are verified
   on the emulator, but WebXR/OpenXR headset sessions and a VR world-space menu
   plane are not ported; no configurable touch layout yet.
-- High-score rows are saved locally and briefings show up to 10 best-first
-  rows per mode with Web-style same-match CTF/KOTS/SURV rival formatting
-  (local storage keeps the best run per `(type, save, name)` rather than Web's
-  per-match GameScore history array), and winning runs attempt NIP-78 profile
+- High-score rows are saved locally as per-match GameScore groups (best 10
+  groups per board, shared match timestamp, Web `hashCode` ordering) and
+  briefings show up to 10 best-first rows per mode with Web-style same-match
+  CTF/KOTS/SURV rival formatting; winning runs attempt NIP-78 profile
   publication; Time Trial ghost save-on-win + reload was verified end-to-end
   with `debug.ie.finish` + thrust (`TT_E_01.ghs`, 180 records, 367 ms score;
   briefing showed `Infinity Fan - 00:00.367`), while a manually driven gate
@@ -358,10 +358,12 @@ menus/HUD remain part of the engine rendering.
   per-pass GPU timestamp queries, dynamic offscreen render scaling 0.85/0.70
   at quality levels 1/2 and the sharp-ships overlay after zoom blur. The sharp
   overlay costs ~8-15 ms post on SwiftShader when active (hardware GPU
-  unmeasured). Model LOD selection, SwappyVk frame pacing (Game SDK 2.1.3)
-  and ADPF performance hints are implemented and emulator-verified; texture
-  compression (ASTC/KTX2), mipmaps and GPU-driven culling/indirect draws are
-  not yet implemented. The measured dynamic
+  unmeasured). Model LOD selection, mipmapped 2D asset textures
+  (`LINEAR_MIPMAP_LINEAR` like Web `uploadTexture`), SwappyVk frame pacing
+  (Game SDK 2.1.3) and ADPF performance hints are implemented and
+  emulator-verified; texture compression (ASTC/KTX2) and GPU-driven
+  culling/indirect draws remain optional performance optimizations (not Web
+  feature gaps). The measured dynamic
   quality levels + Android thermal status listener are wired and
   emulator-verified (status 0/2/3 via `thermalservice override-status`);
   real thermal throttling transitions and hardware pacing benefit still need

@@ -1563,12 +1563,12 @@ bool VulkanRenderer::createDeviceBuffer(const void* data, VkDeviceSize size, VkB
 }
 
 bool VulkanRenderer::createImage(uint32_t w, uint32_t h, VkFormat format, VkImageUsageFlags usage,
-                                 VkImage* image, VkDeviceMemory* mem, std::string* err) {
+                                 VkImage* image, VkDeviceMemory* mem, std::string* err, uint32_t mipLevels) {
   VkImageCreateInfo ici{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
   ici.imageType = VK_IMAGE_TYPE_2D;
   ici.format = format;
   ici.extent = {w, h, 1};
-  ici.mipLevels = 1;
+  ici.mipLevels = std::max(1u, mipLevels);
   ici.arrayLayers = 1;
   ici.samples = VK_SAMPLE_COUNT_1_BIT;
   ici.tiling = VK_IMAGE_TILING_OPTIMAL;
@@ -1909,13 +1909,27 @@ bool VulkanRenderer::createTextureFromImage(const ImageData& img, Texture* out, 
   out->width = img.width;
   out->height = img.height;
   out->key = key;
-  if (!createImage(static_cast<uint32_t>(img.width), static_cast<uint32_t>(img.height),
-                   VK_FORMAT_R8G8B8A8_UNORM,
+  // Web uploadTexture generates a full mipmap chain (LINEAR_MIPMAP_LINEAR) for
+  // all image assets; UI/generated "__" textures stay level 0 as on Web.
+  uint32_t mipLevels = 1;
+  const uint32_t width = static_cast<uint32_t>(img.width);
+  const uint32_t height = static_cast<uint32_t>(img.height);
+  if (key.rfind("__", 0) != 0 && std::max(width, height) > 1) {
+    VkFormatProperties fp{};
+    vkGetPhysicalDeviceFormatProperties(physical_, VK_FORMAT_R8G8B8A8_UNORM, &fp);
+    const bool canBlit = (fp.optimalTilingFeatures & VK_FORMAT_FEATURE_BLIT_SRC_BIT) &&
+                         (fp.optimalTilingFeatures & VK_FORMAT_FEATURE_BLIT_DST_BIT);
+    if (canBlit) {
+      uint32_t dim = std::max(width, height);
+      while (dim > 1) { dim >>= 1; ++mipLevels; }
+    }
+  }
+  if (!createImage(width, height, VK_FORMAT_R8G8B8A8_UNORM,
                    VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
-                   &out->image, &out->memory, err)) {
+                   &out->image, &out->memory, err, mipLevels)) {
     return false;
   }
-  const VkDeviceSize bytes = static_cast<VkDeviceSize>(img.width) * img.height * 4;
+  const VkDeviceSize bytes = static_cast<VkDeviceSize>(width) * height * 4;
   Buffer staging;
   if (!createBuffer(bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
                     VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
@@ -1927,31 +1941,63 @@ bool VulkanRenderer::createTextureFromImage(const ImageData& img, Texture* out, 
   std::memcpy(mapped, img.rgba.data(), bytes);
   vkUnmapMemory(device_, staging.memory);
   bool ok = submitImmediate([&](VkCommandBuffer cmd) {
-    VkImageMemoryBarrier barrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
-    barrier.srcAccessMask = 0;
-    barrier.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-    barrier.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-    barrier.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-    barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    barrier.image = out->image;
-    barrier.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    VkImageMemoryBarrier bar{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+    bar.srcAccessMask = 0;
+    bar.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    bar.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    bar.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    bar.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    bar.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    bar.image = out->image;
+    bar.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, mipLevels, 0, 1};
     vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0,
-                         0, nullptr, 0, nullptr, 1, &barrier);
+                         0, nullptr, 0, nullptr, 1, &bar);
     VkBufferImageCopy copy{};
-    copy.bufferOffset = 0;
-    copy.bufferRowLength = 0;
-    copy.bufferImageHeight = 0;
     copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-    copy.imageOffset = {0, 0, 0};
-    copy.imageExtent = {static_cast<uint32_t>(img.width), static_cast<uint32_t>(img.height), 1};
+    copy.imageExtent = {width, height, 1};
     vkCmdCopyBufferToImage(cmd, staging.buffer, out->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
-    barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-    barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
-    barrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-    barrier.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0,
-                         0, nullptr, 0, nullptr, 1, &barrier);
+    if (mipLevels > 1) {
+      uint32_t sw = width, sh = height;
+      for (uint32_t i = 1; i < mipLevels; ++i) {
+        VkImageMemoryBarrier srcBar{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+        srcBar.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        srcBar.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+        srcBar.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+        srcBar.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+        srcBar.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        srcBar.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        srcBar.image = out->image;
+        srcBar.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, i - 1, 1, 0, 1};
+        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0,
+                             0, nullptr, 0, nullptr, 1, &srcBar);
+        const uint32_t dw = std::max(1u, width >> i);
+        const uint32_t dh = std::max(1u, height >> i);
+        VkImageBlit region{};
+        region.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, i - 1, 0, 1};
+        region.srcOffsets[0] = {0, 0, 0};
+        region.srcOffsets[1] = {static_cast<int32_t>(sw), static_cast<int32_t>(sh), 1};
+        region.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, i, 0, 1};
+        region.dstOffsets[0] = {0, 0, 0};
+        region.dstOffsets[1] = {static_cast<int32_t>(dw), static_cast<int32_t>(dh), 1};
+        vkCmdBlitImage(cmd, out->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                       out->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region, VK_FILTER_LINEAR);
+        sw = dw; sh = dh;
+      }
+    }
+    for (uint32_t i = 0; i < mipLevels; ++i) {
+      const bool srcLevel = mipLevels > 1 && i < mipLevels - 1;
+      VkImageMemoryBarrier post{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+      post.srcAccessMask = srcLevel ? VK_ACCESS_TRANSFER_READ_BIT : VK_ACCESS_TRANSFER_WRITE_BIT;
+      post.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+      post.oldLayout = srcLevel ? VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL : VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+      post.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+      post.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+      post.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+      post.image = out->image;
+      post.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, i, 1, 0, 1};
+      vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0,
+                           0, nullptr, 0, nullptr, 1, &post);
+    }
   });
   destroyBuffer(&staging);
   if (!ok) {
@@ -1962,7 +2008,7 @@ bool VulkanRenderer::createTextureFromImage(const ImageData& img, Texture* out, 
   vci.image = out->image;
   vci.viewType = VK_IMAGE_VIEW_TYPE_2D;
   vci.format = VK_FORMAT_R8G8B8A8_UNORM;
-  vci.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+  vci.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, mipLevels, 0, 1};
   if (vkCreateImageView(device_, &vci, nullptr, &out->view) != VK_SUCCESS) {
     setErr(err, "texture view failed");
     return false;
@@ -1974,7 +2020,7 @@ bool VulkanRenderer::createTextureFromImage(const ImageData& img, Texture* out, 
   sci.addressModeU = VK_SAMPLER_ADDRESS_MODE_REPEAT;
   sci.addressModeV = VK_SAMPLER_ADDRESS_MODE_REPEAT;
   sci.addressModeW = VK_SAMPLER_ADDRESS_MODE_REPEAT;
-  sci.maxLod = 0.0f;
+  sci.maxLod = static_cast<float>(mipLevels - 1);
   if (vkCreateSampler(device_, &sci, nullptr, &out->sampler) != VK_SUCCESS) {
     setErr(err, "sampler creation failed");
     return false;
