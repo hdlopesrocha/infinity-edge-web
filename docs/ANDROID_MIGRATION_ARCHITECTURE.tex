@@ -430,12 +430,22 @@ glows sharp over the blurred frame, matching Web \code{GameInstance.drawShipsSha
 \code{VK\_ERROR\_DEVICE\_LOST} from fence wait, query readback, acquire, submit
 or present triggers a full renderer teardown/rebuild on the same window while
 preserving the shared C++ simulation and restoring models, HUD and render
-scale. Audio output is a platform adapter: Kotlin
+scale. A Khronos validation-layer print-mode pass on the emulator reports no
+runtime validation errors across startup, CTF, zoom-blur sharp overlay,
+dynamic scaling, thermal/Swappy switching, device-loss rebuild and
+HOME/resume after fixing a \code{VkRenderPass} subpass dependency that named
+transfer stages (remaining warnings are third-party
+\code{vkGetDeviceProcAddr} probes and a host force-stop cleanup report of 2
+query pools). Audio output is a platform adapter: Kotlin
 \code{AudioEngine} uses SoundPool for 25 MP3 cues and MediaPlayer for the
 looping soundtrack, called from C++ over JNI; \code{MainActivity} requests and
 abandons Android audio focus on resume/pause and drives pause/duck policy;
 \code{onTrimMemory}/\code{onLowMemory} request render-thread CPU image/glyph
-cache trimming without restarting the game. Platform services live in Kotlin
+cache trimming without restarting the game. Emulator WAV-backend capture
+validated default and seeded custom soundtrack playback, framework-enforced
+focus ducking, transient focus pause/resume and real output-mix Visualizer
+FFT data; physical speaker/headset output and real telephony focus events
+remain untested. Platform services live in Kotlin
 (\code{GameServices.kt}, \code{NostrCrypto.kt}, \code{RelayPool.kt},
 \code{SecureStore.kt}): Android Keystore AES-256-GCM encrypts the Nostr nsec
 and NWC URI, a dependency-free Kotlin BIP-340/NIP-19/NIP-04 port and OkHttp
@@ -505,7 +515,8 @@ fallback). Menu breadcrumbs are
 clickable and route to their ancestor screens like the Web trail. Audible
 voice and physical-device LAN WebRTC without TURN are untested, VR has a gyro
 stereo split-view path with per-eye HUD and touch mapping (no WebXR/OpenXR
-headset session), and live wallet/shop/payout payments and physical-device/audio
+headset session; the Web \code{xr.ts} session loop is covered by a mock
+runtime test), and live wallet/shop/payout payments and physical-device/audio
 checks remain untested; these gaps are listed honestly in
 \code{docs/PLATFORM\_PARITY.md}.
 
@@ -804,12 +815,16 @@ following Phase~1--2 changes have been implemented and are reflected in
   HOME/resume surface destruction/recreation without restarting the CPU game.
   Tested on an Android 15 x86\_64 emulator with SwiftShader Vulkan only
   (physical devices unavailable in this environment). The Web build, unit
-  tests (313 passed + 1 skipped) and browser verification (16/17; headless FPS check 10\,FPS
-  under SwiftShader while synchronous frames measured 2.0--2.5\,ms) were run.
-\item \textbf{Remaining phases:} billboards/smoke/flares/glow and the full post
-  chain on Vulkan, native audio, in-engine menus/settings, native multiplayer
-  (WS/WebRTC/Nostr) and NWC/Keystore, visual parity scenes, optimization and
-  full validation remain to be implemented; see \code{docs/PLATFORM\_PARITY.md}.
+  tests (325 passed + 1 skipped, 326 total), shared shader/config validation
+  and deterministic 4-scene Web visual gate (4/4 bit-identical) pass.
+\item \textbf{Current status:} the native renderer/post chain, audio/Visualizer
+  adapter, menus/HUD/settings, native multiplayer (WebSocket/WebRTC/Nostr),
+  NWC/Keystore, visual parity tooling, performance instrumentation, dynamic
+  quality, Swappy frame pacing and device-loss recovery are implemented and
+  emulator-verified as recorded in \code{docs/PLATFORM\_PARITY.md}. Remaining
+  validation blockers are physical-device/GPU/audio-hardware checks,
+  WebXR/OpenXR headset runtime, live NWC/LNURL/shop/payout services, Web WASM
+  migration (no \code{emcc}/emsdk) and Android emulator visual capture in CI.
 \end{itemize}
 
 \end{document}

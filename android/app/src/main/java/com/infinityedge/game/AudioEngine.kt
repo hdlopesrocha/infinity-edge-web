@@ -27,6 +27,7 @@ object AudioEngine {
     private var musicPreparing = false
     private var visualizer: Visualizer? = null
     @Volatile private var visualizerLastMs = 0L
+    @Volatile private var visualizerDataLogged = false
     @Volatile private var levelsStarted = false
     @Volatile private var lifecyclePaused = false
     @Volatile private var focusPaused = false
@@ -134,6 +135,11 @@ object AudioEngine {
                     mp.setDataSource(afd.fileDescriptor, afd.startOffset, afd.length)
                 }
             }
+            if (usedCustom) {
+                Log.i(TAG, "music source: custom ${custom.substringAfterLast('/')}")
+            } else {
+                Log.i(TAG, "music source: default soundtrack")
+            }
             mp.isLooping = true
             mp.setVolume(musicVolume, musicVolume)
             mp.setOnPreparedListener { player ->
@@ -236,6 +242,7 @@ object AudioEngine {
      *  native party-mode beat tracker with normalized full-band + bass energy. */
     private fun attachVisualizer(sessionId: Int) {
         releaseVisualizer()
+        visualizerDataLogged = false
         if (sessionId <= 0) return
         try {
             val v = Visualizer(sessionId)
@@ -274,6 +281,11 @@ object AudioEngine {
                     if (energy > 0.0005f || bass > 0.0005f) {
                         visualizerLastMs = System.currentTimeMillis()
                         pushLevels(energy, bass)
+                        if (!visualizerDataLogged) {
+                            visualizerDataLogged = true
+                            Log.i(TAG, "music visualizer data: energy=" + "%.3f".format(energy) +
+                                " bass=" + "%.3f".format(bass) + " rate=" + samplingRate)
+                        }
                     }
                 }
             }, rate, false, true)

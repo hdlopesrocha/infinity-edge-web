@@ -71,6 +71,29 @@ $ANDROID_HOME/platform-tools/adb shell am start -n com.infinityedge.game/.MainAc
 $ANDROID_HOME/platform-tools/adb logcat -s InfinityEdge:V
 ```
 
+To validate audio output without a physical sound device, boot the emulator
+with QEMU's WAV output backend (drop `-no-audio`) and inspect the captured PCM
+file (44.1 kHz stereo 16-bit):
+
+```sh
+QEMU_AUDIO_DRV=wav QEMU_WAV_PATH=/tmp/ie-audio.wav QEMU_AUDIO_OUT_DRV=wav \
+  $ANDROID_HOME/emulator/emulator -avd ie_test -no-window -no-boot-anim \
+  -gpu swiftshader_indirect -no-snapshot -memory 4096 &
+adb shell pm grant com.infinityedge.game android.permission.RECORD_AUDIO  # Visualizer
+```
+
+To run the Khronos Vulkan validation layer in print mode (emulator SwiftShader):
+
+```sh
+$ANDROID_HOME/emulator/emulator -avd ie_test -no-window -no-audio \
+  -vulkan-validation print -no-boot-anim -gpu swiftshader_indirect -no-snapshot -memory 4096
+```
+
+On 1.1.30 this pass has no runtime validation errors (render-pass dependency
+fix); remaining output is the emulator/Swappy loader's `vkGetDeviceProcAddr`
+warnings and a host-side teardown report of 2 timestamp query pools if the app
+is SIGKILLed with `am force-stop` (in-process device-loss teardown is clean).
+
 The app starts on the native Main Menu rendered over the Background level
 scene. For deterministic tests choose a level directly with a system property
 before launching (the menu is used if the property is empty/unknown):
@@ -86,7 +109,9 @@ adb shell setprop debug.ie.finish 1          # one-shot hook: win after countdow
 
 Runtime logging (`InfinityEdge` tag) reports Vulkan device/capabilities, the
 selected quality profile, engine/audio init (`AudioEngine ready: ... cues`,
-`music started`), and periodic
+`music source: default soundtrack|custom <file>`, `music started`,
+`music visualizer attached ...` plus a one-shot `music visualizer data:
+energy=... bass=... rate=...` when real output-mix FFT data arrives), and periodic
 `fps=... frame=...ms p50=... p95=... p99=... work=...ms gpu=...ms draws=...
 tris=... pipes=... vis=... cull=... lod=0/1/2/3 mem=...MB rtt=...ms q=...
 thermal=... screen=...` metrics every 3 s (frame-time percentiles, measured
@@ -142,8 +167,11 @@ adb shell settings put secure immersive_mode_confirmations confirmed
 - Gamepad (platform adapter in `MainActivity`): left stick steer/pitch,
   right trigger thrust, A fire, B homing, X nitro, Start pause/resume
   (edge-latched so a short press is not lost), D-pad fallback. Injected
-  gamepad `BUTTON_START` pause/resume was verified on the emulator; analog
-  axes need a physical controller to exercise end to end.
+  gamepad `BUTTON_START` pause/resume was verified on the emulator
+  (`adb shell input gamepad keyevent KEYCODE_BUTTON_START`, screen 16→17→16
+  in 1.1.30); `adb shell input` only exposes scroll axes for joystick events,
+  so analog stick/trigger axes need a physical controller to exercise end to
+  end.
 - Gyro/VR: tap the VR goggles in the menu/game chrome to toggle. In menus a
   gaze cursor follows head yaw/pitch and dwells on the hovered region for
   VR Dwell Time seconds before activating it (Web GazeCursor). In a live
@@ -183,8 +211,12 @@ adb shell settings put secure immersive_mode_confirmations confirmed
   LOD/color variants, textures and the HUD while preserving the shared C++
   simulation/UI state and current render scale. The emulator verifies this
   path through `debug.ie.simulate-loss` (logged a 1382 ms rebuild, match
-  clock/HUD continued, FPS resumed); a real driver loss on hardware is still
-  untested.
+  clock/HUD continued, FPS resumed; 1.1.30 rebuilds 1677-1716 ms under the
+  validation layer, including while the sharp-ship overlay is active); a real
+  driver loss on hardware is still untested. The 1.1.30 Khronos validation
+  print-mode pass showed clean in-process teardown of the per-slot timestamp
+  query pools and no runtime validation errors after `fillPassDeps()` stopped
+  naming `TRANSFER` stages in `VkRenderPass` subpass dependencies.
 - Asset decoding (`stb_image`), model upload and pipeline creation happen at
   startup/window creation, off the per-draw path. The HUD strip is uploaded
   per frame in the frame's command buffer using a double-buffered staging
@@ -235,9 +267,20 @@ menus/HUD remain part of the engine rendering.
   HSB/contrast, menu accent), with a synthetic 120 BPM fallback when no
   Visualizer data is available. Team colour Settings apply live to game teams.
   `MainActivity` requests/abandons Android audio focus on resume/pause and
-  pauses or ducks (0.25x) music on focus loss; emulator logs/dumpsys confirmed
-  request/abandon (transient focus event not triggered without another audio
-  app). (Emulator was launched with `-no-audio`; audible output untested.)
+  pauses or ducks (0.25x) music on focus loss. Emulator validation with the WAV
+  output backend (`QEMU_AUDIO_DRV=wav`) captured real mixed PCM for the default
+  soundtrack (RMS −54.28 dBFS, peak −39.08 dBFS) and a seeded 20 s 880 Hz MP3
+  custom track (`music source: custom ie_custom_music.mp3`, dominant FFT peak
+  880.0 Hz; reset restored the default soundtrack). A helper foreground service
+  validated focus: `GAIN_TRANSIENT_MAY_DUCK` triggered framework ducking
+  (−52.52→−66.80→−52.58 dBFS; API 35 reports `LOSS_TRANSIENT_CAN_DUCK` with
+  `notified: false`), and `GAIN_TRANSIENT` produced app pause
+  (`audio focus change=-2 paused=true`) with digital-silence capture followed
+  by resume on focus gain. With `RECORD_AUDIO`, real output-mix FFT data logged
+  `music visualizer data: energy=... bass=... rate=...` for both tracks (the
+  `AudioFocusPolicy` 0.25x app-duck path remains JVM-tested for older dispatch
+  behavior). Physical speaker/headset output and telephony focus events remain
+  unverified; emulator validation uses the WAV backend, not `-no-audio`.
 - Kotlin platform services (`GameServices.kt`, `NostrCrypto.kt`,
   `RelayPool.kt`, `SecureStore.kt`): Android Keystore AES-256-GCM storage for
   the Nostr nsec and NWC URI, BIP-340/NIP-19/NIP-04 crypto (JVM unit tested),
@@ -294,7 +337,7 @@ menus/HUD remain part of the engine rendering.
 - Launcher icon: adaptive + legacy mipmaps generated from the shared ship
   artwork (`res/mipmap-*/ic_launcher*`, `mipmap-anydpi-v26/*.xml`,
   `@color/ic_launcher_background`); manifest sets `android:icon` and
-  `android:roundIcon`. Version 1.1.29 (versionCode 34).
+  `android:roundIcon`. Version 1.1.30 (versionCode 35).
 
 ## Current limitations / untested configurations
 
@@ -310,8 +353,12 @@ menus/HUD remain part of the engine rendering.
   `cleared 12 cached images, 115 cached glyphs, 3 GPU textures`); GPU
   device-loss recovery rebuilds the
   renderer/pipelines/models on the same surface preserving CPU state and is
-  emulator-verified through `debug.ie.simulate-loss` (1382 ms rebuild), though
-  real hardware device loss is untested. Launcher icon includes a monochrome
+  emulator-verified through `debug.ie.simulate-loss` (1382 ms rebuild; 1.1.30
+  validation-layer run 1677–1716 ms, teardown clean), though real hardware
+  device loss is untested. Khronos validation-layer print mode reported no
+  runtime validation errors after the 1.1.30 render-pass dependency fix; only
+  third-party `vkGetDeviceProcAddr` warnings and a host force-stop cleanup
+  report of 2 query pools (abrupt SIGKILL) remain. Launcher icon includes a monochrome
   themed-icon layer (`ic_launcher_monochrome.png` + `<monochrome>`); native
   menus/pause/result support mouse-hover and VR-gaze hover highlights
   (touch has no hover state; adb synthetic mouse-move did not exercise the
@@ -325,8 +372,9 @@ menus/HUD remain part of the engine rendering.
   gaps: host back-to-lobby keeps the room/peers alive in-process (lobby
   `RETURN TO ROOM`, verified with a Chrome guest) but not across app restarts;
   audible voice playback/capture and physical-device LAN
-  WebRTC without TURN were not verified (`-no-audio` emulator; mic
-  permission/state and frame path tested); live Lightning bet payouts need a
+  WebRTC without TURN were not verified (voice mic permission/state and frame
+  path tested; the 1.1.30 WAV audio backend validated music/custom-track/focus
+  output, not voice audio); live Lightning bet payouts need a
   linked NWC wallet/LNURL and were not exercised. The Web app's WebXR/OpenXR
   headset session equivalent remains unavailable in this environment.
 - Social: relay list is editable through a native prompt; live DM/profile
@@ -338,10 +386,14 @@ menus/HUD remain part of the engine rendering.
   clipboard, balance auto-refreshed after app restart). A real wallet service,
   `pay_invoice` and shop LNURL-pay purchase are implemented but not tested
   against live services; without `VITE_IE_SHOP_LUD16` the shop is read-only.
-- Gamepad analog axes and physical controller behavior are untested on
-  hardware; VR stereo split-view + gyro look + per-eye HUD/touch are verified
-  on the emulator, but WebXR/OpenXR headset sessions and a VR world-space menu
-  plane are not ported; no configurable touch layout yet.
+- Gamepad `BUTTON_START` pause/resume is emulator-verified via synthetic
+  `adb shell input gamepad` events; analog stick/trigger axes and physical
+  controller behavior are untested on hardware (`adb shell input` joystick
+  scroll only accepts scroll axes). VR stereo split-view + gyro look + per-eye
+  HUD/touch are verified on the emulator; WebXR/OpenXR headset sessions and a
+  VR world-space menu plane are not ported (Web `xr.ts` integration path is
+  now covered by `tests/xr-mock.test.ts` with a mock runtime); no configurable
+  touch layout yet.
 - High-score rows are saved locally as per-match GameScore groups (best 10
   groups per board, shared match timestamp, Web `hashCode` ordering) and
   briefings show up to 10 best-first rows per mode with Web-style same-match
@@ -351,8 +403,10 @@ menus/HUD remain part of the engine rendering.
   briefing showed `Infinity Fan - 00:00.367`), while a manually driven gate
   finish and live profile publication against relays were not exercised
   end-to-end. Custom soundtrack picking opens DocumentsUI and persists the
-  copy; audible playback of a picked file was not verified on the `-no-audio`
-  emulator.
+  copy; a seeded 20 s custom MP3 in the same prefs/files state was captured
+  through the WAV backend (`music source: custom ie_custom_music.mp3`,
+  dominant 880 Hz FFT peak), while playback through a physical speaker/headset
+  remains unverified.
 - Native post chain is double-buffered (`kFramesInFlight=2`, per-slot targets
   and query pools, per-swapchain-image depth) with whole-frame and first-eye
   per-pass GPU timestamp queries, dynamic offscreen render scaling 0.85/0.70
