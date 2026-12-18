@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstring>
 #include <functional>
+#include <set>
 
 #include "platform_services.h"
 #include "swappy/swappyVk.h"
@@ -1804,6 +1805,31 @@ void VulkanRenderer::destroyTexture(Texture* t) {
   if (t->image) vkDestroyImage(device_, t->image, nullptr);
   if (t->memory) vkFreeMemory(device_, t->memory, nullptr);
   delete t;
+}
+
+size_t VulkanRenderer::trimTextureCache() {
+  if (!device_ || deviceLost_) return 0;
+  std::set<Texture*> referenced;
+  if (fallback_) referenced.insert(fallback_);
+  if (uiTexture_) referenced.insert(uiTexture_);
+  for (const auto& kv : models_) {
+    if (!kv.second) continue;
+    for (Texture* t : kv.second->materialTextures) if (t) referenced.insert(t);
+  }
+  vkDeviceWaitIdle(device_);
+  size_t cleared = 0;
+  for (auto it = textures_.begin(); it != textures_.end();) {
+    Texture* t = it->second.get();
+    if (!t || it->first.rfind("__", 0) == 0 || referenced.count(t)) {
+      ++it;
+      continue;
+    }
+    destroyTexture(it->second.release());
+    it = textures_.erase(it);
+    ++cleared;
+  }
+  if (cleared) LOGI("texture cache trim: cleared %zu lazy GPU textures", cleared);
+  return cleared;
 }
 
 void VulkanRenderer::destroyBuffer(Buffer* b) {

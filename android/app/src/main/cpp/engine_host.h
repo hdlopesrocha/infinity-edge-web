@@ -285,6 +285,7 @@ class EngineHost {
   void hostReleaseShip(struct HostGuest& g);
   void addLocalScore(const std::string& type, const std::string& save, const std::string& name,
                      int points, int timeMs, int score, bool control, long long atOverride = 0);
+  void pruneLocalScores();
   struct GhostRecord {
     ie::Vec3 pos;
     ie::Quat rot;
@@ -363,6 +364,7 @@ class EngineHost {
   float bkDwellTime_ = 2.0f;
   std::string activeSlider_;
   std::string gazeTarget_;
+  std::string hoverRegion_;
   float gazeDwell_ = 0.0f;
   float gazeCooldown_ = 0.0f;
   float gazeX_ = 640.0f, gazeY_ = 360.0f, gazeProgress_ = 0.0f;
@@ -441,7 +443,8 @@ class EngineHost {
   bool padPauseHeld_ = false;
   bool padPausePressed_ = false;
   bool padActive_ = false;
-  // Local score persistence (per mode/save; keeps the best runs).
+  // Local score persistence (per mode/save; keeps up to 10 per-match runs
+  // grouped by match timestamp, matching Web GameScore history).
   struct LocalScoreRun {
     std::string type, save, name;
     int points = 0, timeMs = 0, score = 0;

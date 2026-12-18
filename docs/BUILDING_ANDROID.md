@@ -294,7 +294,7 @@ menus/HUD remain part of the engine rendering.
 - Launcher icon: adaptive + legacy mipmaps generated from the shared ship
   artwork (`res/mipmap-*/ic_launcher*`, `mipmap-anydpi-v26/*.xml`,
   `@color/ic_launcher_background`); manifest sets `android:icon` and
-  `android:roundIcon`. Version 1.1.27 (versionCode 32).
+  `android:roundIcon`. Version 1.1.28 (versionCode 33).
 
 ## Current limitations / untested configurations
 
@@ -305,11 +305,17 @@ menus/HUD remain part of the engine rendering.
   timestamp query pools and HUD staging; whole-frame and first-eye per-pass GPU
   timestamp queries, dynamic offscreen render scaling 0.85/0.70 and the
   sharp-ships overlay after zoom blur are implemented. Memory-pressure
-  `onTrimMemory`/`onLowMemory` trims CPU image/glyph caches on the render thread
-  (verified with `am send-trim-memory`); GPU device-loss recovery rebuilds the
+  `onTrimMemory`/`onLowMemory` trims CPU image/glyph caches and lazily loaded
+  GPU textures on the render thread (verified with `am send-trim-memory`, e.g.
+  `cleared 12 cached images, 115 cached glyphs, 3 GPU textures`); GPU
+  device-loss recovery rebuilds the
   renderer/pipelines/models on the same surface preserving CPU state and is
   emulator-verified through `debug.ie.simulate-loss` (1382 ms rebuild), though
-  real hardware device loss is untested. SwiftShader multi-pass emulator FPS
+  real hardware device loss is untested. Launcher icon includes a monochrome
+  themed-icon layer (`ic_launcher_monochrome.png` + `<monochrome>`); native
+  menus/pause/result support mouse-hover and VR-gaze hover highlights
+  (touch has no hover state; adb synthetic mouse-move did not exercise the
+  native mouse-hover path in the test emulator). SwiftShader multi-pass emulator FPS
   is ~10-14 at 1280x640 full scale, ~30 at q2 scale 0.70 (hardware GPU
   measurement pending).
 - Multiplayer: WebRTC host/guest and direct `ie-server` join work. Mid-match
@@ -324,7 +330,8 @@ menus/HUD remain part of the engine rendering.
   linked NWC wallet/LNURL and were not exercised. The Web app's WebXR/OpenXR
   headset session equivalent remains unavailable in this environment.
 - Social: relay list is editable through a native prompt; live DM/profile
-  polling works when relays are reachable; no contact picker/history paging.
+  polling works when relays are reachable; contact picker/history paging are
+  absent on Web too (native adds editable relay list).
 - NWC wallet: NIP-47 encryption/relay flow, Keystore persistence and UI were
   verified on the emulator against the local NIP-01 relay and a protocol-
   compatible mock wallet (`get_balance` = 1,234 sats, `make_invoice` copied to

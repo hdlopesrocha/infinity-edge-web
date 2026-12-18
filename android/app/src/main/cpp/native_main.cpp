@@ -204,6 +204,9 @@ void handleTouch(EngineHost* host, const GameActivityMotionEvent& ev) {
           host->onPointerEvent(pos.first, pos.second, 1);
           continue;
         }
+        // Mouse/trackpad hover (ACTION_HOVER_MOVE or pointer move without a
+        // pressed UI touch) drives the menu hover highlight.
+        if (gTouch.uiPointers.empty()) host->onPointerEvent(pos.first, pos.second, 3);
         gTouch.pointers[id] = pos;
       }
       recomputeHostInput(host);
@@ -222,6 +225,14 @@ void handleTouch(EngineHost* host, const GameActivityMotionEvent& ev) {
       gTouch.pointers.erase(id);
       if (id == gTouch.stickId) gTouch.stickId = -1;
       recomputeHostInput(host);
+      break;
+    }
+    case AMOTION_EVENT_ACTION_HOVER_MOVE: {
+      if (ev.pointerCount > 0) {
+        auto [id, pos] = pointerAt(0);
+        (void)id;
+        host->onPointerEvent(pos.first, pos.second, 3);
+      }
       break;
     }
     case AMOTION_EVENT_ACTION_CANCEL: {

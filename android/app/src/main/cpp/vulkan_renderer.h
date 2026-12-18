@@ -51,6 +51,9 @@ class VulkanRenderer {
   bool deviceLost() const { return deviceLost_; }
   /** Debug/automation hook: force the loss path on the next frame. */
   void simulateDeviceLost() { deviceLost_ = true; }
+  /** Drop lazily loaded GPU textures not referenced by any loaded model or
+   *  built-in "__" key (called under memory pressure; waits idle first). */
+  size_t trimTextureCache();
   bool setWindow(ANativeWindow* window, std::string* err);
   void loseWindow();
 

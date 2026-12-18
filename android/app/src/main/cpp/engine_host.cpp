@@ -1515,6 +1515,7 @@ void EngineHost::startLevel(const std::string& key, bool menuBackground) {
   gameFrozen_ = false;
   screen_ = menuBackground ? UiScreen::MainMenu : UiScreen::Game;
   pressedRegion_.clear();
+  hoverRegion_.clear();
   statusMessage_.clear();
   statusTimer_ = 0.0;
   shipSmokeAccum_ = 0.0f;
@@ -2507,7 +2508,19 @@ bool EngineHost::onPointerEvent(float x, float y, int phase) {
     }
     return "";
   };
+  if (phase == 3) {
+    const std::string h = hit();
+    if (h != hoverRegion_) {
+      hoverRegion_ = h;
+      if (screen_ == UiScreen::Paused) paintPause();
+      else if (screen_ == UiScreen::Result) paintResult();
+      else paintMenu();
+      renderer_.setHudImage(hudImage_);
+    }
+    return true;
+  }
   if (phase == 0) {
+    hoverRegion_.clear();
     pointerDownX_ = dx; pointerDownY_ = dy;
     pressedRegion_ = hit();
     pointerDragged_ = false;
@@ -2710,27 +2723,66 @@ void EngineHost::loadScores() {
 void EngineHost::addLocalScore(const std::string& type, const std::string& save, const std::string& name,
                                int points, int timeMs, int score, bool control, long long atOverride) {
   if (save.empty()) return;
-  auto better = [&](const LocalScoreRun& a, const LocalScoreRun& b) {
-    if (type == "TT") return a.timeMs < b.timeMs;
-    const int av = type == "CTF" ? a.points : a.score;
-    const int bv = type == "CTF" ? b.points : b.score;
-    return av > bv;
-  };
   LocalScoreRun nr;
   nr.type = type; nr.save = save; nr.name = replaceAllTabs(name);
   nr.points = points; nr.timeMs = timeMs; nr.score = score; nr.control = control;
   nr.at = atOverride > 0 ? atOverride : static_cast<long long>(std::time(nullptr));
-  bool updated = false;
-  for (LocalScoreRun& r : localScores_) {
-    if (r.type == nr.type && r.save == nr.save && r.name == nr.name) {
-      if (better(nr, r)) { r = nr; updated = true; }
-      goto write_out;
+  localScores_.push_back(nr);
+}
+
+void EngineHost::pruneLocalScores() {
+  // Group entries into match runs by (type, save, match Unix second) and keep
+  // the best 10 runs per board using Web GameScore.hashCode ordering. Entries
+  // from one match share the timestamp assigned in saveScoreAndPublish.
+  struct Group {
+    long long at = 0;
+    std::vector<LocalScoreRun> entries;
+    long long order = 0;
+    long long key = 0;
+  };
+  std::map<std::pair<std::string, std::string>, std::vector<Group>> boards;
+  for (const LocalScoreRun& r : localScores_) {
+    auto& groups = boards[{r.type, r.save}];
+    Group* g = nullptr;
+    if (r.at > 0) {
+      for (Group& cand : groups) if (cand.at == r.at) { g = &cand; break; }
+    }
+    if (!g) {
+      groups.push_back(Group{});
+      g = &groups.back();
+      g->at = r.at > 0 ? r.at : -1;
+    }
+    g->entries.push_back(r);
+  }
+  std::vector<LocalScoreRun> kept;
+  for (auto& board : boards) {
+    auto& groups = board.second;
+    for (Group& g : groups) {
+      const std::string& type = board.first.first;
+      if (type == "CTF") {
+        long long total = 0;
+        for (const LocalScoreRun& e : g.entries) total += e.control ? -e.points : e.points;
+        g.key = total;
+      } else if (type == "KOTS" || type == "SURV") {
+        long long best = 0;
+        for (const LocalScoreRun& e : g.entries) if (e.control) best = e.score;
+        g.key = -best;
+      } else {
+        long long total = 0;
+        for (const LocalScoreRun& e : g.entries) total = std::max(total, static_cast<long long>(e.timeMs) + 1);
+        g.key = total;
+      }
+    }
+    std::stable_sort(groups.begin(), groups.end(), [](const Group& a, const Group& b) {
+      return a.key < b.key;
+    });
+    const size_t keep = groups.size() > 10 ? 10 : groups.size();
+    for (size_t i = 0; i < keep; ++i) {
+      for (const LocalScoreRun& e : groups[i].entries) kept.push_back(e);
     }
   }
-  localScores_.push_back(nr);
-  updated = true;
-write_out:
-  if (!updated || dataDir_.empty()) return;
+  localScores_ = std::move(kept);
+  if (dataDir_.empty()) return;
   FILE* f = std::fopen((dataDir_ + "/ie_scores.txt").c_str(), "w");
   if (!f) return;
   for (const LocalScoreRun& r : localScores_) {
@@ -2760,6 +2812,7 @@ void EngineHost::saveScoreAndPublish() {
     addLocalScore(type, game_->savefile, name, points, timeMs, score, control, matchAt);
     if (control) ieandroid::publishScore(type, game_->savefile, name, points, timeMs, score);
   }
+  pruneLocalScores();
 }
 
 namespace {
@@ -5273,7 +5326,9 @@ void EngineHost::applyPendingMemoryTrim() {
   cpuImages_.clear();
   cpuImageTried_.clear();
   gGlyphCache.clear();
-  LOGI("memory trim level=%d: cleared %zu cached images, %zu cached glyphs", level, images, glyphs);
+  const size_t gpuTextures = renderer_.trimTextureCache();
+  LOGI("memory trim level=%d: cleared %zu cached images, %zu cached glyphs, %zu GPU textures", level,
+       images, glyphs, gpuTextures);
 }
 
 void EngineHost::render() {
@@ -6522,55 +6577,88 @@ void EngineHost::paintMenu() {
         ly += 16;
         textMid("HIGH SCORES", rightX + 20, ly, 14, 255, 255, 255, 204, 0, false, false);
         ly += 14 * 1.5f + 2;  // Web paintLines advance + next line gapBefore 2
-        // Web loadScores + GameScore.toVisual: best-first per mode, top 10
-        // rows, own run vs same-match opponents (same Unix second `at`).
-        std::vector<const LocalScoreRun*> runs;
+        // Web loadScores + GameScore.toVisual: per-match runs grouped by the
+        // shared match timestamp, best-first per mode, top 10 rows.
+        std::map<long long, std::vector<const LocalScoreRun*>> grouped;
+        long long fallbackAt = -1;
         for (const LocalScoreRun& r : localScores_) {
-          if (!r.control) continue;
           if (!briefingSave_.empty() && r.save != briefingSave_) continue;
           if (!briefingScoreType_.empty() && r.type != briefingScoreType_) continue;
-          runs.push_back(&r);
+          const long long key = r.at > 0 ? r.at : fallbackAt--;
+          grouped[key].push_back(&r);
         }
-        std::stable_sort(runs.begin(), runs.end(), [](const LocalScoreRun* a, const LocalScoreRun* b) {
-          if (a->type == "TT") return a->timeMs < b->timeMs;
-          if (a->type == "CTF") return a->points > b->points;
-          return a->score > b->score;
-        });
-        auto sameMatch = [](const LocalScoreRun& a, const LocalScoreRun& b) {
-          if (a.type != b.type || a.save != b.save || a.at <= 0 || b.at <= 0) return false;
-          return (a.at >= b.at ? a.at - b.at : b.at - a.at) <= 1;
+        struct BriefingGroup {
+          std::vector<const LocalScoreRun*> entries;
+          long long key = 0;
         };
-        std::vector<std::string> rows;
-        for (const LocalScoreRun* r : runs) {
-          if (rows.size() >= 10) break;
-          if (r->type == "TT") {
-            char buf[160];
-            std::snprintf(buf, sizeof(buf), "%s - %s", r->name.c_str(),
-                          formatTimeMs(static_cast<float>(r->timeMs)).c_str());
-            rows.push_back(buf);
-          } else if (r->type == "CTF") {
-            std::string line = r->name + " - " + std::to_string(r->points);
-            for (const LocalScoreRun& other : localScores_) {
-              if (other.control || !sameMatch(*r, other)) continue;
-              line += " : " + std::to_string(other.points);
-            }
-            rows.push_back(line);
-          } else if (r->type == "KOTS" || r->type == "SURV") {
-            bool haveRival = false;
-            int rivalBest = 0;
-            for (const LocalScoreRun& other : localScores_) {
-              if (other.control || !sameMatch(*r, other)) continue;
-              if (!haveRival || other.score > rivalBest) { rivalBest = other.score; haveRival = true; }
-            }
-            const std::string mine = r->type == "KOTS" ? formatClockMs(static_cast<float>(r->score))
-                                                       : std::to_string(r->score);
-            const std::string rival = !haveRival ? std::string("-")
-                                    : r->type == "KOTS" ? formatClockMs(static_cast<float>(rivalBest))
-                                                        : std::to_string(rivalBest);
-            rows.push_back(r->name + " - " + mine + " (" + rival + ")");
+        std::vector<BriefingGroup> groups;
+        for (auto& kv : grouped) {
+          bool hasControl = false;
+          for (const LocalScoreRun* e : kv.second) if (e->control) { hasControl = true; break; }
+          if (!hasControl) continue;
+          BriefingGroup g;
+          g.entries = kv.second;
+          const std::string& type = g.entries.front()->type;
+          if (type == "CTF") {
+            long long total = 0;
+            for (const LocalScoreRun* e : g.entries) total += e->control ? -e->points : e->points;
+            g.key = total;
+          } else if (type == "KOTS" || type == "SURV") {
+            long long best = 0;
+            for (const LocalScoreRun* e : g.entries) if (e->control) best = e->score;
+            g.key = -best;
           } else {
+            long long total = 0;
+            for (const LocalScoreRun* e : g.entries) total = std::max(total, static_cast<long long>(e->timeMs) + 1);
+            g.key = total;
+          }
+          groups.push_back(std::move(g));
+        }
+        std::stable_sort(groups.begin(), groups.end(), [](const BriefingGroup& a, const BriefingGroup& b) {
+          return a.key < b.key;
+        });
+        std::vector<std::string> rows;
+        for (const BriefingGroup& g : groups) {
+          if (rows.size() >= 10) break;
+          const std::string& type = g.entries.front()->type;
+          if (type == "TT") {
+            const LocalScoreRun* own = nullptr;
+            for (const LocalScoreRun* e : g.entries) if (e->control) { own = e; break; }
+            if (!own) continue;
             char buf[160];
-            std::snprintf(buf, sizeof(buf), "%s - %d", r->name.c_str(), r->score);
+            std::snprintf(buf, sizeof(buf), "%s - %s", own->name.c_str(),
+                          formatTimeMs(static_cast<float>(own->timeMs)).c_str());
+            rows.push_back(buf);
+          } else if (type == "CTF") {
+            std::string ret, name;
+            for (const LocalScoreRun* e : g.entries) {
+              if (e->control) {
+                ret = std::to_string(e->points) + ret;
+                name = e->name;
+              }
+            }
+            for (const LocalScoreRun* e : g.entries) {
+              if (!e->control) ret += " : " + std::to_string(e->points);
+            }
+            rows.push_back(name.empty() ? ret : name + " - " + ret);
+          } else if (type == "KOTS" || type == "SURV") {
+            const LocalScoreRun* ours = nullptr;
+            const LocalScoreRun* theirs = nullptr;
+            for (const LocalScoreRun* e : g.entries) {
+              if (e->control) ours = e;
+              else if (!theirs || e->score > theirs->score) theirs = e;
+            }
+            if (!ours) continue;
+            auto fmt = [&](int value) {
+              return type == "KOTS" ? formatClockMs(static_cast<float>(value)) : std::to_string(value);
+            };
+            rows.push_back((ours->name.empty() ? std::string("You") : ours->name) + " - " + fmt(ours->score) +
+                           " (" + (theirs ? fmt(theirs->score) : std::string("-")) + ")");
+          } else {
+            const LocalScoreRun* own = g.entries.front();
+            for (const LocalScoreRun* e : g.entries) if (e->control) { own = e; break; }
+            char buf[160];
+            std::snprintf(buf, sizeof(buf), "%s - %d", own->name.c_str(), own->score);
             rows.push_back(buf);
           }
         }
@@ -7595,6 +7683,20 @@ void EngineHost::paintMenu() {
     textMid("click outside to cancel", x + w * 0.5f, y + h - 20, 12, 255, 255, 255, 115, 1, false, false);
   }
 
+  // Pointer/gaze hover highlight (Web MenuUi hover styles) over the active
+  // region: mouse hover events use hoverRegion_, VR gaze uses gazeTarget_.
+  {
+    const std::string& target = gazeVisible_ && !gazeTarget_.empty() ? gazeTarget_ : hoverRegion_;
+    if (!target.empty()) {
+      for (auto it = regions_.rbegin(); it != regions_.rend(); ++it) {
+        if (it->id != target) continue;
+        p.fillRect(it->x, it->y, it->w, it->h, accent[0], accent[1], accent[2], 34);
+        p.strokeRect(it->x, it->y, it->w, it->h, accent[0], accent[1], accent[2], 170);
+        break;
+      }
+    }
+  }
+
   // VR gaze cursor + dwell ring (Web GazeCursor.vue): sweeps the menu with
   // head yaw/pitch and activates the hovered region after dwellTime_ seconds.
   if (gazeVisible_) {
@@ -7719,6 +7821,14 @@ void EngineHost::paintPause() {
   p.strokeRect(x0, 560, 160, 160, accent[0], accent[1], accent[2], 71);
   textMid("leave match", x0 + 80, 560 + 80 + 1, 16, accent[0], accent[1], accent[2], 255, 1, true);
   addRegion("pause:leave", x0, 560, 160, 160);
+  if (!hoverRegion_.empty()) {
+    for (auto it = regions_.rbegin(); it != regions_.rend(); ++it) {
+      if (it->id != hoverRegion_) continue;
+      p.fillRect(it->x, it->y, it->w, it->h, accent[0], accent[1], accent[2], 34);
+      p.strokeRect(it->x, it->y, it->w, it->h, accent[0], accent[1], accent[2], 170);
+      break;
+    }
+  }
 }
 
 void EngineHost::paintResult() {
@@ -7812,6 +7922,14 @@ void EngineHost::paintResult() {
   p.strokeRect(x0, 560, 160, 160, accent[0], accent[1], accent[2], 71);
   textMid("back", x0 + 80, 560 + 80 + 1, 16, accent[0], accent[1], accent[2], 255, 1, true);
   addRegion("back", x0, 560, 160, 160);
+  if (!hoverRegion_.empty()) {
+    for (auto it = regions_.rbegin(); it != regions_.rend(); ++it) {
+      if (it->id != hoverRegion_) continue;
+      p.fillRect(it->x, it->y, it->w, it->h, accent[0], accent[1], accent[2], 34);
+      p.strokeRect(it->x, it->y, it->w, it->h, accent[0], accent[1], accent[2], 170);
+      break;
+    }
+  }
 }
 
 void EngineHost::uploadHud(int, int) {}
