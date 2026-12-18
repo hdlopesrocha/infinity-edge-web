@@ -376,10 +376,9 @@ reference it. In-game menus/HUD remain part of the engine rendering.
 - Launcher icon: adaptive + legacy mipmaps generated from the shared ship
   artwork (`res/mipmap-*/ic_launcher*`, `mipmap-anydpi-v26/*.xml`,
   `@color/ic_launcher_background`); manifest sets `android:icon` and
-  `android:roundIcon`. Version 1.1.33 (versionCode 38; modern renderer
-  programme: instanced billboards, Vulkan suballocator/async uploads/descriptor
-  cache/pipeline cache, Web capability/render-scale/quality tiers and stats
-  export/overlay).
+  `android:roundIcon`. Version 1.1.34 (versionCode 39; modern renderer
+  programme plus game-styled Web landing page with live 3D backdrop, original
+  game logo/icons/buttons, mission-briefing holo card and actions rail).
 - Shared-engine 1.1.32 follow-ups: the shared level parser was factored into
   `parseLevelJson`/`LevelTable::put` for browser-hosted WASM roster overrides;
   `GameMap` records procedural cloud billboard placements and `MatchStream`'s
