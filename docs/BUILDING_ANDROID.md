@@ -81,6 +81,7 @@ adb shell setprop debug.ie.level ctf-easy
 adb shell setprop debug.ie.result off   # or: victory | gold | silver | bronze | draw | defeat
 adb shell setprop debug.ie.overlay 1    # debug metrics panel over the live HUD (0/off hides it)
 adb shell setprop debug.ie.simulate-loss 1   # one-shot hook: force the VK_ERROR_DEVICE_LOST rebuild path
+adb shell setprop debug.ie.finish 1          # one-shot hook: win after countdown + 180 ghost records (saves ghost/scores)
 ```
 
 Runtime logging (`InfinityEdge` tag) reports Vulkan device/capabilities, the
@@ -287,7 +288,7 @@ menus/HUD remain part of the engine rendering.
 - Launcher icon: adaptive + legacy mipmaps generated from the shared ship
   artwork (`res/mipmap-*/ic_launcher*`, `mipmap-anydpi-v26/*.xml`,
   `@color/ic_launcher_background`); manifest sets `android:icon` and
-  `android:roundIcon`. Version 1.1.24 (versionCode 29).
+  `android:roundIcon`. Version 1.1.25 (versionCode 30).
 
 ## Current limitations / untested configurations
 
@@ -328,13 +329,17 @@ menus/HUD remain part of the engine rendering.
   hardware; VR stereo split-view + gyro look + per-eye HUD/touch are verified
   on the emulator, but WebXR/OpenXR headset sessions and a VR world-space menu
   plane are not ported; no configurable touch layout yet.
-- High-score rows are saved locally and briefings show local best runs, and
-  winning runs attempt NIP-78 profile publication; Time Trial ghost loading and
-  rendering were verified with a generated `TT_E_01.ghs`, but ghost save on a
-  real winning Time Trial finish and profile publication on a real match result
-  were not exercised end-to-end. Custom soundtrack picking opens DocumentsUI
-  and persists the copy; audible playback of a picked file was not verified on
-  the `-no-audio` emulator.
+- High-score rows are saved locally and briefings show up to 10 best-first
+  rows per mode with Web-style same-match CTF/KOTS/SURV rival formatting
+  (local storage keeps the best run per `(type, save, name)` rather than Web's
+  per-match GameScore history array), and winning runs attempt NIP-78 profile
+  publication; Time Trial ghost save-on-win + reload was verified end-to-end
+  with `debug.ie.finish` + thrust (`TT_E_01.ghs`, 180 records, 367 ms score;
+  briefing showed `Infinity Fan - 00:00.367`), while a manually driven gate
+  finish and live profile publication against relays were not exercised
+  end-to-end. Custom soundtrack picking opens DocumentsUI and persists the
+  copy; audible playback of a picked file was not verified on the `-no-audio`
+  emulator.
 - Native post chain runs single-buffered (`kFramesInFlight=1`); double-buffered
   targets are future work (whole-frame and first-eye per-pass GPU timestamp
   queries, dynamic offscreen render scaling 0.85/0.70 at quality levels 1/2

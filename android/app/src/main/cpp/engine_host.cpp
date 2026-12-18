@@ -1218,6 +1218,12 @@ bool EngineHost::init(AAssetManager* mgr, ANativeWindow* window, std::string* er
     const std::string ov = systemProp("debug.ie.overlay");
     debugOverlay_ = !ov.empty() && ov != "0" && ov != "off" && ov != "false" && ov != "none";
   }
+  // Optional one-shot automation hook: finish the launched level as a win
+  // after the countdown (exercises real score saving, Nostr publish and ghost
+  // save-on-win without driving a whole Time Trial by hand).
+  const std::string finishProp = systemProp("debug.ie.finish");
+  debugFinish_ = !finishProp.empty() && finishProp != "0" && finishProp != "off" &&
+                 finishProp != "false" && finishProp != "none";
   // Optional direct-launch for testing/automation.
   const std::string prop = systemProp("debug.ie.level");
   if (!prop.empty() && levels_.get(prop)) {
@@ -2702,7 +2708,7 @@ void EngineHost::loadScores() {
 }
 
 void EngineHost::addLocalScore(const std::string& type, const std::string& save, const std::string& name,
-                               int points, int timeMs, int score, bool control) {
+                               int points, int timeMs, int score, bool control, long long atOverride) {
   if (save.empty()) return;
   auto better = [&](const LocalScoreRun& a, const LocalScoreRun& b) {
     if (type == "TT") return a.timeMs < b.timeMs;
@@ -2713,7 +2719,7 @@ void EngineHost::addLocalScore(const std::string& type, const std::string& save,
   LocalScoreRun nr;
   nr.type = type; nr.save = save; nr.name = replaceAllTabs(name);
   nr.points = points; nr.timeMs = timeMs; nr.score = score; nr.control = control;
-  nr.at = static_cast<long long>(std::time(nullptr));
+  nr.at = atOverride > 0 ? atOverride : static_cast<long long>(std::time(nullptr));
   bool updated = false;
   for (LocalScoreRun& r : localScores_) {
     if (r.type == nr.type && r.save == nr.save && r.name == nr.name) {
@@ -2741,6 +2747,7 @@ void EngineHost::saveScoreAndPublish() {
                    : game_->gameType == ie::GameType::TT ? "TT"
                    : game_->gameType == ie::GameType::KOTS ? "KOTS" : "SURV";
   if (!game_->selected || !game_->selected->team) return;
+  const long long matchAt = static_cast<long long>(std::time(nullptr));
   for (const auto& kv : game_->teams) {
     const ie::Team* t = kv.second.get();
     if (t->objects.empty()) continue;
@@ -2750,7 +2757,7 @@ void EngineHost::saveScoreAndPublish() {
     const int timeMs = static_cast<int>(std::lround(t->timeMs));
     const int score = game_->gameType == ie::GameType::KOTS ? static_cast<int>(std::lround(t->hillMs))
                     : game_->gameType == ie::GameType::SURV ? static_cast<int>(std::lround(t->kills)) : 0;
-    addLocalScore(type, game_->savefile, name, points, timeMs, score, control);
+    addLocalScore(type, game_->savefile, name, points, timeMs, score, control, matchAt);
     if (control) ieandroid::publishScore(type, game_->savefile, name, points, timeMs, score);
   }
 }
@@ -4527,6 +4534,17 @@ void EngineHost::tick(float dtSeconds) {
       hostTickEvents_.explosions = game_->explosions;
     }
     if (screen_ == UiScreen::Game) {
+      if (debugFinish_ && game_ && !game_->finished && game_->gameType != ie::GameType::BACK &&
+          game_->startCountdownMs <= 0.0f && ghostRecords_.size() >= 180) {
+        debugFinish_ = false;
+        game_->resultSet = true;
+        game_->resultWon = true;
+        game_->resultReward = "Gold";
+        game_->resultMessage.clear();
+        game_->finished = true;
+        LOGI("debug.ie.finish: forcing victory on level=%s (ghost records=%zu)", levelKey_.c_str(),
+             ghostRecords_.size());
+      }
       if (game_->finished && game_->resultSet) {
         if (hostStep) hostStreamStep();
         finishedNow = true;
@@ -6503,23 +6521,62 @@ void EngineHost::paintMenu() {
         ly += 16;
         textMid("HIGH SCORES", rightX + 20, ly, 14, 255, 255, 255, 204, 0, false, false);
         ly += 14 * 1.5f + 2;  // Web paintLines advance + next line gapBefore 2
-        std::vector<std::string> rows;
+        // Web loadScores + GameScore.toVisual: best-first per mode, top 10
+        // rows, own run vs same-match opponents (same Unix second `at`).
+        std::vector<const LocalScoreRun*> runs;
         for (const LocalScoreRun& r : localScores_) {
           if (!r.control) continue;
           if (!briefingSave_.empty() && r.save != briefingSave_) continue;
           if (!briefingScoreType_.empty() && r.type != briefingScoreType_) continue;
-          char buf[128];
-          if (r.type == "TT") std::snprintf(buf, sizeof(buf), "%s - %s", r.name.c_str(), formatTimeMs(static_cast<float>(r.timeMs)).c_str());
-          else if (r.type == "CTF") std::snprintf(buf, sizeof(buf), "%s - %d", r.name.c_str(), r.points);
-          else if (r.type == "KOTS") std::snprintf(buf, sizeof(buf), "%s - %s", r.name.c_str(), formatClockMs(static_cast<float>(r.score)).c_str());
-          else std::snprintf(buf, sizeof(buf), "%s - %d", r.name.c_str(), r.score);
-          rows.push_back(buf);
+          runs.push_back(&r);
         }
-        std::sort(rows.begin(), rows.end());
+        std::stable_sort(runs.begin(), runs.end(), [](const LocalScoreRun* a, const LocalScoreRun* b) {
+          if (a->type == "TT") return a->timeMs < b->timeMs;
+          if (a->type == "CTF") return a->points > b->points;
+          return a->score > b->score;
+        });
+        auto sameMatch = [](const LocalScoreRun& a, const LocalScoreRun& b) {
+          if (a.type != b.type || a.save != b.save || a.at <= 0 || b.at <= 0) return false;
+          return (a.at >= b.at ? a.at - b.at : b.at - a.at) <= 1;
+        };
+        std::vector<std::string> rows;
+        for (const LocalScoreRun* r : runs) {
+          if (rows.size() >= 10) break;
+          if (r->type == "TT") {
+            char buf[160];
+            std::snprintf(buf, sizeof(buf), "%s - %s", r->name.c_str(),
+                          formatTimeMs(static_cast<float>(r->timeMs)).c_str());
+            rows.push_back(buf);
+          } else if (r->type == "CTF") {
+            std::string line = r->name + " - " + std::to_string(r->points);
+            for (const LocalScoreRun& other : localScores_) {
+              if (other.control || !sameMatch(*r, other)) continue;
+              line += " : " + std::to_string(other.points);
+            }
+            rows.push_back(line);
+          } else if (r->type == "KOTS" || r->type == "SURV") {
+            bool haveRival = false;
+            int rivalBest = 0;
+            for (const LocalScoreRun& other : localScores_) {
+              if (other.control || !sameMatch(*r, other)) continue;
+              if (!haveRival || other.score > rivalBest) { rivalBest = other.score; haveRival = true; }
+            }
+            const std::string mine = r->type == "KOTS" ? formatClockMs(static_cast<float>(r->score))
+                                                       : std::to_string(r->score);
+            const std::string rival = !haveRival ? std::string("-")
+                                    : r->type == "KOTS" ? formatClockMs(static_cast<float>(rivalBest))
+                                                        : std::to_string(rivalBest);
+            rows.push_back(r->name + " - " + mine + " (" + rival + ")");
+          } else {
+            char buf[160];
+            std::snprintf(buf, sizeof(buf), "%s - %d", r->name.c_str(), r->score);
+            rows.push_back(buf);
+          }
+        }
         if (rows.empty()) {
           textMid("no scores yet", rightX + 20, ly, 12, 255, 255, 255, 115, 0, false, false);
         } else {
-          for (size_t i = 0; i < rows.size() && i < 5; ++i) {
+          for (size_t i = 0; i < rows.size() && i < 10; ++i) {
             textMid(rows[i], rightX + 20, ly, 12, 255, 255, 255, 184, 0, false, false);
             ly += 12 * 1.45f + 2;
           }

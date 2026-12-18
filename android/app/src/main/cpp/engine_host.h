@@ -284,7 +284,7 @@ class EngineHost {
   void hostSendError(const std::string& pubkey, const std::string& message);
   void hostReleaseShip(struct HostGuest& g);
   void addLocalScore(const std::string& type, const std::string& save, const std::string& name,
-                     int points, int timeMs, int score, bool control);
+                     int points, int timeMs, int score, bool control, long long atOverride = 0);
   struct GhostRecord {
     ie::Vec3 pos;
     ie::Quat rot;
@@ -347,6 +347,7 @@ class EngineHost {
   int netRttMs_ = -1;
   double netPingSentAt_ = -1.0;
   bool debugOverlay_ = false;
+  bool debugFinish_ = false;
   bool sharpOverlayLogged_ = false;
   double hudTimer_ = 0.0;
   double logTimer_ = 0.0;
