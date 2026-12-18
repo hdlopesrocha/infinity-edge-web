@@ -299,3 +299,25 @@ A change is done only when:
    Platform-specific by design).
 5. Performance claims backed by measurements in
    `docs/RENDERING_PERFORMANCE.md`.
+
+## 14. Android APK release standard (mandatory)
+
+All hdlopesrocha projects with Android APKs share one GitHub Releases asset naming convention:
+
+| Asset | Pattern | Purpose |
+| --- | --- | --- |
+| Versioned APK | `<App>-v<X.Y.Z>.apk` | Immutable APK for release tag `vX.Y.Z` |
+| Latest alias | `<App>-latest.apk` | Byte-identical copy of the versioned APK, refreshed on every stable release |
+
+Rules:
+- Every stable GitHub Release MUST attach both the versioned APK and the latest alias (plus checksums/notes where the repo publishes them).
+- Public download links MUST target the latest alias via `https://github.com/hdlopesrocha/<repo>/releases/latest/download/<App>-latest.apk` so they always resolve to the newest stable release.
+- Never publish unsigned or mismatched release assets; never move, delete or reuse a published tag — bump the version instead.
+- Keep `.github/workflows/release.yml`, `src/game/releases.ts`, release notes and portfolio links aligned with these asset names.
+- For this repository `<App>` is `InfinityEdge`: `InfinityEdge-vX.Y.Z.apk` and `InfinityEdge-latest.apk`, for example:
+  - `InfinityEdge-v1.1.34.apk`
+  - `InfinityEdge-latest.apk`
+  - latest URL: `https://github.com/hdlopesrocha/infinity-edge-web/releases/latest/download/InfinityEdge-latest.apk`
+- The historical `InfinityEdge-android.apk` asset may remain attached for old clients, but new releases must always publish the versioned and latest-alias names. `.github/workflows/normalize-apk-assets.yml` backfills the standard names on the latest release when needed.
+
+Release reminder: bump `versionName`/`versionCode` in `android/app/build.gradle.kts`, update `CHANGELOG`/notes, push tag `vX.Y.Z`; the **Release Android APK** workflow runs the visual gates, builds the APK, publishes `InfinityEdge-vX.Y.Z.apk`, `InfinityEdge-latest.apk`, legacy `InfinityEdge-android.apk` and checksums. After release run `npm run deploy` so https://hdlopesrocha.github.io/infinity-edge-web/ serves the updated landing page.

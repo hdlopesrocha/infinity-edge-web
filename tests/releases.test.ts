@@ -20,8 +20,25 @@ describe('landing page release lookup', () => {
   it('points at the repository GitHub releases endpoints', () => {
     expect(GITHUB_RELEASES_URL).toBe('https://github.com/hdlopesrocha/infinity-edge-web/releases');
     expect(GITHUB_RELEASES_API_URL).toBe('https://api.github.com/repos/hdlopesrocha/infinity-edge-web/releases?per_page=10');
-    expect(ANDROID_APK_ASSET_NAME).toBe('InfinityEdge-android.apk');
-    expect(GITHUB_LATEST_APK_URL).toBe('https://github.com/hdlopesrocha/infinity-edge-web/releases/latest/download/InfinityEdge-android.apk');
+    expect(ANDROID_APK_ASSET_NAME).toBe('InfinityEdge-latest.apk');
+    expect(GITHUB_LATEST_APK_URL).toBe('https://github.com/hdlopesrocha/infinity-edge-web/releases/latest/download/InfinityEdge-latest.apk');
+  });
+
+  it('prefers the standard latest alias, then versioned APK, over legacy assets', () => {
+    const pickedLatest = pickApkAsset({
+      assets: [
+        asset('InfinityEdge-android.apk'),
+        asset('InfinityEdge-v1.1.34.apk'),
+        asset('InfinityEdge-latest.apk', 'https://example.test/latest.apk', 28_000_000),
+      ],
+    });
+    expect(pickedLatest?.name).toBe('InfinityEdge-latest.apk');
+    expect(pickedLatest?.downloadUrl).toBe('https://example.test/latest.apk');
+
+    const pickedVersioned = pickApkAsset({
+      assets: [asset('InfinityEdge-android.apk'), asset('InfinityEdge-v1.1.34.apk')],
+    });
+    expect(pickedVersioned?.name).toBe('InfinityEdge-v1.1.34.apk');
   });
 
   it('picks the arm64/universal APK asset when a release has several', () => {

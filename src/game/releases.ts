@@ -8,8 +8,11 @@
 export const GITHUB_REPO = 'hdlopesrocha/infinity-edge-web';
 export const GITHUB_RELEASES_URL = `https://github.com/${GITHUB_REPO}/releases`;
 export const GITHUB_LATEST_RELEASE_URL = `${GITHUB_RELEASES_URL}/latest`;
-/** Stable asset name uploaded by the release workflow for every version. */
-export const ANDROID_APK_ASSET_NAME = 'InfinityEdge-android.apk';
+/**
+ * Stable latest-alias asset name published on every release alongside the
+ * immutable `InfinityEdge-vX.Y.Z.apk` build (shared APK naming convention).
+ */
+export const ANDROID_APK_ASSET_NAME = 'InfinityEdge-latest.apk';
 export const GITHUB_LATEST_APK_URL = `${GITHUB_LATEST_RELEASE_URL}/download/${ANDROID_APK_ASSET_NAME}`;
 export const GITHUB_RELEASES_API_URL = `https://api.github.com/repos/${GITHUB_REPO}/releases?per_page=10`;
 
@@ -70,8 +73,12 @@ export function pickApkAsset(release: ReleaseLike): ApkAsset | null {
     });
   }
   if (candidates.length === 0) return null;
-  // Prefer an arm64/universal package if a release publishes several ABIs.
-  const preferred = candidates.find((a) => /arm64|universal/i.test(a.name));
+  // Prefer the standard latest alias, then an arm64/universal package, then a
+  // versioned release APK (`InfinityEdge-vX.Y.Z.apk`), then any APK.
+  const preferred =
+    candidates.find((a) => /-latest\.apk$/i.test(a.name)) ??
+    candidates.find((a) => /arm64|universal/i.test(a.name)) ??
+    candidates.find((a) => /-v\d+\.\d+\.\d+\.apk$/i.test(a.name));
   return preferred ?? candidates[0];
 }
 

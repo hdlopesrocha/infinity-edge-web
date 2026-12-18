@@ -1,0 +1,76 @@
+name: Normalize latest APK assets
+
+# Backfills the shared release naming convention on the current latest release:
+#   InfinityEdge-vX.Y.Z.apk  (immutable versioned APK)
+#   InfinityEdge-latest.apk  (byte-identical latest alias)
+# Legacy InfinityEdge-android.apk is preserved for older clients.
+on:
+  push:
+    branches: [master]
+    paths:
+      - '.github/workflows/normalize-apk-assets.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  normalize:
+    name: Backfill versioned + latest APK aliases
+    runs-on: ubuntu-latest
+    steps:
+      - name: Normalize latest release APK assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          APP_NAME="InfinityEdge"
+          TAG="$(gh release view --json tagName -q .tagName)"
+          VERSION="${TAG#v}"
+          VERSIONED="${APP_NAME}-v${VERSION}.apk"
+          LATEST="${APP_NAME}-latest.apk"
+          LEGACY="${APP_NAME}-android.apk"
+          echo "Latest release: $TAG -> $VERSIONED + $LATEST"
+
+          TMP="$(mktemp -d)"
+          mapfile -t ASSETS < <(gh release view "$TAG" --json assets -q '.assets[].name')
+          printf 'Existing assets: %s\n' "${ASSETS[*]}"
+
+          SRC=""
+          for candidate in "$LATEST" "$VERSIONED" "$LEGACY"; do
+            if printf '%s\n' "${ASSETS[@]}" | grep -Fxq "$candidate"; then
+              SRC="$candidate"
+              break
+            fi
+          done
+          if [ -z "$SRC" ]; then
+            SRC="$(printf '%s\n' "${ASSETS[@]}" | grep -i '\.apk$' | head -1 || true)"
+          fi
+          [ -n "$SRC" ] || { echo "No APK asset found on $TAG" >&2; exit 1; }
+          echo "Source APK asset: $SRC"
+
+          gh release download "$TAG" --pattern "$SRC" --dir "$TMP" --clobber
+          cp "$TMP/$SRC" "$TMP/$VERSIONED"
+          cp "$TMP/$SRC" "$TMP/$LATEST"
+          SUM_VERSIONED="$(sha256sum "$TMP/$VERSIONED" | cut -d' ' -f1)"
+          SUM_LATEST="$(sha256sum "$TMP/$LATEST" | cut -d' ' -f1)"
+          [ "$SUM_VERSIONED" = "$SUM_LATEST" ] || { echo "Hash mismatch between versioned and latest alias" >&2; exit 1; }
+
+          gh release upload "$TAG" "$TMP/$VERSIONED" "$TMP/$LATEST" --clobber
+
+          # Keep SHA256SUMS.txt in sync (preserve non-APK entries if any).
+          if printf '%s\n' "${ASSETS[@]}" | grep -Fxq "SHA256SUMS.txt"; then
+            gh release download "$TAG" --pattern SHA256SUMS.txt --dir "$TMP" --clobber
+            grep -vF -e "  $VERSIONED" -e "  $LATEST" "$TMP/SHA256SUMS.txt" > "$TMP/SHA256SUMS.new" || true
+          else
+            : > "$TMP/SHA256SUMS.new"
+          fi
+          {
+            cat "$TMP/SHA256SUMS.new"
+            printf '%s  %s\n' "$SUM_VERSIONED" "$VERSIONED"
+            printf '%s  %s\n' "$SUM_LATEST" "$LATEST"
+          } > "$TMP/SHA256SUMS.txt"
+          gh release upload "$TAG" "$TMP/SHA256SUMS.txt" --clobber
+
+          gh release view "$TAG" --json url,assets --jq '{url: .url, assets: [.assets[].name]}'

@@ -84,26 +84,40 @@ jobs:
             adb install -r android/app/build/outputs/apk/debug/app-debug.apk
             npm run android:visual:gate
 
-      - name: Prepare APK asset
+      - name: Prepare APK assets
         run: |
-          cp android/app/build/outputs/apk/debug/app-debug.apk InfinityEdge-android.apk
-          unzip -l InfinityEdge-android.apk | grep -q "assets/shaders/shader_layout.json"
-          unzip -l InfinityEdge-android.apk | grep -q "assets/shaders/lit.vert.spv"
-          unzip -l InfinityEdge-android.apk | grep -q "assets/assets/models/SIM.json"
-          unzip -l InfinityEdge-android.apk | grep -q "assets/assets/fonts/DejaVuSans-Bold.ttf"
-          unzip -l InfinityEdge-android.apk | grep -q "assets/assets/fonts/NotoSans-Bold.ttf"
-          unzip -l InfinityEdge-android.apk | grep -q "assets/assets/sounds/sound.mp3"
-          unzip -l InfinityEdge-android.apk | grep -q "res/mipmap-anydpi-v26/ic_launcher.xml"
-          unzip -l InfinityEdge-android.apk | grep -q "lib/arm64-v8a/libinfinityedge.so"
-          unzip -l InfinityEdge-android.apk | grep -q "lib/x86_64/libinfinityedge.so"
-          sha256sum InfinityEdge-android.apk | tee apk.sha256
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          src="android/app/build/outputs/apk/debug/app-debug.apk"
+          versioned="InfinityEdge-v${version}.apk"
+          latest="InfinityEdge-latest.apk"
+          legacy="InfinityEdge-android.apk"
+          cp "$src" "$versioned"
+          cp "$versioned" "$latest"
+          cp "$versioned" "$legacy"
+          unzip -l "$versioned" | grep -q "assets/shaders/shader_layout.json"
+          unzip -l "$versioned" | grep -q "assets/shaders/lit.vert.spv"
+          unzip -l "$versioned" | grep -q "assets/assets/models/SIM.json"
+          unzip -l "$versioned" | grep -q "assets/assets/fonts/DejaVuSans-Bold.ttf"
+          unzip -l "$versioned" | grep -q "assets/assets/fonts/NotoSans-Bold.ttf"
+          unzip -l "$versioned" | grep -q "assets/assets/sounds/sound.mp3"
+          unzip -l "$versioned" | grep -q "res/mipmap-anydpi-v26/ic_launcher.xml"
+          unzip -l "$versioned" | grep -q "lib/arm64-v8a/libinfinityedge.so"
+          unzip -l "$versioned" | grep -q "lib/x86_64/libinfinityedge.so"
+          sha256sum "$versioned" "$latest" "$legacy" > SHA256SUMS.txt
+          sha256sum "$versioned" > apk.sha256
+          cat SHA256SUMS.txt
 
       - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          set -euo pipefail
           tag="${GITHUB_REF_NAME}"
           version="${tag#v}"
+          versioned="InfinityEdge-v${version}.apk"
+          latest="InfinityEdge-latest.apk"
+          legacy="InfinityEdge-android.apk"
           sha="$(cut -d' ' -f1 apk.sha256)"
           cat > notes.md <<NOTES
           Native Android build of Infinity Edge ${version}.
@@ -127,9 +141,9 @@ jobs:
           - Requires Android 8.0+ (API 26) and a Vulkan-capable device
           - Installable APK signed with the Android debug key for this build; allow installation from unknown sources when prompted
 
-          APK: \`InfinityEdge-android.apk\`
+          APKs: \`InfinityEdge-v${version}.apk\` (versioned) · \`InfinityEdge-latest.apk\` (latest alias) · \`InfinityEdge-android.apk\` (legacy alias)
           SHA-256: \`${sha}\`
           NOTES
-          gh release create "${tag}" InfinityEdge-android.apk \
+          gh release create "${tag}" "$versioned" "$latest" "$legacy" SHA256SUMS.txt \
             --title "Infinity Edge ${version}" \
             --notes-file notes.md
