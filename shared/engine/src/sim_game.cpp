@@ -370,6 +370,74 @@ bool LevelTable::load(const std::string& dir, std::string* err) {
   }, err);
 }
 
+bool parseLevelJson(const std::string& key, const std::string& file, const std::string& text,
+                    Level* out, std::string* err) {
+  Json j;
+  try {
+    j = Json::parse(text);
+  } catch (const std::exception& e) {
+    if (err) *err = file + ": " + e.what();
+    return false;
+  }
+  Level lv;
+  lv.key = key;
+  lv.file = file;
+  const Json& desc = j["description"];
+  lv.type = desc["type"].asString("BACK");
+  lv.name = desc["name"].asString();
+  lv.save = desc["save"].asString();
+  lv.sky = desc["sky"].asString("Sky1");
+  lv.size = static_cast<float>(desc["size"].asNumber(2048));
+  if (lv.size == 0) lv.size = 2048;
+  lv.text = desc["text"].asString();
+  for (const Json& o : j["objects"].items()) {
+    LevelObject lo;
+    lo.team = o["team"].asString();
+    lo.type = o["type"].asString();
+    lo.model = o["model"].asString();
+    lo.position = o["position"].asString();
+    lo.name = o["name"].asString();
+    lo.life = o["life"].asString();
+    if (o["amount"].isNumber()) {
+      lo.amount = o["amount"].asInt();
+      lo.hasAmount = true;
+    }
+    lv.objects.push_back(lo);
+  }
+  lv.camaraName = j["camara"]["name"].asString();
+  lv.camaraValue = j["camara"]["value"].asString();
+  for (const Json& a : j["actions"].items()) {
+    LevelAction la;
+    la.name = a["name"].asString();
+    la.from = a["from"].asString();
+    la.to = a["to"].asString();
+    lv.actions.push_back(la);
+  }
+  for (const Json& g : j["goals"].items()) {
+    LevelGoalSet gs;
+    gs.reward = g["reward"].asString("None");
+    gs.message = g["message"].asString();
+    for (const Json& goal : g["goals"].items()) {
+      LevelGoal lg;
+      lg.name = goal["name"].asString();
+      lg.value = goal["value"].asString();
+      gs.goals.push_back(lg);
+    }
+    lv.goals.push_back(gs);
+  }
+  lv.importGhost = j["importGhost"].asString();
+  if (out) *out = std::move(lv);
+  return true;
+}
+
+bool LevelTable::put(const std::string& key, const std::string& file, const std::string& text,
+                     std::string* err) {
+  Level lv;
+  if (!parseLevelJson(key, file, text, &lv, err)) return false;
+  levels_[key] = std::move(lv);
+  return true;
+}
+
 bool LevelTable::loadFromReader(Reader reader, std::string* err) {
   for (const auto& kv : kLevelFiles) {
     std::string text;
@@ -377,61 +445,7 @@ bool LevelTable::loadFromReader(Reader reader, std::string* err) {
       if (err) *err = std::string("cannot open level ") + kv.second;
       return false;
     }
-    Json j;
-    try {
-      j = Json::parse(text);
-    } catch (const std::exception& e) {
-      if (err) *err = std::string(kv.second) + ": " + e.what();
-      return false;
-    }
-    Level lv;
-    lv.key = kv.first;
-    lv.file = kv.second;
-    const Json& desc = j["description"];
-    lv.type = desc["type"].asString("BACK");
-    lv.name = desc["name"].asString();
-    lv.save = desc["save"].asString();
-    lv.sky = desc["sky"].asString("Sky1");
-    lv.size = static_cast<float>(desc["size"].asNumber(2048));
-    if (lv.size == 0) lv.size = 2048;
-    lv.text = desc["text"].asString();
-    for (const Json& o : j["objects"].items()) {
-      LevelObject lo;
-      lo.team = o["team"].asString();
-      lo.type = o["type"].asString();
-      lo.model = o["model"].asString();
-      lo.position = o["position"].asString();
-      lo.name = o["name"].asString();
-      lo.life = o["life"].asString();
-      if (o["amount"].isNumber()) {
-        lo.amount = o["amount"].asInt();
-        lo.hasAmount = true;
-      }
-      lv.objects.push_back(lo);
-    }
-    lv.camaraName = j["camara"]["name"].asString();
-    lv.camaraValue = j["camara"]["value"].asString();
-    for (const Json& a : j["actions"].items()) {
-      LevelAction la;
-      la.name = a["name"].asString();
-      la.from = a["from"].asString();
-      la.to = a["to"].asString();
-      lv.actions.push_back(la);
-    }
-    for (const Json& g : j["goals"].items()) {
-      LevelGoalSet gs;
-      gs.reward = g["reward"].asString("None");
-      gs.message = g["message"].asString();
-      for (const Json& goal : g["goals"].items()) {
-        LevelGoal lg;
-        lg.name = goal["name"].asString();
-        lg.value = goal["value"].asString();
-        gs.goals.push_back(lg);
-      }
-      lv.goals.push_back(gs);
-    }
-    lv.importGhost = j["importGhost"].asString();
-    levels_[lv.key] = std::move(lv);
+    if (!put(kv.first, kv.second, text, err)) return false;
   }
   return true;
 }

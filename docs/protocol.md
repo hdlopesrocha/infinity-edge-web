@@ -91,9 +91,12 @@ the server resolves them under its root and refuses anything else.
 
 ## Game channel
 
-The same frames are also produced by the browser-hosted multiplayer match
-(`src/game/mp/host.ts`); the WebRTC/Nostr room and signalling layer around it
-is documented in [multiplayer.md](multiplayer.md). (`server/`, `src/game/netgame.ts`, `src/game/protocol.ts`)
+The same frames are also produced by the browser-hosted multiplayer match and
+by Web offline play: both run the shared C++ `ie::Game` + `MatchStream` via
+WebAssembly (`shared/engine/wasm/wasm_api.cpp`, `src/game/wasm/sharedsim.ts`,
+`src/game/mp/wasmhost.ts`), so Web, Android and the server use one simulation.
+The WebRTC/Nostr room and signalling layer around it is documented in
+[multiplayer.md](multiplayer.md). (`server/`, `src/game/netgame.ts`, `src/game/protocol.ts`)
 
 A second, independent channel on the same frame format. Here an **authoritative
 C++ server** (`server/`) owns the game logic and every model position; the web
@@ -115,8 +118,10 @@ build/server/ie-server --port 8091 --root dist         # http://127.0.0.1:8091/g
 `?game=` accepts `/game` (same origin), `host:port`, a full `ws(s)://` URL, or
 `1` (meaning `ws://<page host>:8091/game`). `VITE_IE_GAME_WS` and
 `window.__IE_GAME_WS` work as fallbacks. **With none configured — or when the
-join fails or times out (15 s) — the page falls back to the local offline
-`GameInstance`, so the original single-player game stays playable.** On an
+join fails or times out (15 s) — the page runs the local authoritative session
+from the shared C++ core compiled to WebAssembly (`tools/wasm-build.mjs` →
+committed `src/game/wasm/ie_wasm.js`), which streams the same binary frames
+through `NetGame`; there is no separate TS gameplay simulation path.** On an
 `https:` page a bare path becomes `wss://`; because the C++ server only speaks
 plain `ws://`, the Vite dev server proxies `/game` to it
 (`IE_GAME_PROXY`, default `ws://127.0.0.1:8091`), which is how the HTTPS dev
@@ -171,6 +176,7 @@ paused client never leaves the server flying on a stale stick.
 | `u16 decorCount` + (`f32` pos ×3, `f32` scale) each | miniStar billboards: scenery the client recreates |
 | `u8 hasSun` (+ 3×`f32` pos, `f32` radius) | KOTS sun |
 | `u8 hasRegion` (+ 3×`f32` pos, `f32` radius) | KOTS scoring region |
+| **(trailing v1 extension)** `u16 cloudCount` + (`u8 variant`, `f32` pos ×3, `f32` scale, `f32` alpha) each | procedural cloud billboards generated from the shared visual RNG; old clients stop after `hasRegion` and ignore trailing bytes, new decoders treat absent/empty as no clouds |
 
 ### `Snapshot` (30 Hz)
 
@@ -213,7 +219,9 @@ for Life3, one otherwise), `u8 outside` (+ 2×`f32` left/total),
 `u8 missileWarn`, `u8 lockOn`, `u8 homings`, `u8 nitroPct`,
 `u8 teamCount` + (`str name`, `f32 points`, `f32 kills`, `f32 hillMs`,
 `f32 timeMs`) each, `u8 shipCount` + (`u32 id`, `u8 lifePct`) each,
-`u32 selectedId`, `u8 finished`.
+`u32 selectedId`, `u8 finished`, **(trailing v1 extension)** `u8 aimbot`
+(player ship HILocal auto-aim engaged; old senders omit it and decoders
+default false).
 
 `speed` is the selected ship's velocity magnitude; the client pins its drawn
 velocity to it so the HUD readout and the zoom blur match the server exactly.
@@ -221,7 +229,10 @@ velocity to it so the HUD readout and the zoom blur match the server exactly.
 ### Client behaviour (`src/game/netgame.ts`)
 
 * `NetGame extends GameInstance` and is **render-only**: it applies
-  Scene/Snapshot/Events/Hud and never steps the simulation.
+  Scene/Snapshot/Events/Hud and never steps the simulation. Offline and
+  browser-hosted games pass a local `WasmLocalTransport` whose `pump(dtMs)`
+  advances the shared C++ session at a fixed 30 Hz; remote server/guest links
+  receive frames asynchronously.
 * **Interpolation gutter**: each new snapshot restarts a 33 ms segment from
   wherever the object is currently drawn towards the new pose, so 30 Hz
   snapshots look smooth at any frame rate.

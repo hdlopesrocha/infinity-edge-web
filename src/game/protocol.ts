@@ -114,6 +114,15 @@ export interface NetSphere {
   radius: number;
 }
 
+export interface NetCloud {
+  x: number;
+  y: number;
+  z: number;
+  variant: number;
+  scale: number;
+  alpha: number;
+}
+
 export interface NetScene {
   gameType: number;
   levelKey: string;
@@ -128,6 +137,8 @@ export interface NetScene {
   decor: NetDecor[];
   sun: NetSphere | null;
   region: NetSphere | null;
+  /** Trailing protocol v1 extension; absent/empty on older senders. */
+  clouds?: NetCloud[];
 }
 
 export type NetEvent =
@@ -176,6 +187,8 @@ export interface NetHud {
   ships: { id: number; pct: number }[];
   selectedId: number;
   finished: boolean;
+  /** Trailing v1 extension; false on old senders. */
+  aimbot?: boolean;
 }
 
 export interface NetResult {
@@ -485,6 +498,17 @@ export function encodeScene(s: NetScene): Uint8Array {
     w.f32(s.region.z);
     w.f32(s.region.radius);
   }
+  if (s.clouds && s.clouds.length > 0) {
+    w.u16(s.clouds.length);
+    for (const c of s.clouds) {
+      w.u8(c.variant & 0xff);
+      w.f32(c.x);
+      w.f32(c.y);
+      w.f32(c.z);
+      w.f32(c.scale);
+      w.f32(c.alpha);
+    }
+  }
   return w.data();
 }
 
@@ -579,6 +603,7 @@ export function encodeHud(h: NetHud): Uint8Array {
   }
   w.u32(h.selectedId);
   w.u8(h.finished ? 1 : 0);
+  w.u8(h.aimbot ? 1 : 0);
   return w.data();
 }
 
@@ -633,9 +658,19 @@ export function decodeScene(r: Reader): NetScene {
   if (r.u8()) {
     region = { x: r.f32(), y: r.f32(), z: r.f32(), radius: r.f32() };
   }
+  const clouds: NetCloud[] = [];
+  if (r.remaining >= 2) {
+    const cloudCount = r.u16();
+    for (let i = 0; i < cloudCount; i++) {
+      const variant = r.u8();
+      clouds.push({
+        variant, x: r.f32(), y: r.f32(), z: r.f32(), scale: r.f32(), alpha: r.f32(),
+      });
+    }
+  }
   return {
     gameType, levelKey, title, text, mapSize, sky, matchTimeMs, playerId,
-    models, teams, decor, sun, region,
+    models, teams, decor, sun, region, clouds,
   };
 }
 
@@ -721,9 +756,10 @@ export function decodeHud(r: Reader): NetHud {
   for (let i = 0; i < shipCount; i++) ships.push({ id: r.u32(), pct: r.u8() });
   const selectedId = r.u32();
   const finished = r.u8() !== 0;
+  const aimbot = r.remaining >= 1 ? r.u8() !== 0 : false;
   return {
     tick, matchLeft, countdownSec, deathCause, life, outside, respawn, speed,
-    missileWarn, lockOn, homings, nitroPct, teams, ships, selectedId, finished,
+    missileWarn, lockOn, homings, nitroPct, teams, ships, selectedId, finished, aimbot,
   };
 }
 

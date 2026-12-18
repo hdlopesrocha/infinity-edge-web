@@ -572,7 +572,7 @@ export class GameInstance {
     }
   }
 
-  private onFinish(): void {
+  protected onFinish(): void {
     if (!this.result) return;
     if (this.result.won) {
       const gs = this.getGameScore();

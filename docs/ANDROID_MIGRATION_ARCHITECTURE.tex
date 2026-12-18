@@ -44,12 +44,12 @@ The most important architectural finding is that the C++ simulation in
 \code{proto.cpp}, \code{json.cpp}) is a reusable, tested shared-engine seed.
 It is compiled by CMake as \code{ie\_sim}, links into \code{ie-server} and the
 C++ unit tests, and is independent of sockets and WebRTC. The Android target
-will compile this core directly through the NDK on a shared engine target,
-while an incremental, measured migration brings the Web target onto the same
-C++ core via WebAssembly for the subsystems that benefit. The existing
-TypeScript simulation remains the Web reference until each subsystem is
-verified in parity tests; no second Android-only gameplay implementation will be
-created.
+compiled this core directly through the NDK on a shared engine target, and the
+Web target now runs the same C++ core via a committed Emscripten WebAssembly
+bridge (offline play and browser-hosted rooms; see the 1.1.32 implementation
+update below). The legacy TypeScript simulation remains only the visual menu
+backdrop, the deterministic parity oracle and headless test fixture; no
+platform-specific second gameplay implementation exists.
 
 The Web shaders are currently inline template strings in four TypeScript files
 (32 shader stages total: 20 exported/fragment programs in
@@ -198,7 +198,7 @@ sphere/box/ray tests. \code{camera.ts} is an XNA-compatible chase/orbit camera
 \toprule
 Subsystem & Current implementation (files) & Web dependencies & Share status & Migration / adapter notes\\
 \midrule
-Physics & \code{game/physics.ts}; C++ \code{sim\_game.cpp} presets/\code{nextPosition} & gl-matrix, JS numbers & Shareable C++ core + TS parity & Android uses \code{ie\_sim}; Web stays TS until WASM step. Fixed dt 30\,Hz in server; JS display dt offline.\\
+Physics & \code{game/physics.ts}; C++ \code{sim\_game.cpp} presets/\code{nextPosition} & gl-matrix, JS numbers & Shareable C++ core + TS parity & Android/server/Web-WASM run shared \code{ie\_core} at fixed 30\,Hz; legacy TS remains parity oracle.\\
 Collision & \code{objects.ts} ray/sphere + \code{map.ts} octree queries; C++ \code{sim\_objects.cpp}, \code{sim\_octree.cpp} & gl-matrix & Shareable C++ core & Keep octree algorithm identical; add cross-language replay tests.\\
 AI & \code{game/ai.ts} command classes (\code{AIGoPoint}, \code{AIFlagCap}, \code{HILocal}, etc.); C++ \code{ai.cpp} & JS classes, team/objects & Shareable C++ core & Factory table must match; compare deterministic decision traces.\\
 Weapons/entities & \code{objects.ts} (1576 lines), \code{instance.ts}; C++ \code{sim.h} objects (SpaceShip/Bullet/HomingMissile/Flag/etc.) & renderer, RC, audio events & Shareable C++ core & C++ emits Sfx/Voice/Explosion events; native renderer maps events to visuals/audio.\\
@@ -343,9 +343,9 @@ are clients).
 \node[box,right=of assets] (shaders) {shared/shaders/\\GLSL algorithms + manifest};
 \node[box,below=of cfg] (eng) {shared/engine/include/ie\\RHI, input, audio, storage, game API};
 \node[box,right=of eng] (core) {shared/engine/src\\C++17 simulation + protocol};
-\node[box,right=of core] (wasm) {Emscripten/WASM future\\same core for Web};
+\node[box,right=of core] (wasm) {Emscripten/WASM active\\same core for Web};
 \node[box,below=of eng] (vk) {Android native\\Kotlin/GameActivity + Vulkan RHI};
-\node[box,right=of vk] (webgl) {Web existing\\Vue/TS + WebGL2 RHI};
+\node[box,right=of vk] (webgl) {Web\\Vue/TS + WebGL2 RHI\\+ ie\_core WASM};
 \node[box,below=of vk] (apk) {Android APK\\AAssetManager, Keystore, AAudio};
 \node[box,right=of apk] (browser) {Web build\\Vite, HTTP/WS, WebAudio};
 \foreach \a/\b in {cfg/eng,assets/eng,shaders/eng,eng/core,core/wasm,eng/vk,eng/webgl,vk/apk,webgl/browser} \draw[arrow] (\a)--(\b);
@@ -366,14 +366,17 @@ are clients).
   \code{ie::Game}, ticks it on a fixed 30\,Hz simulation clock and feeds the
   renderer.\ JNI calls only for lifecycle, input batches, asset/config paths and
   metrics snapshots.
-\item \textbf{Web stays TypeScript initially.} Evaluate WASM integration in a
-  measured phase: compile \code{ie\_core} (minus OpenSSL/zlib dependencies or
-  using WASM-compatible replacements) to \code{.wasm} with Emscripten and
-  compare bundle size, load time, debug complexity, deterministic parity and
-  performance on representative scenes. Migrate subsystem-by-subsystem
-  (physics/collision/AI first; rendering never moves to WASM).
-\item \textbf{No big-bang rewrite:} keep TS as reference oracle with shared
-  deterministic traces/replays; compare state hashes per tick.
+\item \textbf{Web WASM integration (implemented in 1.1.32):} \code{ie\_core}
+  plus a C API bridge (\code{shared/engine/wasm/wasm\_api.cpp}) is compiled to
+  a single-file ES module with Emscripten 7.0.5 and zlib port
+  (\code{src/game/wasm/ie\_wasm.js}, source SHA-256 stamped). Offline Web play
+  and browser-hosted rooms drive the shared \code{ie::Game} + \code{MatchStream}
+  through the existing \code{NetGame} protocol client; rendering never moves
+  to WASM. Bundle delta measured at +20.7\,kB gzip; no Web FPS speedup is
+  claimed.
+\item \textbf{No big-bang rewrite:} the legacy TS simulation stays as the
+  deterministic parity oracle/menu backdrop; shared replay fixtures and WASM
+  parity/host/NetGame tests gate the runtime path.
 \end{enumerate}
 
 \subsection{Graphics backend abstraction}
@@ -633,7 +636,7 @@ Phase & Scope & Deliverables & Exit criteria\\
 1 & Shared resources \& build infra & Extract \code{shared/shaders}, Vite shader plugin + Vulkan SPIR-V build/validation, shared config JSON + schema validation, shared asset source directory, C++ shared core CMake scaffold & Web builds/tests pass; shader validation (ES + SPIR-V) passes; C++ core builds/tests pass\\
 2 & Native Android foundation & Gradle/GameActivity/Compose project, NDK/CMake app, JNI boundaries, Vulkan instance/device/swapchain, capability query, lifecycle/surface recreation, basic frame \& diagnostics & APK builds (if NDK/SDK available); native app renders frame; lifecycle recovery implemented/tested\\
 3 & Native rendering pipeline & Progressive parity: swapchain/camera/depth/geometry, materials/lighting, sky, models/levels, billboards/smoke/flares, post, HUD/UI & Reference scenes compared; features tracked in parity doc\\
-4 & Shared game engine & C++ core into Android engine + incremental Web WASM evaluation; deterministic replay parity tests; config-driven data & Shared sim drives Android; Web tests unchanged; parity traces pass\\
+4 & Shared game engine & C++ core into Android engine + Web WASM local/host bridge; deterministic replay parity tests; config-driven data & Shared sim drives Android and Web runtime; Web tests/visual gate/room e2e pass; parity traces pass\\
 5 & Android game integration & Input/touch, audio, menus/settings/pause, persistence, loading/streaming, quality profiles & Playable native game; touch controls configurable\\
 6 & Multiplayer & Shared protocol, native WS + WebRTC/Nostr, dedicated server interop, room auth & All Web/Android/server combinations pass\\
 7 & Wallet \& services & Keystore secure storage, NWC over native relay, shop/scores & NWC functionality preserved or limitation documented; secrets never stored plaintext\\
@@ -650,8 +653,8 @@ Risk & Severity & Mitigation / validation\\
 \midrule
 NDK/Vulkan toolchain not available in CI/device & High & Report explicitly; host shader validation with glslangValidator/spirv-val; provide Gradle/CMake reproducible build; test emulator/device where available.\\
 Shader divergence WebGL2 vs Vulkan (precision, depth range, winding, Y-flip, discard, sRGB) & High & Single shared sources + generated wrappers; reference scenes with tolerance metrics; per-backend depth range/winding tests; profile precision on vendors.\\
-TS/C++ simulation drift (float behavior, AI, goals) & High & Deterministic seeds/replays, shared tests, state hashes per tick; keep TS as oracle during migration.\\
-WASM complexity/perf/debug cost & Medium & Evaluate after native/Web baseline; incremental subsystem migration; measure bundle/startup; do not move rendering.\\
+TS/C++ simulation drift (float behavior, AI, goals) & High & Deterministic seeds/replays, shared tests, state hashes per tick; TS retained as parity oracle; Web runtime now uses shared C++ WASM.\\
+WASM complexity/perf/debug cost & Medium & Implemented in 1.1.32: committed single-file module with source-hash gate, shared replay/host/NetGame tests, measured bundle delta (+20.7\,kB gzip); rendering stays in TS/WebGL.\\
 WebGL2 feature gaps (compute/indirect/3D texture?) & Medium & Capability abstraction; keep CPU culling/batched fallback; don't require Vulkan-only features for shared visuals.\\
 Vulkan capability fragmentation (float targets, ASTC, multiview, indirect) & High & Runtime feature/format queries; fallbacks RGBA8/CPU culling; device profiles from capabilities; test multiple GPUs.\\
 Tile-based GPU bandwidth/attachment overhead & High & Minimize targets/passes; reduced-res effects; load/store ops; profile GPU timers; quality profiles.\\
@@ -683,8 +686,9 @@ Performance claims/thermal throttling & Medium & Instrumentation, percentiles, A
 
 \begin{enumerate}
 \item \textbf{Web existing:} \code{npm run typecheck}, \code{npm test}
-  (Vitest; 301 passed/1 skipped at baseline), \code{npm run build},
-  browser verification tools (\code{tools/verify.mjs}, e2e tools) as available.
+  (Vitest; 334 passed/1 skipped at 1.1.32 including WASM source-hash/replay/host/
+  NetGame/roster tests), \code{npm run build}, browser verification tools
+  (\code{tools/verify.mjs}, e2e tools) as available.
 \item \textbf{C++/shared:} \code{ctest} (\code{test\_sim}, \code{test\_nostr});
   new shared-engine tests; deterministic replay/state comparison between TS
   and C++ (\code{shared/config/replay-parity.json}, Time-Trial + CTF AI traces,
@@ -717,8 +721,7 @@ Performance claims/thermal throttling & Medium & Instrumentation, percentiles, A
 \item Single shader algorithms source across WebGL2 and Vulkan, reducing
   divergence bugs while allowing backend-specific optimizations.
 \item Shared C++ simulation/protocol/config eliminates duplicated gameplay
-  rules and powers both the server and Android; future WASM path can converge
-  Web too.
+  rules and powers the server, Android and Web (via WASM) alike.
 \item Shared content and data-driven configuration reduce asset duplication
   and balance drift.
 \item Explicit capability/quality system and measured optimization plan
@@ -733,9 +736,12 @@ Performance claims/thermal throttling & Medium & Instrumentation, percentiles, A
 \item \textbf{NDK/Vulkan availability and device coverage:} confirm exact NDK
   version/Gradle/AGP toolchain available in target environment and test on real
   devices across GPU vendors; emulator/software Vulkan is not representative.
-\item \textbf{WASM migration threshold:} determine which shared C++ subsystems
-  deliver measurable benefit on Web without hurting load time, debuggability or
-  browser compatibility; evaluate after native baseline.
+\item \textbf{WASM migration threshold (resolved for gameplay in 1.1.32):}
+  the complete shared simulation/protocol now runs on Web via WASM offline and
+  for browser-hosted rooms; bundle impact measured (+20.7\,kB gzip) and
+  source-hash/replay/host/NetGame/visual/room gates pass. Further subsystem
+  migration (rendering) is intentionally not planned; Web renderer stays
+  WebGL 2.
 \item \textbf{Vulkan GLES fallback:} decide whether a GLES backend is needed
   based on measured Android API/Vulkan 1.1+ coverage; default remains Vulkan.
 \item \textbf{Texture compression format:} validate ASTC vs ETC2/KTX2 Basis
@@ -830,8 +836,12 @@ following Phase~1--2 changes have been implemented and are reflected in
   quality, Swappy frame pacing and device-loss recovery are implemented and
   emulator-verified as recorded in \code{docs/PLATFORM\_PARITY.md}. Remaining
   validation blockers are physical-device/GPU/audio-hardware checks,
-  WebXR/OpenXR headset runtime, live NWC/LNURL/shop/payout services, Web WASM
-  migration (no \code{emcc}/emsdk) and Android emulator visual capture in CI.
+  WebXR/OpenXR headset runtime, live NWC/LNURL/shop/payout services and
+  physical-controller/thermal validation. Android emulator visual capture in CI
+  and the Web WASM shared-simulation migration are complete (the latter in
+  1.1.32: shared \code{ie\_core} + \code{MatchStream} via committed
+  \code{src/game/wasm/ie\_wasm.js}, offline + browser-hosted rooms, 334 Web
+  tests passed/1 skipped, room e2e 41 checks, visual gate 4/4).
 \end{itemize}
 
 \end{document}

@@ -30,7 +30,9 @@ import type { RewardType } from './team';
 import { SKY_HSB } from './config';
 import { smartAIRequested } from './ai';
 import { decodeMessage, encodeMessage } from './net';
+import { loadGhostFile } from './ghost';
 import { webSocketTransport } from './mp/transport';
+import { LocalWasmTransport } from './wasm/sharedsim';
 import type { GameTransport } from './mp/transport';
 import {
   decodeError, decodeEvents, decodeHud, decodePong, decodeResult, decodeScene, decodeSnapshot,
@@ -99,6 +101,14 @@ function sqDist(a: vec3, b: vec3): number {
   return dx * dx + dy * dy + dz * dz;
 }
 
+export interface NetGameOpenOptions {
+  /** Level save slot used by local high scores (from the level JSON). */
+  savefile?: string;
+  /** Optional Time-Trial ghost file imported/saved by this level. */
+  ghostFile?: string | null;
+  levelText?: string;
+}
+
 /** Per-object interpolation state: where it is drawn and where it is going. */
 class Track {
   readonly prevPos = new Float32Array(3);
@@ -141,14 +151,26 @@ export class NetGame extends GameInstance {
   private lastPingAt = 0;
   private lastInputAt = 0;
   private beatTimer = 0;
+  private ghostStarted = false;
+  private finishRecorded = false;
 
   private constructor(renderer: Renderer, rc: RC) {
     super(renderer, rc);
   }
 
+  private static applyOpenOptions(gi: NetGame, opts?: NetGameOpenOptions): void {
+    if (!opts) return;
+    if (opts.savefile !== undefined) gi.savefile = opts.savefile;
+    if (opts.ghostFile !== undefined) gi.ghostFile = opts.ghostFile;
+    if (opts.levelText !== undefined) gi.levelText = opts.levelText;
+  }
+
   /** Connects to a WebSocket server, joins `levelKey`, resolves on Scene. */
-  static async open(renderer: Renderer, rc: RC, url: string, levelKey: string): Promise<NetGame> {
+  static async open(
+    renderer: Renderer, rc: RC, url: string, levelKey: string, opts?: NetGameOpenOptions,
+  ): Promise<NetGame> {
     const gi = new NetGame(renderer, rc);
+    NetGame.applyOpenOptions(gi, opts);
     let ws: WebSocket;
     try {
       ws = new WebSocket(url);
@@ -162,12 +184,15 @@ export class NetGame extends GameInstance {
   /**
    * Same, over any prepared transport - the multiplayer mode hands in an open
    * RTC data channel to the browser host instead of a WebSocket to the C++
-   * server. The wire frames are identical.
+   * server, and offline play hands in the local WASM simulation transport. The
+   * wire frames are identical.
    */
   static async openTransport(
     renderer: Renderer, rc: RC, transport: GameTransport, levelKey: string,
+    opts?: NetGameOpenOptions,
   ): Promise<NetGame> {
     const gi = new NetGame(renderer, rc);
+    NetGame.applyOpenOptions(gi, opts);
     await gi.connect(transport, levelKey);
     return gi;
   }
@@ -175,6 +200,11 @@ export class NetGame extends GameInstance {
   /** Last measured round-trip time to the server (Ping/Pong). */
   get rtt(): number {
     return this.latencyMs;
+  }
+
+  /** The in-process shared-WASM transport when this is a local/offline game. */
+  get localWasm(): LocalWasmTransport | null {
+    return this.transport instanceof LocalWasmTransport ? this.transport : null;
   }
 
   // ------------------------------------------------------------ connection
@@ -332,6 +362,10 @@ export class NetGame extends GameInstance {
           reward: res.reward as RewardType,
           message: res.message || null,
         };
+        if (!this.finishRecorded) {
+          this.finishRecorded = true;
+          this.onFinish();
+        }
         break;
       }
       case GameMsg.Pong: {
@@ -361,9 +395,12 @@ export class NetGame extends GameInstance {
 
   private async prepareScene(s: NetScene): Promise<void> {
     this.scene = s;
-    this.levelKey = s.levelKey;
-    this.levelTitle = s.title;
-    this.levelText = s.text;
+    if (!this.levelKey) this.levelKey = s.levelKey;
+    if (!this.levelTitle) this.levelTitle = s.title;
+    if (!this.levelText) this.levelText = s.text;
+    this.ghostRecords = [];
+    this.ghostStarted = false;
+    this.finishRecorded = false;
     this.gameType = (GAME_TYPE_ORDER[s.gameType] as GameType | undefined) ?? 'BACK';
     this.matchTimeMs = s.matchTimeMs;
     this.playerId = s.playerId;
@@ -373,6 +410,10 @@ export class NetGame extends GameInstance {
     this.map.rng = lcg(123456789);
     this.skyHsb = SKY_HSB[s.sky] ?? [0, 1, 1];
     await this.rc.preload(s.models, SCENE_TEXTURES);
+    if (this.ghostFile) {
+      const best = await loadGhostFile(this.ghostFile);
+      if (best) this.bestGhostRecords = best;
+    }
     const sky = this.rc.model('Sky1');
     if (sky) {
       const lod0 = sky.solid[0] ?? sky.color[0];
@@ -405,6 +446,20 @@ export class NetGame extends GameInstance {
         for (const d of s.decor) {
           new Billboard(
             this.map, ambient, vec3.fromValues(d.x, d.y, d.z), tex, d.scale, 1, MINI_STAR_MAX_ANGULAR,
+          );
+        }
+      }
+      // Procedural cloud layer: the shared sim recorded the cloud RNG placements
+      // and Scene streams them (trailing v1 extension) so WASM/server matches
+      // keep the level's cloud look like the TS local simulation.
+      const clouds = s.clouds ?? [];
+      if (ambient && clouds.length > 0) {
+        const texs = this.rc.cloudTextures();
+        for (const c of clouds) {
+          const cloudTex = texs[c.variant] ?? texs[0] ?? null;
+          if (!cloudTex) continue;
+          new Billboard(
+            this.map, ambient, vec3.fromValues(c.x, c.y, c.z), cloudTex, c.scale, c.alpha,
           );
         }
       }
@@ -686,6 +741,7 @@ export class NetGame extends GameInstance {
       this.map.respawned = h.respawn
         ? [{ obj: sel, elapsed: h.respawn.total - h.respawn.left, max: h.respawn.total }]
         : [];
+      (sel as unknown as { aimbotActive?: boolean }).aimbotActive = h.aimbot === true;
     }
     // Marker labels: the life percentage of every other ship.
     for (const s of h.ships) {
@@ -694,6 +750,30 @@ export class NetGame extends GameInstance {
         obj.life.center = s.pct;
       }
     }
+    this.captureGhost(h);
+  }
+
+  /** Time-Trial ghost capture at the authoritative 30 Hz HUD cadence. */
+  private captureGhost(h: NetHud): void {
+    if (this.gameType === 'BACK' || !this.selectedObject) return;
+    const tr = this.tracks.get(this.playerId);
+    const selected = this.selectedObject;
+    const pos: vec3 = tr
+      ? vec3.fromValues(tr.curPos[0], tr.curPos[1], tr.curPos[2])
+      : vec3.clone(selected.pos);
+    const rot: quat = tr
+      ? [tr.curRot[0], tr.curRot[1], tr.curRot[2], tr.curRot[3]] as unknown as quat
+      : [selected.rot[0], selected.rot[1], selected.rot[2], selected.rot[3]] as unknown as quat;
+    if (h.countdownSec > 0) {
+      if (!this.ghostStarted) {
+        this.ghostStarted = true;
+        this.ghostRecords.push({ pos, rot, timeMs: 0 });
+      }
+      return;
+    }
+    this.ghostStarted = true;
+    this.ghostRecords.push({ pos, rot, timeMs: selected.team?.timeMs ?? 0 });
+    if (this.ghostRecords.length > 30000) this.ghostRecords.shift();
   }
 
   // --------------------------------------------------------------- render
@@ -706,6 +786,9 @@ export class NetGame extends GameInstance {
   }
 
   override update(dtMs: number): void {
+    // Local authoritative transports advance their fixed 30 Hz session here;
+    // remote transports omit pump and receive frames asynchronously.
+    this.transport?.pump?.(dtMs);
     // Pre-match hold: the world stands still; only the camera is placed.
     if (this.startCountdownMs > 0) {
       if (this.selectedObject) {

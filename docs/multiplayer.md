@@ -4,10 +4,10 @@ Infinity Edge can be played with friends: one player **creates a room** in the
 browser, the room is announced on public [Nostr](https://github.com/nostr-protocol/nips)
 relays, and every other player connects straight to the creator's browser over
 **WebRTC data channels**. There is no game server of ours in the path — the
-browser that created the room runs the authoritative simulation (the same local
-simulation the single-player game uses) and streams the match to its guests
-with the binary protocol the C++ server also speaks (`docs/protocol.md`,
-"Game channel").
+browser that created the room runs the authoritative shared C++ simulation
+(`ie::Game` compiled to WebAssembly; the exact same `ie_core` and `MatchStream`
+as Android, the C++ server and Web offline play) and streams the match to its
+guests with the binary protocol (`docs/protocol.md`, "Game channel").
 
 The whole lobby is **painted into the WebGL frame** (`src/game/mp/lobbyui.ts`
 through `renderer.uiOverlay`): the multiplayer route renders no HTML at all.
@@ -143,21 +143,27 @@ only the author's key can replace or delete it.
 
 ## Match channel
 
-The host streams the same frames the C++ server sends (`server/src/session.cpp`
-is the reference, `src/game/mp/host.ts` the browser implementation):
+The host streams the same frames the C++ server sends. The browser host is a
+thin `WasmHostSession` adapter (`src/game/mp/wasmhost.ts`) around the shared
+WASM bridge (`shared/engine/wasm/wasm_api.cpp` / `src/game/wasm/sharedsim.ts`),
+which owns one `ie::Game` + `MatchStream` and one `PlayerView`/outbox per guest.
+`src/game/mp/host.ts` remains the TypeScript host session used by unit tests
+and legacy embedding; runtime browser rooms use the shared WASM host.
 
 - on Join: `Scene` (level, model table, teams + enemy masks, decor, sun/region,
-  **this guest's ship id**), then the first `Snapshot` (every live object), `Hud`.
-- every 30 Hz wire tick (the browser sim runs at the display rate): `Snapshot`
-  (spawns/poses/removals), `Events` (voices, sfx, explosions), `Hud` (personal:
-  life pools, timers, speed, lock state, team table, per-ship life percentages).
+  cloud billboards, **this guest's ship id**), then the first `Snapshot` (every
+  live object), `Hud`.
+- every fixed 30 Hz wire tick (the shared WASM bridge ticks at the same fixed
+  `TICK_MS` as the server/Android): `Snapshot` (spawns/poses/removals),
+  `Events` (voices, sfx, explosions), `Hud` (personal: life pools, timers,
+  speed, lock state, team table, per-ship life percentages).
 - when the match ends: `Result`, then the room closes.
 
 Guest input (`Input` frames: stick, throttle, fire, homing, nitro) steers the
-guest's ship through the regular `HILocal` intelligence with a remote control
-shim, so remote ships fly exactly like the local player's. Explosions replay on
-every client from the event's seed; sounds are evaluated per viewpoint (each
-guest hears distance/pan from its own ship).
+guest's ship through the shared `HILocal` intelligence with the guest's own
+`PlayerInput`, so remote ships fly exactly like the local player's. Explosions
+replay on every client from the event's seed; sounds are evaluated per
+viewpoint (each guest hears distance/pan from its own ship).
 
 ## Waiting room (browser-hosted rooms)
 

@@ -87,6 +87,35 @@ export interface GuestSummary {
   name: string;
 }
 
+/**
+ * The match-host surface the room manager drives. Implemented by the TS
+ * HostSession (tests / legacy) and WasmHostSession (shared C++ simulation).
+ */
+export interface HostMatchSession {
+  onGuests: ((list: GuestSummary[]) => void) | null;
+  onGuestClosed: ((id: number) => void) | null;
+  onPauseChanged: ((paused: boolean, names: string) => void) | null;
+  readonly netPaused: boolean;
+  readonly netPausedBy: string;
+  readonly finished: boolean;
+  readonly guestCount: number;
+  suspendedGuests(): { id: number; name: string }[];
+  guestList(): GuestSummary[];
+  debugGuests(): Record<string, unknown>[];
+  setHostTeam(team: string): void;
+  setGuestTeam(pubkey: string, team: string): void;
+  guestShip(id: number): SpaceShip | null;
+  addGuest(info: GuestInfo): number;
+  removeGuest(id: number, closeTransport?: boolean): void;
+  reattachGuest(pubkey: string, transport: GuestTransport): number | null;
+  suspendGuest(id: number): void;
+  dropGuest(id: number): void;
+  handleFrame(id: number, data: ArrayBuffer | Uint8Array): Promise<void>;
+  preTick(dtMs: number): void;
+  postTick(dtMs: number): void;
+  dispose(): void;
+}
+
 interface Guest extends GuestInfo {
   id: number;
   /** Team chosen in the waiting room (empty = the host's team). */
@@ -867,6 +896,7 @@ export class HostSession {
       ships,
       selectedId: sel ? this.idOf(sel) : 0,
       finished: gi.finished,
+      aimbot: !!(sel as unknown as { aimbotActive?: boolean } | null)?.aimbotActive,
     };
   }
 

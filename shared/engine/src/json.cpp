@@ -3,6 +3,7 @@
 #include <cctype>
 #include <cstdio>
 #include <stdexcept>
+#include <cstdlib>
 
 namespace ie {
 

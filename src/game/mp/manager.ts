@@ -45,6 +45,8 @@ import type { HostCert } from '../nostr/event';
 import { rtcTransport } from './transport';
 import type { GameTransport } from './transport';
 import { DEFAULT_TEAM, HostSession } from './host';
+import type { HostMatchSession } from './host';
+import { WasmHostSession } from './wasmhost';
 import type { GuestSummary } from './host';
 import type { GameInstance } from '../instance';
 import { store } from '../store';
@@ -368,7 +370,7 @@ export class Multiplayer implements DmTransport {
   /** Open (unanswered) offers, keyed by offer id: one per free guest slot. */
   private hostOffers = new Map<string, HostPeer>();
   private pendingChannels: { pubkey: string; name: string; transport: GameTransport; team: string }[] = [];
-  private session: HostSession | null = null;
+  private session: HostMatchSession | null = null;
   private heartTimer = 0;
   private sigSub: (() => void) | null = null;
   /** Current signalling session id (rotated when the host re-enters). */
@@ -922,14 +924,25 @@ export class Multiplayer implements DmTransport {
     return room;
   }
 
+  /** Team chosen for the local host ship before the match starts. */
+  hostTeamChoice(): string {
+    return this.hostTeam || DEFAULT_TEAM;
+  }
+
   /** GameCanvas: hooks the running local simulation up as the match host. */
   attachHost(gi: GameInstance): void {
     trace('attachHost', !!this.hostingRoom);
     if (!this.hostingRoom) return;
     this.hostGi = gi;
     // The waiting room's team picks travel into the match: the host's own team
-    // now, every guest's team when it sends Join.
-    this.session = new HostSession(gi, this.hostTeam || '');
+    // now, every guest's team when it sends Join. A shared-WASM local game
+    // hosts through the C++ match stream; legacy TS GameInstance uses HostSession.
+    const localWasm = (gi as GameInstance & {
+      localWasm?: import('../wasm/sharedsim').LocalWasmTransport | null;
+    }).localWasm ?? null;
+    this.session = localWasm
+      ? new WasmHostSession(localWasm, this.hostTeam || '')
+      : new HostSession(gi, this.hostTeam || '');
     this.session.onGuests = (list) => {
       this.onGuests?.(list);
       void this.heartbeat();

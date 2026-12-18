@@ -206,3 +206,22 @@ DONT_CARE loads/stores, transient attachments, reduced-res effects).
 | 2026-12-17 | Native ADPF `PerformanceHintSession` on the render thread (API 33+ dynamic NDK symbols; reports actual render work, thermal 16.67/33.33ms target, API 35 power-efficiency hint; 1.1.24) | CTF `ctf-easy` emulator 1280x640 SwiftShader API 35 | SwiftShader q2 ~28.5-29.8 FPS, thermal status 0 | `ADPF hints enabled: API 35 thread=3455 target=16.67ms preferred=1.00ms`; dumpsys session PID 3410/TID 3455 target 16666666; override 2 → `ADPF prefer power efficiency: on` + `thermal=2`; override 3 → target 33333333, `PowerEfficient: true`; override 0 → target 16666666, `PowerEfficient: false`; no report errors | Emulator scheduling/hint state verified; no FPS claim (SwiftShader CPU-bound), hardware power/scheduling benefit unmeasured |
 | 2026-12-18 | SwappyVk frame pacing (Android Game SDK 2.1.3 prefab static, `c++_shared`; `SwappyVk_queuePresent`, thermal swap interval 16.67/33.33 ms, fallback `vkQueuePresentKHR`; 1.1.26) | CTF `ctf-easy` emulator 1280x640 SwiftShader API 35 | FIFO + fixed engine loop; q2 ~29-31 FPS, post 20-22 ms | `Swappy frame pacing enabled: refresh=16.67ms swap=16.67ms`; thermal override 3 → `Swappy swap interval -> 33.33ms` + ADPF power efficiency on; override 0 → 16.67 ms/off; device-loss recovery 1395.8 ms re-enabled Swappy (q2 FPS 26.9 after recovery); HOME/resume re-enabled Swappy | Emulator pacing/thermal swap-interval state verified; SwiftShader FPS ~29 (no speedup claim); hardware jank/power benefit unmeasured |
 | 2026-12-18 | Double-buffered offscreen targets + frames in flight (`kFramesInFlight=2`: per-slot sky/scene/bb/blur/flare/focus/depthCopy/scene depth, per-slot query pools/HUD staging, per-swapchain-image depth; 1.1.27) | CTF `ctf-easy` emulator 1280x640 SwiftShader | single-buffered q2 ~30 FPS, post 20-22 ms | q2 `fps=30.4/29.8/30.1 frame=33.1-33.6ms gpu=25.6ms post=20.5-21.6ms`; sharp overlay active; device-loss recovery 1413.0 ms; Swappy thermal interval 33.33/16.67 ms; HOME/resume OK | Removes shared-target/depth/query races; no SwiftShader speedup claim (CPU/GPU same SwiftShader); hardware GPU overlap benefit unmeasured |
+
+## Web WASM bundle impact — 2026-12-18
+
+The Web shared-simulation migration (1.1.32) embeds the Emscripten
+single-file module (`src/game/wasm/ie_wasm.js`, `ie::Game` + `MatchStream` +
+the C API bridge + zlib) into the main production bundle. Measured with
+`npm run build` in this environment before/after the migration at the same
+commit base and Vite version:
+
+| Build | Main JS chunk | Main JS gzip |
+|---|---:|---:|
+| Pre-WASM (`src/game/netgame.ts` only) | 1,001.57 kB | 316.74 kB |
+| With shared `ie_core` WASM module | 1,073.64 kB | 337.41 kB |
+
+Delta: **+72.07 kB raw / +20.67 kB gzip**. No Web FPS/startup speedup claim is
+made for this change; runtime Web/Android/server now share the same `ie_core`
+simulation (fixed 30 Hz on Web via `LocalWasmTransport::pump`). The standalone
+Emscripten 7.0.5 SDK used to rebuild the committed artifact is not shipped or
+needed for normal `npm run build`.

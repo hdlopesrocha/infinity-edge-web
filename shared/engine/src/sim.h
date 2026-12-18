@@ -466,6 +466,13 @@ struct BulletTimer {
   float elapsed;
   float max;
 };
+/** Client-only additive cloud scenery recorded while building the level. */
+struct CloudSpec {
+  Vec3 pos;
+  int variant = 0;
+  float scale = 100;
+  float alpha = 0.2f;
+};
 struct OutsideTimer {
   SpaceObject* obj;
   float elapsed;
@@ -494,6 +501,8 @@ class GameMap {
   std::vector<OutsideTimer> respawned;
   std::vector<OutsideTimer> outsideObjects;
   std::vector<Ark*> path;
+  /** Procedural cloud billboards (level 'cloud' entries; Web renders them). */
+  std::vector<CloudSpec> clouds;
   /** Every object currently in the octree (server replacement for the drawn
    *  `visible` list; the session enumerates it for snapshots). */
   std::vector<Abstract3D*> live;
@@ -624,6 +633,11 @@ struct Level {
   std::string importGhost;
 };
 
+/** Parse one converted level JSON (the same schema LevelTable reads). Used by
+ * LevelTable, the Web WASM bridge (briefing-roster effective levels) and tests. */
+bool parseLevelJson(const std::string& key, const std::string& file, const std::string& text,
+                    Level* out, std::string* err);
+
 /** Level catalogue over public/assets/levels/INDEX.json + LEVEL_FILES. */
 class LevelTable {
  public:
@@ -634,6 +648,9 @@ class LevelTable {
   bool loadFromReader(Reader reader, std::string* err);
   const Level* get(const std::string& key) const;
   std::vector<std::string> keys() const;
+  /** Register or replace a level after parsing (briefing roster / overrides). */
+  bool put(const std::string& key, const std::string& file, const std::string& text,
+           std::string* err);
 
  private:
   std::map<std::string, Level> levels_;

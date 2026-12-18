@@ -139,3 +139,67 @@ export function applyRoster(def: LevelDef, roster: readonly AgentConfig[]): Appl
     .filter((n) => n !== 'ambient');
   return { objects, levelBots, added, teams };
 }
+
+/**
+ * Build the effective level JSON for a briefing/room roster (the same edits
+ * GameInstance.create applies in TS: removed bots are dropped, retagged teams
+ * move objects, per-bot AI brains replace the level actions, added bots become
+ * respawning Fighter3 ships with their own actions, radial base / Fibonacci
+ * spawn layout stays in the shared C++ create). Used by the Web WASM local
+ * session so briefing edits drive the shared `ie_core` simulation too.
+ */
+export function effectiveLevelJson(def: LevelDef, roster: readonly AgentConfig[]): LevelDef {
+  const applied = applyRoster(def, roster);
+  const objects: LevelObjectJson[] = [];
+  const usedNames = new Set<string>();
+  const teamBaseNames = new Map<string, string>();
+  const bases: { team: string; name: string }[] = [];
+  for (const o of applied.objects) {
+    const copy: LevelObjectJson = { ...o };
+    if (copy.type === 'base') {
+      if (!copy.name) {
+        let name = '__base_' + copy.team;
+        let n = 1;
+        while (usedNames.has(name)) name = `__base_${copy.team}_${n++}`;
+        copy.name = name;
+      }
+      usedNames.add(copy.name);
+      if (!teamBaseNames.has(copy.team)) teamBaseNames.set(copy.team, copy.name);
+      bases.push({ team: copy.team, name: copy.name });
+    } else if (copy.name) {
+      usedNames.add(copy.name);
+    }
+    objects.push(copy);
+  }
+  const targetFor = (ai: string, team: string): string | undefined => {
+    if (ai === 'AIBodyGuard') return teamBaseNames.get(team);
+    if (ai === 'AISpawnKiller') {
+      const base = bases.find((b) => b.team !== team);
+      return base?.name;
+    }
+    return undefined;
+  };
+  const actions: { name: string; from: string; to?: string }[] = [];
+  for (const a of def.actions) {
+    const cfg = applied.levelBots.get(a.from);
+    if (cfg) {
+      if (!cfg.enabled) continue;
+      const to = targetFor(cfg.ai, cfg.team);
+      actions.push(to === undefined ? { name: cfg.ai, from: a.from } : { name: cfg.ai, from: a.from, to });
+    } else {
+      actions.push({ ...a });
+    }
+  }
+  applied.added.forEach((cfg, i) => {
+    let name = cfg.id || ('BOT' + (i + 1));
+    if (usedNames.has(name)) name += '_' + (i + 1);
+    usedNames.add(name);
+    const team = cfg.team || 'team1';
+    objects.push({
+      team, type: 'spaceShipRespawn', model: 'Fighter3', position: '', name, life: '100|100|100',
+    });
+    const to = targetFor(cfg.ai, team);
+    actions.push(to === undefined ? { name: cfg.ai, from: name } : { name: cfg.ai, from: name, to });
+  });
+  return { ...def, objects, actions };
+}

@@ -11,6 +11,8 @@ import { mp } from '../game/mp/manager';
 import { attachWallet } from '../game/wallet';
 import { RC } from '../game/resources';
 import { loadLevel } from '../game/levels';
+import { effectiveLevelJson, rosterFor } from '../game/agents';
+import { createLocalWasmTransport } from '../game/wasm/sharedsim';
 import { ensureManifests, warmManifests } from '../game/assetmanifest';
 import { store, syncOptionsFromRC } from '../game/store';
 import { applyTeamColors } from '../game/colors';
@@ -106,23 +108,55 @@ async function rebuild(): Promise<void> {
       mp.endSession(grace, !!hostIntent);
       // With a game server configured the C++ side owns the match: the client
       // renders its frames and streams the player's input. A missing or dead
-      // server falls back to the local simulation on the same level.
+      // server falls back to the local authoritative simulation on the level.
+      const openOpts = {
+        savefile: def.description.save,
+        ghostFile: def.importGhost ?? null,
+        levelText: store.levelText,
+      };
       const wsUrl = resolveGameWsUrl();
       if (wsUrl) {
         try {
-          gi = await NetGame.open(renderer, rc, wsUrl, def.key);
+          gi = await NetGame.open(renderer, rc, wsUrl, def.key, openOpts);
         } catch (e) {
           console.warn('[net] game server unavailable, running the local simulation:', e);
         }
       }
-      if (!gi) gi = await GameInstance.create(renderer, rc, def, store.levelText);
+      if (!gi && def.description.type === 'BACK') {
+        // Menu/background backdrop: visual-only TS scene (no gameplay sim).
+        gi = await GameInstance.create(renderer, rc, def, store.levelText);
+      }
+      if (!gi) {
+        try {
+          const roster = rosterFor(def.key, def);
+          const levelJson = JSON.stringify(effectiveLevelJson(def, roster));
+          const transport = await createLocalWasmTransport({
+            levelKey: def.key,
+            levelJson,
+            seed: 123456789,
+            countdownMs: 5000,
+            aimbot: rc.options.aimbot,
+            hostTeam: hostIntent ? mp.hostTeamChoice() : undefined,
+          });
+          gi = await NetGame.openTransport(renderer, rc, transport, def.key, openOpts);
+        } catch (e) {
+          // No silent TS simulation fallback: gameplay is owned by ie_core.
+          throw new Error('shared WASM simulation failed: ' + (e as Error).message);
+        }
+      }
     }
     // Colour preferences are presentation-only: apply them before a browser
     // host publishes its Scene so guests inherit the host's chosen colours.
     updateParty(store.options, 16);
     applyTeamColors(gi, store.options, partyPlayerColor(store.options));
-    // A room this browser created and is now opening: become its host.
-    if (!(gi instanceof NetGame) && hostIntent) mp.attachHost(gi);
+    if (gi instanceof NetGame && gi.localWasm) {
+      for (const [name, team] of gi.teams) {
+        gi.localWasm.bridge.setTeamColor(name, team.color[0], team.color[1], team.color[2]);
+      }
+    }
+    // A room this browser created and is now opening: become its host. A
+    // remote server-backed NetGame (wsUrl) is not hosted by this browser.
+    if (hostIntent && (!(gi instanceof NetGame) || gi.localWasm)) mp.attachHost(gi);
     // Stale-build drop: a newer rebuild started while we were loading.
     if (gen !== buildGen) {
       if (gi instanceof NetGame) gi.dispose();

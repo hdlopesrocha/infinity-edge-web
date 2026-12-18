@@ -113,7 +113,7 @@ jobs:
           - Native menus, briefing, settings, pause/result, HUD, touch/keyboard/gamepad controls, gyro/VR look, SoundPool/MediaPlayer audio
           - Full shared 6-stage post chain (blur, lens flare, zoom blur, focus veil, exposure knee, depth copy) and straight-alpha live HUD
           - Hangar (ship stats + aimbot presets), Social (Nostr identity, high scores, NIP-04 DMs), Shop (LNURL-pay, aimbot presets), NWC Lightning wallet with Android Keystore storage
-          - Multiplayer: join an authoritative C++ game server over WebSocket; Nostr public room listing
+          - Multiplayer: browser-hosted WebRTC/Nostr rooms, native host/guest, dedicated server WebSocket/WebRTC, mid-match network pause/reconnect
           - Time Trial ghost replay, editable Nostr relay list, NWC receive invoice, custom soundtrack picker
           - Stereo split-view gyro VR with per-eye HUD/touch
           - Team colour palette modal; HUD AIMBOT, lock-on, MISSILE LOCK and death-cause indicators
@@ -121,8 +121,8 @@ jobs:
           - Briefing roster edits (AI brains, teams, add/remove bots) applied to the shared simulation
           - VR gaze cursor + dwell activation in menus (Web 2.0 s default dwell)
           - Adaptive launcher icon from the shared ship artwork
+          - Shared C++ ie_core WebAssembly build now drives Web offline play and browser-hosted rooms (Web/Android/server runtime parity)
           - Requires Android 8.0+ (API 26) and a Vulkan-capable device
-          - Browser-hosted WebRTC rooms are not joinable natively yet; see docs/PLATFORM_PARITY.md
           - Installable APK signed with the Android debug key for this build; allow installation from unknown sources when prompted
 
           APK: \`InfinityEdge-android.apk\`

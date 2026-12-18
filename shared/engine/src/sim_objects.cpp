@@ -802,9 +802,14 @@ SpaceObject* GameMap::buildObject(const LevelObject& def, Game& gi) {
   } else if (t == "cloud") {
     // Client-only scenery: consume the same visual-RNG values as Web default
     // billboards (variant choice + positions) without touching simulation rng.
+    // Keep the sampled placements so MatchStream can stream them in Scene and
+    // remote/WASM Web clients draw the same procedural cloud layer locally.
     const int qtt = def.hasAmount ? amount : 1;
-    (void)visualRng();
-    for (int i = 0; i < qtt; i++) (void)parsePositionWith(def.position, team, visualRng);
+    const int variant = std::min(6, static_cast<int>(visualRng() * 7.0f));
+    for (int i = 0; i < qtt; i++) {
+      const Vec3 p = parsePositionWith(def.position, team, visualRng);
+      clouds.push_back(CloudSpec{p, variant, 100.0f, 0.2f});
+    }
     obj = nullptr;
   }
   // 'cloud': client-only scenery; the web renderer regenerates the deleted

@@ -1471,7 +1471,8 @@ void EngineHost::startLevel(const std::string& key, bool menuBackground) {
       if (!e.added) continue;
       ie::LevelObject o;
       o.team = e.team.empty() ? "team1" : e.team;
-      o.type = "spaceShip";
+      // Web spawnAddedBots builds P.SS1R (respawnable) ships.
+      o.type = "spaceShipRespawn";
       o.model = e.model.empty() ? "Fighter3" : e.model;
       o.position = "";
       o.name = e.name;
@@ -4009,6 +4010,21 @@ void EngineHost::netApplyScene(const std::vector<uint8_t>& payload) {
     g->map.regionPos = ie::v3(r.f32(), r.f32(), r.f32());
     g->map.regionRadius = r.f32();
   }
+  // Trailing v1 extension: procedural cloud billboards from the shared
+  // simulation's visual RNG (browser-hosted/Web WASM matches send them).
+  clouds_.clear();
+  if (r.remaining() >= 2) {
+    const uint16_t cloudCount = r.u16();
+    for (uint16_t i = 0; i < cloudCount; ++i) {
+      const uint8_t variant = r.u8();
+      CloudBillboard c;
+      c.variant = variant;
+      c.pos = ie::v3(r.f32(), r.f32(), r.f32());
+      c.size = r.f32();
+      c.alpha = r.f32();
+      clouds_.push_back(c);
+    }
+  }
 
   game_ = std::move(g);
   netObjects_.clear();
@@ -4019,7 +4035,6 @@ void EngineHost::netApplyScene(const std::vector<uint8_t>& payload) {
   netMatchLeft_ = -1.0f;
   netSelectedId_ = netPlayerId_;
   netFinished_ = false;
-  clouds_.clear();
   smoke_.clear();
   explosions_.clear();
   fragments_.clear();

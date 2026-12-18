@@ -24,7 +24,7 @@ CLOC_EXCLUDE_DIRS := node_modules,dist,build,public,certs,.git,docs
 CLOC_LANGS := TypeScript,JavaScript,Vuejs Component,C++,C/C++ Header,CSS,HTML,Python,CMake,GLSL
 
 .PHONY: help install dev build preview typecheck test test-watch verify \
-        cxx cxx-test serve relay mp-server e2e boot-e2e mp-e2e room-e2e server-e2e ui-e2e \
+        wasm cxx cxx-test serve relay mp-server e2e boot-e2e mp-e2e room-e2e server-e2e ui-e2e \
         cloc cloc-files clean clean-server distclean
 
 help: ## show this help
@@ -49,6 +49,9 @@ preview: ## serve the production build with Vite
 
 typecheck: ## vue-tsc --noEmit
 	$(NPM) run typecheck
+
+wasm: ## rebuild shared ie_core WASM module (needs em++ / emsdk on PATH)
+	$(NPM) run wasm:build
 
 test: ## Vitest unit/integration tests
 	$(NPM) test

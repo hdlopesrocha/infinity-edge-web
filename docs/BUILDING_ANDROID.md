@@ -376,7 +376,13 @@ reference it. In-game menus/HUD remain part of the engine rendering.
 - Launcher icon: adaptive + legacy mipmaps generated from the shared ship
   artwork (`res/mipmap-*/ic_launcher*`, `mipmap-anydpi-v26/*.xml`,
   `@color/ic_launcher_background`); manifest sets `android:icon` and
-  `android:roundIcon`. Version 1.1.31 (versionCode 36).
+  `android:roundIcon`. Version 1.1.32 (versionCode 37).
+- Shared-engine 1.1.32 follow-ups: the shared level parser was factored into
+  `parseLevelJson`/`LevelTable::put` for browser-hosted WASM roster overrides;
+  `GameMap` records procedural cloud billboard placements and `MatchStream`'s
+  Scene frame streams them as a backward-compatible trailing extension, which
+  native WebRTC guests now parse into their cloud layer; roster-added bots now
+  spawn as `spaceShipRespawn` (`SS1R`) matching Web's added bots.
 
 ## Current limitations / untested configurations
 

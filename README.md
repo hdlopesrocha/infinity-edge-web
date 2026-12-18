@@ -20,6 +20,8 @@ npm run typecheck       # vue-tsc only
 npm run shaders:validate # shared GLSL -> WebGL ES + Vulkan SPIR-V validation
 npm run config:validate  # shared/config schema + shader manifest validation
 npm run shared:validate  # config + shader validation
+npm run wasm:build      # rebuild shared ie_core -> src/game/wasm/ie_wasm.js
+                        # (requires Emscripten 7.0.5 on PATH; generated file committed)
 npm run android:build   # native Android APK (GameActivity + NDK + Vulkan)
 npm run android:test    # Android unit tests
 npm run android:visual:gate  # deterministic Android visual gate (connected emulator/device)
@@ -149,9 +151,10 @@ frames, 2 127 303 B of payload -> 811 495 B on the wire.
 A browser-hosted multiplayer mode: one player creates a room, the room is
 published as a signed event on public **Nostr** relays, and other players
 connect straight to the creator's browser over **WebRTC data channels** (one
-per guest). The host runs the authoritative simulation — the same local
-simulation the offline game uses — and streams it with the same binary frames
-the C++ server sends, so guests run the same render-only `NetGame` client.
+per guest). The host runs the authoritative shared C++ simulation (`ie_core`
+compiled to WebAssembly — the same engine as Android, the C++ server and Web
+offline play) and streams it with the same binary frames the C++ server sends,
+so guests run the same render-only `NetGame` client.
 
 - `#/multiplayer` lists rooms younger than a configurable age (default **6 h**,
   dropdown 1/3/6/12/24 h, persisted), with JOIN buttons and DELETE on your own
@@ -220,11 +223,13 @@ C++ `ie-server` hosts no bank.
 `server/` is a second, independent WebSocket service: a hand-rolled C++17
 server (zlib only, no Boost) that **owns the game logic and every model
 position**. The web client turns into a renderer — `src/game/netgame.ts`
-applies Scene/Snapshot/Events/Hud frames and streams the player's input back —
-while the local simulation stays as the offline fallback. The wire protocol
-(binary payloads, gzipped with the same 8-byte framed header, 30 Hz snapshots,
-one-tick interpolation gutter on the client) is documented in
-`docs/protocol.md`, "Game channel"; `src/game/protocol.ts` is the client codec.
+applies Scene/Snapshot/Events/Hud frames and streams the player's input back.
+Offline play and browser-hosted rooms run the same `ie_core` simulation locally
+through WebAssembly (`src/game/wasm/`), feeding the identical protocol frames
+to `NetGame`. The wire protocol (binary payloads, gzipped with the same 8-byte
+framed header, 30 Hz snapshots, one-tick interpolation gutter on the client) is
+documented in `docs/protocol.md`, "Game channel"; `src/game/protocol.ts` is the
+client codec.
 
 ```sh
 npm run server:build                     # CMake + build -> build/server/ie-server
@@ -241,10 +246,12 @@ npm run dev
 The URL comes from `?game=` (`/game`, `host:port`, a full `ws://`/`wss://` URL,
 or `1` for the default port), then `VITE_IE_GAME_WS`, then
 `window.__IE_GAME_WS`; with none of them — or when the server is down or the
-join times out (15 s) — the page falls back to the original local
-single-player simulation. `ie-server` also serves a directory over HTTP
-(`--root`, default `public`), so a single port carries both the client and the
-game channel. `npm run server:test` runs the simulation unit tests.
+join times out (15 s) — the page falls back to the local shared-WASM
+single-player session (`ie::Game` + `MatchStream` in `src/game/wasm/`).
+`ie-server` also serves a directory over HTTP (`--root`, default `public`), so
+a single port carries both the client and the game channel.
+`npm run server:test` runs the simulation unit tests; Web WASM parity/host/
+NetGame tests run in `npm test`.
 
 ## Music and party mode
 
@@ -378,8 +385,9 @@ ancestry for cold deep links. Reload rebuilds the stack.
   Conditions (Destroyed = !active, MorePoints = strictly ahead of every
   combatant, DrawPoints = tied at the top), four combatant teams + the neutral
   ambient team, an editable per-level combatant roster (players + every level
-  AI ship + added bots; AI + team per entry, applied by GameInstance; initial
-  ships spread on a Fibonacci sphere around their team's base),
+  AI ship + added bots; AI + team per entry, applied to the shared simulation
+  by `effectiveLevelJson`; initial ships spread on a Fibonacci sphere around
+  their team's base),
   full 37_T object hierarchy (GetMatrix fresh, pos-centered spheres, ship
   homings=2, shield absorb + HUD /10), 13 AIs + XM_Actions factories, Map
   (stack timers, outsider root+box rule, first-hit bullets, walls), GameInstance
@@ -402,12 +410,16 @@ ancestry for cold deep links. Reload rebuilds the stack.
   framing + gzip, the optional WebSocket channel (reconnect/timeout/fallback),
   and the asset fetch front-end used by the level and model loaders.
 - `src/game/protocol.ts`, `src/game/netgame.ts` — the game-channel codec and the
-  server-driven `NetGame` renderer (Scene/Snapshot/Events/Hud + input).
+  render-only `NetGame` renderer (Scene/Snapshot/Events/Hud + input) used for
+  offline WASM, browser-hosted rooms and the C++ WebSocket server.
+- `src/game/wasm/` — generated Emscripten module `ie_wasm.js` plus the typed
+  bridge/local authoritative transport (`sharedsim.ts`); `npm run wasm:build`
+  rebuilds it from `shared/engine/src` + `shared/engine/wasm/wasm_api.cpp`.
 - `src/game/nostr/` — hand-rolled Nostr: BIP-340 Schnorr + SHA-256 + NIP-19
   (`crypto.ts`, `bech32.ts`), events (`event.ts`), relay pool (`relay.ts`).
-- `src/game/mp/` — rooms/signalling/WebRTC (`manager.ts`), the browser match
-  host (`host.ts`, the wire mirror of `server/src/session.cpp`), the WebGL
-  lobby (`lobbyui.ts`) and the simulation hooks (`bridge.ts`).
+- `src/game/mp/` — rooms/signalling/WebRTC (`manager.ts`), the shared-WASM
+  browser match host (`wasmhost.ts`; `host.ts` is the TS test/legacy host), the
+  WebGL lobby (`lobbyui.ts`) and the simulation hooks (`bridge.ts`).
 - `server/src/match.*` — the shared per-viewer frame encoder (single-player
   sessions and the dedicated room both stream through it);
   `server/src/nostr*`, `wsc.*` — BIP-340 events, rooms/signalling and the relay
@@ -527,13 +539,12 @@ ancestry for cold deep links. Reload rebuilds the stack.
   caches drop, scene rebuilds), 2x DPR backing store, no page errors. Run
   against both the dev server and the production build, over HTTP and over the
   WebSocket channel.
-- `npm test`: 213 unit tests (protocol framing/gzip/threshold/malformed input,
-  frustum + ocTree culling, converted model sidecars, physics and life pools,
-  BIP-340/NIP-19 vectors, Nostr event signing, multiplayer rooms over a local
-  relay, the browser host's frame production decoded by the client codec,
-  the voice wire format/resampling, and the VR panel/gaze math (panel basis,
-  ray/plane hit-to-UI mapping, dwell/click state); the live-relay test is
-  opt-in).
+- `npm test`: 334 tests passed / 1 skipped (335 total across 44 files; protocol
+  framing/gzip/threshold/malformed input, frustum + ocTree culling, converted
+  models/levels, physics and life pools, BIP-340/NIP-19 vectors, Nostr event
+  signing, multiplayer rooms/host over a local relay, the voice wire format,
+  VR panel/gaze math, deterministic TS/C++ replay parity, and the Web WASM
+  source-hash/replay/host/NetGame-finish suites); the live-relay test is opt-in).
 - Dedicated multiplayer server: `npm run mp:server-e2e` starts the C++ server
   (own Nostr room, WebRTC, no player of its own) and two browser guests —
   joins over the WebGL lobby, authoritative life pools/HUD, guest throttle
@@ -579,4 +590,4 @@ ancestry for cold deep links. Reload rebuilds the stack.
   draws/frame), CTF Easy (8038 wire objects, flags owned by their bases,
   per-ship HUD life), events replay (explosion seed, voice notification),
   dispose on unmount (socket closed), and both fallbacks (no `?game=`, and an
-  unreachable server URL) landing on the local simulation.
+  unreachable server URL) landing on the local shared-WASM simulation.

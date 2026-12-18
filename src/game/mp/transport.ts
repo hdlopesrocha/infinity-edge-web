@@ -6,6 +6,8 @@ export interface GameTransport {
   /** Queue a frame; silently dropped when the link is not open. */
   send(frame: Uint8Array): void;
   close(): void;
+  /** Optional local authoritative transport: advance its fixed 30 Hz game. */
+  pump?(dtMs: number): void;
   readonly open: boolean;
   onopen: (() => void) | null;
   onmessage: ((data: ArrayBuffer | Uint8Array) => void) | null;
