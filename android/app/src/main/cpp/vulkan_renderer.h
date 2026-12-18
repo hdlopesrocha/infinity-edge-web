@@ -82,6 +82,9 @@ class VulkanRenderer {
   void setUiOverlayMode(bool overlay) { uiOverlayMode_ = overlay; }
 
   void setCamera(const RenderCamera& cam, const float skyHsb[3], float nearPlane = 0.1f, float farPlane = 192.0f);
+  /** Desired presentation interval (seconds) for SwappyVk pacing (60/30 Hz). */
+  void setSwapInterval(float seconds);
+  const std::string& swappyStatus() const { return swappyStatus_; }
   /** Dynamic offscreen render-target scale (clamped 0.5-1.0); swapchain/UI
    *  stay full resolution. Recreates offscreen targets when changed. */
   void setRenderScale(float scale);
@@ -384,6 +387,11 @@ class VulkanRenderer {
   VkPipeline lastPipeline_ = VK_NULL_HANDLE;
   VkQueryPool gpuQueryPool_ = VK_NULL_HANDLE;
   bool gpuTimestampSupported_ = false;
+  bool swappyDeviceRegistered_ = false;
+  bool swappySwapchainActive_ = false;
+  uint64_t desiredSwapNs_ = 16666667ull;
+  uint64_t appliedSwapNs_ = 0;
+  std::string swappyStatus_ = "disabled";
   bool gpuQueryPending_ = false;
   uint32_t gpuPassMask_ = 0;
   float gpuTimestampPeriodNs_ = 1.0f;

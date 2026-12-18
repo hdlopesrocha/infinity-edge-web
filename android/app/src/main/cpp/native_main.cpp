@@ -350,6 +350,7 @@ std::atomic<float> gMusicEnergy{0.0f};
 std::atomic<float> gMusicBass{0.0f};
 jclass gAudioClass = nullptr;
 jclass gServicesClassPreloaded = nullptr;
+jobject gActivityRef = nullptr;
 jmethodID gAudioPlaySfx = nullptr;
 jmethodID gAudioSetMusicVolume = nullptr;
 jmethodID gAudioStartMusic = nullptr;
@@ -366,9 +367,22 @@ JNIEnv* audioEnv() {
   return env;
 }
 
+bool ieSwappyJni(JNIEnv** env, jobject* activity) {
+  if (!env || !activity) return false;
+  JNIEnv* e = audioEnv();
+  if (!e || !gActivityRef) return false;
+  *env = e;
+  *activity = gActivityRef;
+  return true;
+}
+
 extern "C" JNIEXPORT void JNICALL
-Java_com_infinityedge_game_MainActivity_nativeInitAudio(JNIEnv* env, jobject /*thiz*/) {
+Java_com_infinityedge_game_MainActivity_nativeInitAudio(JNIEnv* env, jobject thiz) {
   env->GetJavaVM(&gAudioVm);
+  if (thiz) {
+    if (gActivityRef) env->DeleteGlobalRef(gActivityRef);
+    gActivityRef = env->NewGlobalRef(thiz);
+  }
   // Resolve app classes here, on a Java-created thread: FindClass from a
   // native thread attached later uses the bootstrap loader and cannot see
   // application classes.

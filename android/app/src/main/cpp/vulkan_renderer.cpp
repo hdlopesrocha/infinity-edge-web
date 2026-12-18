@@ -6,6 +6,9 @@
 #include <cstring>
 #include <functional>
 
+#include "platform_services.h"
+#include "swappy/swappyVk.h"
+
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, "InfinityEdge", __VA_ARGS__)
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, "InfinityEdge", __VA_ARGS__)
 
@@ -353,16 +356,39 @@ bool VulkanRenderer::createDevice(std::string* err) {
   qci.queueFamilyIndex = queueFamily_;
   qci.queueCount = 1;
   qci.pQueuePriorities = &priority;
-  const char* exts[] = {VK_KHR_SWAPCHAIN_EXTENSION_NAME};
+  // Ask SwappyVk which device extensions it wants (e.g. display timing) and
+  // enable them alongside VK_KHR_swapchain.
+  uint32_t availCount = 0;
+  vkEnumerateDeviceExtensionProperties(physical_, nullptr, &availCount, nullptr);
+  std::vector<VkExtensionProperties> availProps(availCount);
+  if (availCount) vkEnumerateDeviceExtensionProperties(physical_, nullptr, &availCount, availProps.data());
+  uint32_t swappyExtCount = 0;
+  SwappyVk_determineDeviceExtensions(physical_, availCount, availProps.data(), &swappyExtCount, nullptr);
+  std::vector<std::vector<char>> swappyExtStorage(
+      swappyExtCount, std::vector<char>(VK_MAX_EXTENSION_NAME_SIZE + 1, '\0'));
+  std::vector<char*> swappyExtNames(swappyExtCount, nullptr);
+  for (uint32_t i = 0; i < swappyExtCount; ++i) swappyExtNames[i] = swappyExtStorage[i].data();
+  if (swappyExtCount) {
+    SwappyVk_determineDeviceExtensions(physical_, availCount, availProps.data(), &swappyExtCount,
+                                       swappyExtNames.data());
+  }
+  std::vector<const char*> exts = {VK_KHR_SWAPCHAIN_EXTENSION_NAME};
+  for (uint32_t i = 0; i < swappyExtCount; ++i) {
+    const char* name = swappyExtNames[i];
+    if (name && name[0] && std::strcmp(name, VK_KHR_SWAPCHAIN_EXTENSION_NAME) != 0) exts.push_back(name);
+  }
   VkDeviceCreateInfo dci{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
   dci.queueCreateInfoCount = 1;
   dci.pQueueCreateInfos = &qci;
-  dci.enabledExtensionCount = 1;
-  dci.ppEnabledExtensionNames = exts;
+  dci.enabledExtensionCount = static_cast<uint32_t>(exts.size());
+  dci.ppEnabledExtensionNames = exts.data();
   if (vkCheck(vkCreateDevice(physical_, &dci, nullptr, &device_), "vkCreateDevice", err) != VK_SUCCESS) {
     return false;
   }
   vkGetDeviceQueue(device_, queueFamily_, 0, &queue_);
+  SwappyVk_setQueueFamilyIndex(device_, queue_, queueFamily_);
+  swappyDeviceRegistered_ = true;
+  SwappyVk_setAutoSwapInterval(false);
   VkCommandPoolCreateInfo pci{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
   pci.queueFamilyIndex = queueFamily_;
   pci.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
@@ -462,6 +488,30 @@ bool VulkanRenderer::createSwapchain(std::string* err) {
   }
   if (ci.oldSwapchain) {
     vkDestroySwapchainKHR(device_, ci.oldSwapchain, nullptr);
+  }
+  // Frame pacing via Android Game SDK SwappyVk (Choreographer + presentation
+  // timing); falls back to vkQueuePresentKHR when JNI context/Swappy is absent.
+  swappySwapchainActive_ = false;
+  appliedSwapNs_ = 0;
+  {
+    JNIEnv* senv = nullptr;
+    jobject sactivity = nullptr;
+    if (ieSwappyJni(&senv, &sactivity)) {
+      uint64_t refreshNs = 0;
+      const bool valid = SwappyVk_initAndGetRefreshCycleDuration(senv, sactivity, physical_, device_, swapchain_,
+                                                                  &refreshNs);
+      if (senv && senv->ExceptionCheck()) senv->ExceptionClear();
+      SwappyVk_setWindow(device_, swapchain_, window_);
+      SwappyVk_setSwapIntervalNS(device_, swapchain_, desiredSwapNs_);
+      appliedSwapNs_ = desiredSwapNs_;
+      swappySwapchainActive_ = true;
+      swappyStatus_ = valid ? "enabled" : "enabled (refresh unverified)";
+      LOGI("Swappy frame pacing enabled: refresh=%s%.2fms swap=%.2fms", valid ? "" : "unverified ",
+           static_cast<double>(refreshNs) / 1.0e6, static_cast<double>(desiredSwapNs_) / 1.0e6);
+    } else {
+      swappyStatus_ = "disabled (no JNI activity)";
+      LOGI("Swappy frame pacing disabled: no JNI activity context");
+    }
   }
   uint32_t count = 0;
   vkGetSwapchainImagesKHR(device_, swapchain_, &count, nullptr);
@@ -1264,7 +1314,16 @@ void VulkanRenderer::destroySwapchainResources() {
   for (auto v : swapViews_) vkDestroyImageView(device_, v, nullptr);
   swapViews_.clear();
   swapImages_.clear();
-  if (swapchain_) { vkDestroySwapchainKHR(device_, swapchain_, nullptr); swapchain_ = VK_NULL_HANDLE; }
+  if (swapchain_) {
+    if (swappySwapchainActive_) {
+      SwappyVk_destroySwapchain(device_, swapchain_);
+      swappySwapchainActive_ = false;
+      appliedSwapNs_ = 0;
+      swappyStatus_ = "disabled";
+    }
+    vkDestroySwapchainKHR(device_, swapchain_, nullptr);
+    swapchain_ = VK_NULL_HANDLE;
+  }
 }
 
 void VulkanRenderer::destroyFrames() {
@@ -1362,7 +1421,18 @@ void VulkanRenderer::destroyAllResources() {
   if (surface_ && instance_) { vkDestroySurfaceKHR(instance_, surface_, nullptr); surface_ = VK_NULL_HANDLE; }
   if (gpuQueryPool_) { vkDestroyQueryPool(device_, gpuQueryPool_, nullptr); gpuQueryPool_ = VK_NULL_HANDLE; }
   if (commandPool_) { vkDestroyCommandPool(device_, commandPool_, nullptr); commandPool_ = VK_NULL_HANDLE; }
-  if (device_) { vkDestroyDevice(device_, nullptr); device_ = VK_NULL_HANDLE; }
+  if (device_) {
+    if (swappyDeviceRegistered_) {
+      SwappyVk_destroyDevice(device_);
+      swappyDeviceRegistered_ = false;
+    }
+    vkDestroyDevice(device_, nullptr);
+    device_ = VK_NULL_HANDLE;
+  }
+  swappyDeviceRegistered_ = false;
+  swappySwapchainActive_ = false;
+  appliedSwapNs_ = 0;
+  swappyStatus_ = "disabled";
   if (instance_) { vkDestroyInstance(instance_, nullptr); instance_ = VK_NULL_HANDLE; }
 }
 
@@ -2026,6 +2096,16 @@ bool VulkanRenderer::preloadModel(const std::string& name, std::string* err) {
   return loadModel(fileBase, err);
 }
 
+void VulkanRenderer::setSwapInterval(float seconds) {
+  if (seconds <= 0.0f) seconds = 1.0f / 60.0f;
+  uint64_t ns = static_cast<uint64_t>(static_cast<double>(seconds) * 1.0e9 + 0.5);
+  if (ns < 8333333ull) ns = 8333333ull;
+  if (ns > 100000000ull) ns = 100000000ull;
+  const uint64_t diff = ns > desiredSwapNs_ ? ns - desiredSwapNs_ : desiredSwapNs_ - ns;
+  if (diff < 1000ull) return;  // float 1/60 rounding: keep the exact first value
+  desiredSwapNs_ = ns;
+}
+
 void VulkanRenderer::setCamera(const RenderCamera& cam, const float skyHsb[3], float nearPlane, float farPlane) {
   cam_ = cam;
   nearPlane_ = nearPlane;
@@ -2163,6 +2243,11 @@ bool VulkanRenderer::beginFrame() {
   if (!device_ || !window_ || deviceLost_) return false;
   if (swapchainDirty_) {
     if (!setWindow(window_, nullptr)) return false;
+  }
+  if (swappySwapchainActive_ && desiredSwapNs_ != appliedSwapNs_) {
+    SwappyVk_setSwapIntervalNS(device_, swapchain_, desiredSwapNs_);
+    appliedSwapNs_ = desiredSwapNs_;
+    LOGI("Swappy swap interval -> %.2fms", static_cast<double>(desiredSwapNs_) / 1.0e6);
   }
   Frame& f = frames_[currentFrame_];
   const VkResult wr = vkWaitForFences(device_, 1, &f.fence, VK_TRUE, UINT64_MAX);
@@ -3265,7 +3350,7 @@ bool VulkanRenderer::finishEyeComposite(float vx, float vy, float vw, float vh, 
   pi.swapchainCount = 1;
   pi.pSwapchains = &swapchain_;
   pi.pImageIndices = &imageIndex_;
-  VkResult pr = vkQueuePresentKHR(queue_, &pi);
+  VkResult pr = swappySwapchainActive_ ? SwappyVk_queuePresent(queue_, &pi) : vkQueuePresentKHR(queue_, &pi);
   if (pr == VK_ERROR_DEVICE_LOST) {
     LOGE("vkQueuePresentKHR: VK_ERROR_DEVICE_LOST");
     deviceLost_ = true;

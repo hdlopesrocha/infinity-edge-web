@@ -1,11 +1,17 @@
 #pragma once
 
 #include <cstdint>
+#include <jni.h>
 #include <string>
 #include <vector>
 
 /** Latest party-mode music levels pushed from Android AudioEngine (0..1). */
 void ieAudioMusicLevels(float* energy, float* bass);
+
+/** JNIEnv for the current thread + global MainActivity jobject for Android
+ *  Game SDK calls (SwappyVk_initAndGetRefreshCycleDuration). False until
+ *  MainActivity.nativeInitAudio has run. */
+bool ieSwappyJni(JNIEnv** env, jobject* activity);
 
 /** JNI bridge to the Kotlin GameServices layer (Nostr identity, NIP-04 DMs,
  *  score profiles, NWC wallet, LNURL shop, relay rooms, WebSocket game

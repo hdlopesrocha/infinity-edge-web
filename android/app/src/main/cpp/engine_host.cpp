@@ -5344,6 +5344,7 @@ void EngineHost::render() {
   }
   const bool sharpOverlay = screen_ == UiScreen::Game && ps.zoom > 0.0f;
   if (!sharpOverlay) sharpOverlayLogged_ = false;
+  renderer_.setSwapInterval(static_cast<float>(targetFrameInterval()));
   renderer_.setPostSettings(ps);
   renderer_.setUiOverlayMode(screen_ != UiScreen::Game);
   {

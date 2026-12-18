@@ -102,7 +102,13 @@ active in a live match, an extra swapchain overlay pass (colour LOAD, depth
 CLEAR, `_overlay` lit/glow/plume pipelines) redraws visible ships, shields,
 engine plumes and team glows sharp over the blurred composite, matching Web
 `GameInstance.drawShipsSharp`; the emulator log reports
-`sharp ship overlay active: N ships (zoom blur)`. On Android 13+ the native
+`sharp ship overlay active: N ships (zoom blur)`. Presentation uses the Android
+Game SDK Frame Pacing library (`androidx.games:games-frame-pacing:2.1.3`
+prefab static target, built with `c++_shared`; APK packages
+`libc++_shared.so`): logs `Swappy frame pacing enabled: refresh=...ms swap=...ms`
+and `Swappy swap interval -> ...ms` when thermal pacing switches 30/60 Hz;
+Swappy cleanly re-initializes across device-loss rebuild and HOME/resume
+surface recreation, falling back to `vkQueuePresentKHR` if unavailable. On Android 13+ the native
 render thread also opens an ADPF `PerformanceHintSession` through runtime
 resolved NDK `performance_hint.h` symbols: it reports the measured render work
 each frame, tracks the thermal 16.67 ms / 33.33 ms frame target and enables the
@@ -288,7 +294,7 @@ menus/HUD remain part of the engine rendering.
 - Launcher icon: adaptive + legacy mipmaps generated from the shared ship
   artwork (`res/mipmap-*/ic_launcher*`, `mipmap-anydpi-v26/*.xml`,
   `@color/ic_launcher_background`); manifest sets `android:icon` and
-  `android:roundIcon`. Version 1.1.25 (versionCode 30).
+  `android:roundIcon`. Version 1.1.26 (versionCode 31).
 
 ## Current limitations / untested configurations
 
@@ -345,12 +351,14 @@ menus/HUD remain part of the engine rendering.
   queries, dynamic offscreen render scaling 0.85/0.70 at quality levels 1/2
   and the sharp-ships overlay after zoom blur are implemented). The sharp
   overlay costs ~8-15 ms post on SwiftShader when active (hardware GPU
-  unmeasured). Model LOD selection is implemented, but texture compression
-  (ASTC/KTX2), mipmaps, GPU-driven culling/indirect draws and Swappy frame
-  pacing are not yet implemented. ADPF performance hints and the measured
-  dynamic quality levels + Android thermal status listener are wired and
+  unmeasured). Model LOD selection, SwappyVk frame pacing (Game SDK 2.1.3)
+  and ADPF performance hints are implemented and emulator-verified; texture
+  compression (ASTC/KTX2), mipmaps, GPU-driven culling/indirect draws and
+  double-buffered post targets are not yet implemented. The measured dynamic
+  quality levels + Android thermal status listener are wired and
   emulator-verified (status 0/2/3 via `thermalservice override-status`);
-  real thermal throttling transitions still need a physical-device test.
+  real thermal throttling transitions and hardware pacing benefit still need
+  a physical-device test.
 - `SettingsActivity` is exported for diagnostics; restrict or gate behind debug
   builds before production release.
 - If a tool is missing, builds stop with an explicit error (no silent

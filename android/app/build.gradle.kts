@@ -17,8 +17,8 @@ android {
         applicationId = "com.infinityedge.game"
         minSdk = 26
         targetSdk = 35
-        versionCode = 30
-        versionName = "1.1.25"
+        versionCode = 31
+        versionName = "1.1.26"
         val shopSeller = (System.getenv("VITE_IE_SHOP_LUD16") ?: "").replace("\"", "")
         buildConfigField("String", "SHOP_LUD16", "\"$shopSeller\"")
         ndk {
@@ -28,7 +28,7 @@ android {
             cmake {
                 cppFlags += listOf("-std=c++17")
                 arguments += listOf(
-                    "-DANDROID_STL=c++_static",
+                    "-DANDROID_STL=c++_shared",
                     "-DIE_WEBRTC_DEPS=${webrtcDeps.get().asFile.absolutePath}",
                 )
             }
@@ -122,6 +122,7 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     implementation("androidx.appcompat:appcompat:1.7.0")
     implementation("androidx.games:games-activity:4.4.2")
+    implementation("androidx.games:games-frame-pacing:2.1.3")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("com.google.code.gson:gson:2.11.0")
     testImplementation("junit:junit:4.13.2")

@@ -6,6 +6,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_C_STANDARD 11)
 
 find_package(game-activity REQUIRED CONFIG)
+find_package(games-frame-pacing REQUIRED CONFIG)
 find_library(ANDROID_LIB android)
 find_library(LOG_LIB log)
 find_library(JNI_LIB jnigraphics)
@@ -76,6 +77,7 @@ target_compile_options(infinityedge PRIVATE -Wall -Wextra -Wno-unused-parameter)
 target_link_libraries(infinityedge PRIVATE
   ie_core
   game-activity::game-activity_static
+  games-frame-pacing::swappy_static
   datachannel
   MbedTLS::MbedTLS
   ${ANDROID_LIB}
