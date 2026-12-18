@@ -6,14 +6,15 @@ import { Draw } from './draw';
 import { createFrustum, extractFrustum } from './frustum';
 import type { FrustumPlanes } from './frustum';
 import type { CullStats } from './octree';
-import { initGL, resizeGL, watchContextLoss } from './gl';
+import { detectCapabilities, initGL, resizeGL, watchContextLoss } from './gl';
+import type { EngineCapabilities } from './gl';
 import { clearTextureCache } from './texture';
 import type { TexEntry } from './texture';
 import { clearModelCache } from './model';
 import { mat4, vec3 } from './math';
 import { createNoiseTexture } from './noise';
 import type { NoiseTexture } from './noise';
-import { Post } from './post';
+import { Post, ZOOM_BLUR } from './post';
 import { HudOverlay } from './hud3d';
 import { focusBorderStrips } from './focusborder';
 import { PanelBorder } from './vrpanel';
@@ -24,10 +25,27 @@ import type { store } from '../game/store';
 
 type HudSnapshot = typeof store.hud;
 
+export type QualityTier = 'high' | 'balanced' | 'low';
+
 export interface RenderStats {
   fps: number;
+  /** Game-object mesh draws tracked by the scene (legacy/compat counter). */
   draws: number;
   culled: number;
+  visible: number;
+  /** Actual Draw/Post GPU submissions and geometry in the last frame. */
+  gpuDrawCalls: number;
+  triangles: number;
+  instances: number;
+  batches: number;
+  programSwitches: number;
+  textureBinds: number;
+  uploadBytes: number;
+  postPasses: number;
+  lod0: number;
+  lod1: number;
+  lod2: number;
+  lod3: number;
 }
 
 export interface RenderOptions {
@@ -57,7 +75,21 @@ export class Renderer {
   noise: NoiseTexture;
   camera = new Camera();
   frustum: FrustumPlanes = createFrustum();
-  stats: RenderStats = { fps: 0, draws: 0, culled: 0 };
+  stats: RenderStats = {
+    fps: 0, draws: 0, culled: 0, visible: 0,
+    gpuDrawCalls: 0, triangles: 0, instances: 0, batches: 0,
+    programSwitches: 0, textureBinds: 0, uploadBytes: 0, postPasses: 0,
+    lod0: 0, lod1: 0, lod2: 0, lod3: 0,
+  };
+  /** Feature/limit snapshot from the context (never GPU-name based). */
+  capabilities: EngineCapabilities;
+  /** Dynamic scene target resolution scale (1 = native, presentation stays
+   *  full-size so UI/HUD text and the composite viewport remain sharp). */
+  renderScale = 1;
+  quality: QualityTier = 'high';
+  private zoomSamples = ZOOM_BLUR.samples;
+  private debugEl: HTMLElement | null = null;
+  private debugOn = false;
   /** Smoothed display frame interval in milliseconds (HUD readout). */
   frameMs = 0;
   renderOptions: RenderOptions = { flare: 0.9, flareTex: null, zoom: 0, zoomCenterX: 0.5, zoomCenterY: 0.5 };
@@ -132,6 +164,7 @@ export class Renderer {
     const gl = initGL(canvas);
     if (!gl) throw new Error('WebGL2 not available');
     this.gl = gl;
+    this.capabilities = detectCapabilities(gl);
     this.draw = new Draw(gl);
     this.post = new Post(gl);
     this.noise = createNoiseTexture(gl);
@@ -153,6 +186,13 @@ export class Renderer {
     this.resizeObs.observe(canvas);
     this.camera.setAspect(canvas.clientWidth / Math.max(1, canvas.clientHeight));
     this.camera.updateMatrices();
+    // Opt-in perf overlay (`?perf=1` or setDebugOverlay(true)); zero DOM work
+    // while disabled.
+    try {
+      if (typeof location !== 'undefined' && new URLSearchParams(location.search).has('perf')) {
+        this.setDebugOverlay(true);
+      }
+    } catch { /* non-browser test context */ }
   }
 
   /** (Re)size the scene/post targets and re-bind the depth copy. */
@@ -173,8 +213,15 @@ export class Renderer {
     // texture/model caches before the scenes re-upload.
     this.draw = new Draw(this.gl);
     this.post = new Post(this.gl);
+    this.post.setRenderScale(this.renderScale);
     this.noise = createNoiseTexture(this.gl);
     this.draw.bindNoise(this.noise.tex);
+    // GL overlay helpers hold handles from the lost context; recreate lazily.
+    this.hudOverlay = null;
+    this.screenOverlay = null;
+    try { this.panelBorder?.dispose(); } catch { /* lost context */ }
+    this.panelBorder = null;
+    this.hasPrevViewProj = false;
     this.syncTargets();
     clearTextureCache();
     clearModelCache();
@@ -188,8 +235,20 @@ export class Renderer {
       this.camera.setAspect(this.canvas.clientWidth / Math.max(1, this.canvas.clientHeight));
       this.syncTargets();
     }
-    this.stats.draws = 0;
-    this.stats.culled = 0;
+    const st = this.stats;
+    st.draws = 0;
+    st.culled = 0;
+    st.visible = 0;
+    st.gpuDrawCalls = 0;
+    st.triangles = 0;
+    st.instances = 0;
+    st.batches = 0;
+    st.programSwitches = 0;
+    st.textureBinds = 0;
+    st.uploadBytes = 0;
+    st.postPasses = 0;
+    st.lod0 = st.lod1 = st.lod2 = st.lod3 = 0;
+    this.draw.resetFrameStats();
     this.cullStats.culled = 0;
     extractFrustum(this.camera.viewProj, this.frustum);
     // Velocity for the motion-blur stage: each object is drawn against the
@@ -313,6 +372,7 @@ export class Renderer {
       flare: this.renderOptions.flare,
       flareTex: this.renderOptions.flareTex,
       zoom: this.renderOptions.zoom,
+      zoomSamples: this.zoomSamples,
       zoomCenterX: this.renderOptions.zoomCenterX,
       zoomCenterY: this.renderOptions.zoomCenterY,
       focus: this.focusRect ?? (this.suppressUiFocusFallback ? null : this.uiFocusRect()),
@@ -324,6 +384,116 @@ export class Renderer {
       // pass only needs the blur island, not a second axis-aligned border.
       focusBorderPx: this.focusBorderEnabled && !this.focusQuad ? this.focusBorderPx() : 0,
     });
+    // Publish the submission counters measured by the Draw/Post layers.
+    const fs = this.draw.frameStats;
+    const st = this.stats;
+    st.triangles = fs.triangles;
+    st.gpuDrawCalls = fs.drawCalls + this.post.passCount;
+    st.instances = fs.instances;
+    st.batches = fs.batches;
+    st.programSwitches = fs.programSwitches;
+    st.textureBinds = fs.textureBinds;
+    st.uploadBytes = fs.uploadBytes;
+    st.postPasses = this.post.passCount;
+  }
+
+  /** Track the selected model LOD for diagnostics (clamped to 0..3). */
+  trackLod(index: number): void {
+    if (index <= 0) this.stats.lod0++;
+    else if (index === 1) this.stats.lod1++;
+    else if (index === 2) this.stats.lod2++;
+    else this.stats.lod3++;
+  }
+
+  /** Dynamic offscreen resolution scale (0.5..1); presentation stays native. */
+  setRenderScale(scale: number): void {
+    const s = Math.max(0.5, Math.min(1, scale));
+    if (Math.abs(s - this.renderScale) < 1e-4) return;
+    this.renderScale = s;
+    this.post.setRenderScale(s);
+    this.syncTargets();
+  }
+
+  /** Capability/measurement quality tier. high = native 16-tap zoom; balanced
+   *  and low trade scene resolution and zoom taps for frame rate. */
+  setQuality(tier: QualityTier): void {
+    this.quality = tier;
+    if (tier === 'high') {
+      this.zoomSamples = ZOOM_BLUR.samples;
+      this.setRenderScale(1);
+    } else if (tier === 'balanced') {
+      this.zoomSamples = 10;
+      this.setRenderScale(0.85);
+    } else {
+      this.zoomSamples = 6;
+      this.setRenderScale(0.7);
+    }
+  }
+
+  /** Complete JSON-serializable measurement export (diagnostics/benchmarks). */
+  exportMetrics(): Record<string, unknown> {
+    return {
+      timestamp: new Date().toISOString(),
+      stats: { ...this.stats },
+      frameMs: this.frameMs,
+      renderScale: this.renderScale,
+      quality: this.quality,
+      zoomSamples: this.zoomSamples,
+      canvas: {
+        width: this.gl.drawingBufferWidth,
+        height: this.gl.drawingBufferHeight,
+        clientWidth: this.canvas.clientWidth,
+        clientHeight: this.canvas.clientHeight,
+      },
+      post: { w: this.post.w, h: this.post.h, sceneW: this.post.sceneW, sceneH: this.post.sceneH },
+      capabilities: {
+        ...this.capabilities,
+        compressed: { ...this.capabilities.compressed },
+      },
+    };
+  }
+
+  exportMetricsJSON(): string {
+    return JSON.stringify(this.exportMetrics(), null, 2);
+  }
+
+  /** Toggle the opt-in DOM diagnostics overlay. While off there is no
+   *  per-frame DOM work and no overlay element exists. */
+  setDebugOverlay(on: boolean): void {
+    if (on === this.debugOn) return;
+    this.debugOn = on;
+    if (!on) {
+      this.debugEl?.parentNode?.removeChild(this.debugEl);
+      this.debugEl = null;
+      return;
+    }
+    if (typeof document === 'undefined') { this.debugOn = false; return; }
+    const el = document.createElement('pre');
+    el.style.cssText = [
+      'position:fixed', 'left:8px', 'top:8px', 'z-index:9999', 'margin:0',
+      'padding:6px 8px', 'background:rgba(0,0,0,0.72)', 'color:#bff',
+      'font:11px/1.35 ui-monospace,SFMono-Regular,Menlo,monospace',
+      'pointer-events:none', 'white-space:pre', 'border-radius:3px',
+    ].join(';');
+    el.textContent = 'perf';
+    (document.body ?? document.documentElement).appendChild(el);
+    this.debugEl = el;
+    this.updateDebugOverlay();
+  }
+
+  setDebugOverlayVisible(on: boolean): void { this.setDebugOverlay(on); }
+
+  get debugOverlayVisible(): boolean { return this.debugOn; }
+
+  private updateDebugOverlay(): void {
+    if (!this.debugEl) return;
+    const s = this.stats;
+    this.debugEl.textContent = [
+      `fps ${s.fps}  frame ${this.frameMs.toFixed(1)} ms  q ${this.quality}  scale ${this.renderScale.toFixed(2)}`,
+      `gpu draws ${s.gpuDrawCalls}  draws ${s.draws}  tris ${s.triangles}  inst ${s.instances}  batches ${s.batches}`,
+      `visible ${s.visible}  culled ${s.culled}  lod ${s.lod0}/${s.lod1}/${s.lod2}/${s.lod3}`,
+      `post ${s.postPasses} passes  programs ${s.programSwitches}  tex ${s.textureBinds}  upload ${(s.uploadBytes / 1024).toFixed(1)} KB`,
+    ].join('\n');
   }
 
   /** 2 CSS px in the target's physical pixels (the canvas may be HiDPI). */
@@ -445,6 +615,7 @@ export class Renderer {
           this.frames = 0;
           this.fpsT = 0;
           this.onStats?.({ ...this.stats });
+          if (this.debugOn) this.updateDebugOverlay();
         }
       }
       this.raf = requestAnimationFrame(loop);
@@ -463,5 +634,6 @@ export class Renderer {
     this.resizeObs?.disconnect();
     this.panelBorder?.dispose();
     this.panelBorder = null;
+    this.setDebugOverlay(false);
   }
 }

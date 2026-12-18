@@ -1,0 +1,1442 @@
+{
+  "timestamp": "2026-12-18",
+  "methodology": "alternating baseline worktree (commit 37c08cc) and after (current dist) runs, same headless Chrome/SwiftShader host, 5 paired cycles, 30 frames each; host load variable (shared host)",
+  "rounds": 5,
+  "raw": {
+    "after": {
+      "1": {
+        "timestamp": "2026-12-18T19:08:59.491Z",
+        "base": "http://127.0.0.1:8137/",
+        "frames": 30,
+        "results": [
+          {
+            "scene": "menu",
+            "frames": 30,
+            "avgMs": 0.64,
+            "p50Ms": 0.6,
+            "p95Ms": 1,
+            "p99Ms": 1.4,
+            "fps": 1562.5,
+            "draws": 75,
+            "culled": 1066,
+            "live": 562,
+            "gpuDrawCalls": 60,
+            "triangles": 9026,
+            "instances": 15,
+            "batches": 2,
+            "programSwitches": 4,
+            "textureBinds": 23,
+            "postPasses": 7,
+            "uploadBytes": 480,
+            "visible": 29,
+            "lod": [
+              3,
+              0,
+              0,
+              10
+            ],
+            "renderScale": 1,
+            "quality": "high",
+            "postScene": [
+              800,
+              393
+            ],
+            "capabilities": {
+              "api": "webgl2",
+              "maxTextureSize": 8192,
+              "max3DTextureSize": 2048,
+              "maxRenderbufferSize": 8192,
+              "maxTextureImageUnits": 32,
+              "maxSamples": 4,
+              "maxVertexAttribs": 16,
+              "floatColorTargets": true,
+              "halfFloatColorTargets": true,
+              "anisotropy": true,
+              "maxAnisotropy": 16,
+              "compressed": {
+                "s3tc": true,
+                "astc": true,
+                "etc2": true,
+                "bptc": true
+              },
+              "renderer": "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)",
+              "vendor": "Google Inc. (Google)"
+            },
+            "canvas": [
+              800,
+              393
+            ],
+            "renderer": "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)"
+          },
+          {
+            "scene": "tt-easy-01",
+            "frames": 30,
+            "avgMs": 1.05,
+            "p50Ms": 1,
+            "p95Ms": 1.4,
+            "p99Ms": 1.4,
+            "fps": 952.38,
+            "draws": 62,
+            "culled": 21974,
+            "live": 11008,
+            "gpuDrawCalls": 53,
+            "triangles": 11382,
+            "instances": 13,
+            "batches": 2,
+            "programSwitches": 5,
+            "textureBinds": 16,
+            "postPasses": 7,
+            "uploadBytes": 416,
+            "visible": 21,
+            "lod": [
+              6,
+              0,
+              0,
+              0
+            ],
+            "renderScale": 1,
+            "quality": "high",
+            "postScene": [
+              800,
+              393
+            ],
+            "capabilities": {
+              "api": "webgl2",
+              "maxTextureSize": 8192,
+              "max3DTextureSize": 2048,
+              "maxRenderbufferSize": 8192,
+              "maxTextureImageUnits": 32,
+              "maxSamples": 4,
+              "maxVertexAttribs": 16,
+              "floatColorTargets": true,
+              "halfFloatColorTargets": true,
+              "anisotropy": true,
+              "maxAnisotropy": 16,
+              "compressed": {
+                "s3tc": true,
+                "astc": true,
+                "etc2": true,
+                "bptc": true
+              },
+              "renderer": "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)",
+              "vendor": "Google Inc. (Google)"
+            },
+            "canvas": [
+              800,
+              393
+            ],
+            "renderer": "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)"
+          },
+          {
+            "scene": "ctf-easy",
+            "frames": 30,
+            "avgMs": 8.497,
+            "p50Ms": 8.7,
+            "p95Ms": 12.2,
+            "p99Ms": 13.6,
+            "fps": 117.69,
+            "draws": 58,
+            "culled": 38016,
+            "live": 19023,
+            "gpuDrawCalls": 54,
+            "triangles": 3644,
+            "instances": 8,
+            "batches": 2,
+            "programSwitches": 4,
+            "textureBinds": 17,
+            "postPasses": 7,
+            "uploadBytes": 256,
+            "visible": 15,
+            "lod": [
+              2,
+              0,
+              0,
+              6
+            ],
+            "renderScale": 1,
+            "quality": "high",
+            "postScene": [
+              800,
+              393
+            ],
+            "capabilities": {
+              "api": "webgl2",
+              "maxTextureSize": 8192,
+              "max3DTextureSize": 2048,
+              "maxRenderbufferSize": 8192,
+              "maxTextureImageUnits": 32,
+              "maxSamples": 4,
+              "maxVertexAttribs": 16,
+              "floatColorTargets": true,
+              "halfFloatColorTargets": true,
+              "anisotropy": true,
+              "maxAnisotropy": 16,
+              "compressed": {
+                "s3tc": true,
+                "astc": true,
+                "etc2": true,
+                "bptc": true
+              },
+              "renderer": "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)",
+              "vendor": "Google Inc. (Google)"
+            },
+            "canvas": [
+              800,
+              393
+            ],
+            "renderer": "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)"
+          }
+        ]
+      },
+      "2": {
+        "timestamp": "2026-12-18T19:11:29.273Z",
+        "base": "http://127.0.0.1:8137/",
+        "frames": 30,
+        "results": [
+          {
+            "scene": "menu",
+            "frames": 30,
+            "avgMs": 0.607,
+            "p50Ms": 0.6,
+            "p95Ms": 0.9,
+            "p99Ms": 1.4,
+            "fps": 1648.35,
+            "draws": 75,
+            "culled": 1066,
+            "live": 562,
+            "gpuDrawCalls": 60,
+            "triangles": 9026,
+            "instances": 15,
+            "batches": 2,
+            "programSwitches": 4,
+            "textureBinds": 23,
+            "postPasses": 7,
+            "uploadBytes": 480,
+            "visible": 29,
+            "lod": [
+              3,
+              0,
+              0,
+              10
+            ],
+            "renderScale": 1,
+            "quality": "high",
+            "postScene": [
+              800,
+              393
+            ],
+            "capabilities": {
+              "api": "webgl2",
+              "maxTextureSize": 8192,
+              "max3DTextureSize": 2048,
+              "maxRenderbufferSize": 8192,
+              "maxTextureImageUnits": 32,
+              "maxSamples": 4,
+              "maxVertexAttribs": 16,
+              "floatColorTargets": true,
+              "halfFloatColorTargets": true,
+              "anisotropy": true,
+              "maxAnisotropy": 16,
+              "compressed": {
+                "s3tc": true,
+                "astc": true,
+                "etc2": true,
+                "bptc": true
+              },
+              "renderer": "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)",
+              "vendor": "Google Inc. (Google)"
+            },
+            "canvas": [
+              800,
+              393
+            ],
+            "renderer": "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)"
+          },
+          {
+            "scene": "tt-easy-01",
+            "frames": 30,
+            "avgMs": 1.443,
+            "p50Ms": 1.5,
+            "p95Ms": 3,
+            "p99Ms": 3.2,
+            "fps": 692.84,
+            "draws": 62,
+            "culled": 21974,
+            "live": 11008,
+            "gpuDrawCalls": 53,
+            "triangles": 11382,
+            "instances": 13,
+            "batches": 2,
+            "programSwitches": 5,
+            "textureBinds": 16,
+            "postPasses": 7,
+            "uploadBytes": 416,
+            "visible": 21,
+            "lod": [
+              6,
+              0,
+              0,
+              0
+            ],
+            "renderScale": 1,
+            "quality": "high",
+            "postScene": [
+              800,
+              393
+            ],
+            "capabilities": {
+              "api": "webgl2",
+              "maxTextureSize": 8192,
+              "max3DTextureSize": 2048,
+              "maxRenderbufferSize": 8192,
+              "maxTextureImageUnits": 32,
+              "maxSamples": 4,
+              "maxVertexAttribs": 16,
+              "floatColorTargets": true,
+              "halfFloatColorTargets": true,
+              "anisotropy": true,
+              "maxAnisotropy": 16,
+              "compressed": {
+                "s3tc": true,
+                "astc": true,
+                "etc2": true,
+                "bptc": true
+              },
+              "renderer": "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)",
+              "vendor": "Google Inc. (Google)"
+            },
+            "canvas": [
+              800,
+              393
+            ],
+            "renderer": "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)"
+          },
+          {
+            "scene": "ctf-easy",
+            "frames": 30,
+            "avgMs": 8.727,
+            "p50Ms": 9.2,
+            "p95Ms": 10.6,
+            "p99Ms": 11.4,
+            "fps": 114.59,
+            "draws": 58,
+            "culled": 38016,
+            "live": 19023,
+            "gpuDrawCalls": 54,
+            "triangles": 3644,
+            "instances": 8,
+            "batches": 2,
+            "programSwitches": 4,
+            "textureBinds": 17,
+            "postPasses": 7,
+            "uploadBytes": 256,
+            "visible": 15,
+            "lod": [
+              2,
+              0,
+              0,
+              6
+            ],
+            "renderScale": 1,
+            "quality": "high",
+            "postScene": [
+              800,
+              393
+            ],
+            "capabilities": {
+              "api": "webgl2",
+              "maxTextureSize": 8192,
+              "max3DTextureSize": 2048,
+              "maxRenderbufferSize": 8192,
+              "maxTextureImageUnits": 32,
+              "maxSamples": 4,
+              "maxVertexAttribs": 16,
+              "floatColorTargets": true,
+              "halfFloatColorTargets": true,
+              "anisotropy": true,
+              "maxAnisotropy": 16,
+              "compressed": {
+                "s3tc": true,
+                "astc": true,
+                "etc2": true,
+                "bptc": true
+              },
+              "renderer": "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)",
+              "vendor": "Google Inc. (Google)"
+            },
+            "canvas": [
+              800,
+              393
+            ],
+            "renderer": "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)"
+          }
+        ]
+      },
+      "3": {
+        "timestamp": "2026-12-18T19:24:23.351Z",
+        "base": "http://127.0.0.1:8137/",
+        "frames": 30,
+        "results": [
+          {
+            "scene": "menu",
+            "frames": 30,
+            "avgMs": 0.547,
+            "p50Ms": 0.5,
+            "p95Ms": 0.8,
+            "p99Ms": 1.2,
+            "fps": 1829.27,
+            "draws": 75,
+            "culled": 1066,
+            "live": 562,
+            "gpuDrawCalls": 60,
+            "triangles": 9026,
+            "instances": 15,
+            "batches": 2,
+            "programSwitches": 4,
+            "textureBinds": 23,
+            "postPasses": 7,
+            "uploadBytes": 480,
+            "visible": 29,
+            "lod": [
+              3,
+              0,
+              0,
+              10
+            ],
+            "renderScale": 1,
+            "quality": "high",
+            "postScene": [
+              800,
+              393
+            ],
+            "capabilities": {
+              "api": "webgl2",
+              "maxTextureSize": 8192,
+              "max3DTextureSize": 2048,
+              "maxRenderbufferSize": 8192,
+              "maxTextureImageUnits": 32,
+              "maxSamples": 4,
+              "maxVertexAttribs": 16,
+              "floatColorTargets": true,
+              "halfFloatColorTargets": true,
+              "anisotropy": true,
+              "maxAnisotropy": 16,
+              "compressed": {
+                "s3tc": true,
+                "astc": true,
+                "etc2": true,
+                "bptc": true
+              },
+              "renderer": "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)",
+              "vendor": "Google Inc. (Google)"
+            },
+            "canvas": [
+              800,
+              393
+            ],
+            "renderer": "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)"
+          },
+          {
+            "scene": "tt-easy-01",
+            "frames": 30,
+            "avgMs": 1.417,
+            "p50Ms": 1.3,
+            "p95Ms": 2.9,
+            "p99Ms": 4.7,
+            "fps": 705.88,
+            "draws": 62,
+            "culled": 21974,
+            "live": 11008,
+            "gpuDrawCalls": 53,
+            "triangles": 11382,
+            "instances": 13,
+            "batches": 2,
+            "programSwitches": 5,
+            "textureBinds": 16,
+            "postPasses": 7,
+            "uploadBytes": 416,
+            "visible": 21,
+            "lod": [
+              6,
+              0,
+              0,
+              0
+            ],
+            "renderScale": 1,
+            "quality": "high",
+            "postScene": [
+              800,
+              393
+            ],
+            "capabilities": {
+              "api": "webgl2",
+              "maxTextureSize": 8192,
+              "max3DTextureSize": 2048,
+              "maxRenderbufferSize": 8192,
+              "maxTextureImageUnits": 32,
+              "maxSamples": 4,
+              "maxVertexAttribs": 16,
+              "floatColorTargets": true,
+              "halfFloatColorTargets": true,
+              "anisotropy": true,
+              "maxAnisotropy": 16,
+              "compressed": {
+                "s3tc": true,
+                "astc": true,
+                "etc2": true,
+                "bptc": true
+              },
+              "renderer": "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)",
+              "vendor": "Google Inc. (Google)"
+            },
+            "canvas": [
+              800,
+              393
+            ],
+            "renderer": "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)"
+          },
+          {
+            "scene": "ctf-easy",
+            "frames": 30,
+            "avgMs": 7.907,
+            "p50Ms": 8.2,
+            "p95Ms": 9.9,
+            "p99Ms": 11.6,
+            "fps": 126.48,
+            "draws": 58,
+            "culled": 38016,
+            "live": 19023,
+            "gpuDrawCalls": 54,
+            "triangles": 3644,
+            "instances": 8,
+            "batches": 2,
+            "programSwitches": 4,
+            "textureBinds": 17,
+            "postPasses": 7,
+            "uploadBytes": 256,
+            "visible": 15,
+            "lod": [
+              2,
+              0,
+              0,
+              6
+            ],
+            "renderScale": 1,
+            "quality": "high",
+            "postScene": [
+              800,
+              393
+            ],
+            "capabilities": {
+              "api": "webgl2",
+              "maxTextureSize": 8192,
+              "max3DTextureSize": 2048,
+              "maxRenderbufferSize": 8192,
+              "maxTextureImageUnits": 32,
+              "maxSamples": 4,
+              "maxVertexAttribs": 16,
+              "floatColorTargets": true,
+              "halfFloatColorTargets": true,
+              "anisotropy": true,
+              "maxAnisotropy": 16,
+              "compressed": {
+                "s3tc": true,
+                "astc": true,
+                "etc2": true,
+                "bptc": true
+              },
+              "renderer": "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)",
+              "vendor": "Google Inc. (Google)"
+            },
+            "canvas": [
+              800,
+              393
+            ],
+            "renderer": "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)"
+          }
+        ]
+      },
+      "4": {
+        "timestamp": "2026-12-18T19:26:12.812Z",
+        "base": "http://127.0.0.1:8137/",
+        "frames": 30,
+        "results": [
+          {
+            "scene": "menu",
+            "frames": 30,
+            "avgMs": 0.513,
+            "p50Ms": 0.5,
+            "p95Ms": 0.7,
+            "p99Ms": 0.9,
+            "fps": 1948.05,
+            "draws": 75,
+            "culled": 1066,
+            "live": 562,
+            "gpuDrawCalls": 60,
+            "triangles": 9026,
+            "instances": 15,
+            "batches": 2,
+            "programSwitches": 4,
+            "textureBinds": 23,
+            "postPasses": 7,
+            "uploadBytes": 480,
+            "visible": 29,
+            "lod": [
+              3,
+              0,
+              0,
+              10
+            ],
+            "renderScale": 1,
+            "quality": "high",
+            "postScene": [
+              800,
+              393
+            ],
+            "capabilities": {
+              "api": "webgl2",
+              "maxTextureSize": 8192,
+              "max3DTextureSize": 2048,
+              "maxRenderbufferSize": 8192,
+              "maxTextureImageUnits": 32,
+              "maxSamples": 4,
+              "maxVertexAttribs": 16,
+              "floatColorTargets": true,
+              "halfFloatColorTargets": true,
+              "anisotropy": true,
+              "maxAnisotropy": 16,
+              "compressed": {
+                "s3tc": true,
+                "astc": true,
+                "etc2": true,
+                "bptc": true
+              },
+              "renderer": "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)",
+              "vendor": "Google Inc. (Google)"
+            },
+            "canvas": [
+              800,
+              393
+            ],
+            "renderer": "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)"
+          },
+          {
+            "scene": "tt-easy-01",
+            "frames": 30,
+            "avgMs": 1.333,
+            "p50Ms": 0.9,
+            "p95Ms": 1.9,
+            "p99Ms": 9.3,
+            "fps": 750,
+            "draws": 62,
+            "culled": 21974,
+            "live": 11008,
+            "gpuDrawCalls": 53,
+            "triangles": 11382,
+            "instances": 13,
+            "batches": 2,
+            "programSwitches": 5,
+            "textureBinds": 16,
+            "postPasses": 7,
+            "uploadBytes": 416,
+            "visible": 21,
+            "lod": [
+              6,
+              0,
+              0,
+              0
+            ],
+            "renderScale": 1,
+            "quality": "high",
+            "postScene": [
+              800,
+              393
+            ],
+            "capabilities": {
+              "api": "webgl2",
+              "maxTextureSize": 8192,
+              "max3DTextureSize": 2048,
+              "maxRenderbufferSize": 8192,
+              "maxTextureImageUnits": 32,
+              "maxSamples": 4,
+              "maxVertexAttribs": 16,
+              "floatColorTargets": true,
+              "halfFloatColorTargets": true,
+              "anisotropy": true,
+              "maxAnisotropy": 16,
+              "compressed": {
+                "s3tc": true,
+                "astc": true,
+                "etc2": true,
+                "bptc": true
+              },
+              "renderer": "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)",
+              "vendor": "Google Inc. (Google)"
+            },
+            "canvas": [
+              800,
+              393
+            ],
+            "renderer": "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)"
+          },
+          {
+            "scene": "ctf-easy",
+            "frames": 30,
+            "avgMs": 8.85,
+            "p50Ms": 9.3,
+            "p95Ms": 10.1,
+            "p99Ms": 10.4,
+            "fps": 112.99,
+            "draws": 58,
+            "culled": 38016,
+            "live": 19023,
+            "gpuDrawCalls": 54,
+            "triangles": 3644,
+            "instances": 8,
+            "batches": 2,
+            "programSwitches": 4,
+            "textureBinds": 17,
+            "postPasses": 7,
+            "uploadBytes": 256,
+            "visible": 15,
+            "lod": [
+              2,
+              0,
+              0,
+              6
+            ],
+            "renderScale": 1,
+            "quality": "high",
+            "postScene": [
+              800,
+              393
+            ],
+            "capabilities": {
+              "api": "webgl2",
+              "maxTextureSize": 8192,
+              "max3DTextureSize": 2048,
+              "maxRenderbufferSize": 8192,
+              "maxTextureImageUnits": 32,
+              "maxSamples": 4,
+              "maxVertexAttribs": 16,
+              "floatColorTargets": true,
+              "halfFloatColorTargets": true,
+              "anisotropy": true,
+              "maxAnisotropy": 16,
+              "compressed": {
+                "s3tc": true,
+                "astc": true,
+                "etc2": true,
+                "bptc": true
+              },
+              "renderer": "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)",
+              "vendor": "Google Inc. (Google)"
+            },
+            "canvas": [
+              800,
+              393
+            ],
+            "renderer": "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)"
+          }
+        ]
+      },
+      "5": {
+        "timestamp": "2026-12-18T19:28:01.551Z",
+        "base": "http://127.0.0.1:8137/",
+        "frames": 30,
+        "results": [
+          {
+            "scene": "menu",
+            "frames": 30,
+            "avgMs": 0.557,
+            "p50Ms": 0.5,
+            "p95Ms": 0.8,
+            "p99Ms": 1.2,
+            "fps": 1796.41,
+            "draws": 75,
+            "culled": 1066,
+            "live": 562,
+            "gpuDrawCalls": 60,
+            "triangles": 9026,
+            "instances": 15,
+            "batches": 2,
+            "programSwitches": 4,
+            "textureBinds": 23,
+            "postPasses": 7,
+            "uploadBytes": 480,
+            "visible": 29,
+            "lod": [
+              3,
+              0,
+              0,
+              10
+            ],
+            "renderScale": 1,
+            "quality": "high",
+            "postScene": [
+              800,
+              393
+            ],
+            "capabilities": {
+              "api": "webgl2",
+              "maxTextureSize": 8192,
+              "max3DTextureSize": 2048,
+              "maxRenderbufferSize": 8192,
+              "maxTextureImageUnits": 32,
+              "maxSamples": 4,
+              "maxVertexAttribs": 16,
+              "floatColorTargets": true,
+              "halfFloatColorTargets": true,
+              "anisotropy": true,
+              "maxAnisotropy": 16,
+              "compressed": {
+                "s3tc": true,
+                "astc": true,
+                "etc2": true,
+                "bptc": true
+              },
+              "renderer": "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)",
+              "vendor": "Google Inc. (Google)"
+            },
+            "canvas": [
+              800,
+              393
+            ],
+            "renderer": "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)"
+          },
+          {
+            "scene": "tt-easy-01",
+            "frames": 30,
+            "avgMs": 1.29,
+            "p50Ms": 1.1,
+            "p95Ms": 4,
+            "p99Ms": 5,
+            "fps": 775.19,
+            "draws": 62,
+            "culled": 21974,
+            "live": 11008,
+            "gpuDrawCalls": 53,
+            "triangles": 11382,
+            "instances": 13,
+            "batches": 2,
+            "programSwitches": 5,
+            "textureBinds": 16,
+            "postPasses": 7,
+            "uploadBytes": 416,
+            "visible": 21,
+            "lod": [
+              6,
+              0,
+              0,
+              0
+            ],
+            "renderScale": 1,
+            "quality": "high",
+            "postScene": [
+              800,
+              393
+            ],
+            "capabilities": {
+              "api": "webgl2",
+              "maxTextureSize": 8192,
+              "max3DTextureSize": 2048,
+              "maxRenderbufferSize": 8192,
+              "maxTextureImageUnits": 32,
+              "maxSamples": 4,
+              "maxVertexAttribs": 16,
+              "floatColorTargets": true,
+              "halfFloatColorTargets": true,
+              "anisotropy": true,
+              "maxAnisotropy": 16,
+              "compressed": {
+                "s3tc": true,
+                "astc": true,
+                "etc2": true,
+                "bptc": true
+              },
+              "renderer": "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)",
+              "vendor": "Google Inc. (Google)"
+            },
+            "canvas": [
+              800,
+              393
+            ],
+            "renderer": "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)"
+          },
+          {
+            "scene": "ctf-easy",
+            "frames": 30,
+            "avgMs": 8.49,
+            "p50Ms": 8.8,
+            "p95Ms": 11.1,
+            "p99Ms": 13.8,
+            "fps": 117.79,
+            "draws": 58,
+            "culled": 38016,
+            "live": 19023,
+            "gpuDrawCalls": 54,
+            "triangles": 3644,
+            "instances": 8,
+            "batches": 2,
+            "programSwitches": 4,
+            "textureBinds": 17,
+            "postPasses": 7,
+            "uploadBytes": 256,
+            "visible": 15,
+            "lod": [
+              2,
+              0,
+              0,
+              6
+            ],
+            "renderScale": 1,
+            "quality": "high",
+            "postScene": [
+              800,
+              393
+            ],
+            "capabilities": {
+              "api": "webgl2",
+              "maxTextureSize": 8192,
+              "max3DTextureSize": 2048,
+              "maxRenderbufferSize": 8192,
+              "maxTextureImageUnits": 32,
+              "maxSamples": 4,
+              "maxVertexAttribs": 16,
+              "floatColorTargets": true,
+              "halfFloatColorTargets": true,
+              "anisotropy": true,
+              "maxAnisotropy": 16,
+              "compressed": {
+                "s3tc": true,
+                "astc": true,
+                "etc2": true,
+                "bptc": true
+              },
+              "renderer": "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)",
+              "vendor": "Google Inc. (Google)"
+            },
+            "canvas": [
+              800,
+              393
+            ],
+            "renderer": "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)"
+          }
+        ]
+      }
+    },
+    "base": {
+      "1": {
+        "timestamp": "2026-12-18T19:07:45.353Z",
+        "base": "http://127.0.0.1:8138/",
+        "frames": 30,
+        "results": [
+          {
+            "scene": "menu",
+            "frames": 30,
+            "avgMs": 0.75,
+            "p50Ms": 0.7,
+            "p95Ms": 1.1,
+            "p99Ms": 1.3,
+            "fps": 1333.33,
+            "draws": 75,
+            "culled": 1066,
+            "live": 562,
+            "lod": [
+              null,
+              null,
+              null,
+              null
+            ],
+            "quality": null,
+            "postScene": null,
+            "capabilities": null,
+            "canvas": [
+              800,
+              393
+            ],
+            "renderer": "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)"
+          },
+          {
+            "scene": "tt-easy-01",
+            "frames": 30,
+            "avgMs": 1.133,
+            "p50Ms": 1.2,
+            "p95Ms": 1.6,
+            "p99Ms": 1.7,
+            "fps": 882.35,
+            "draws": 62,
+            "culled": 21974,
+            "live": 11008,
+            "lod": [
+              null,
+              null,
+              null,
+              null
+            ],
+            "quality": null,
+            "postScene": null,
+            "capabilities": null,
+            "canvas": [
+              800,
+              393
+            ],
+            "renderer": "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)"
+          },
+          {
+            "scene": "ctf-easy",
+            "frames": 30,
+            "avgMs": 9.293,
+            "p50Ms": 9.8,
+            "p95Ms": 11.1,
+            "p99Ms": 13.3,
+            "fps": 107.6,
+            "draws": 58,
+            "culled": 38016,
+            "live": 19023,
+            "lod": [
+              null,
+              null,
+              null,
+              null
+            ],
+            "quality": null,
+            "postScene": null,
+            "capabilities": null,
+            "canvas": [
+              800,
+              393
+            ],
+            "renderer": "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)"
+          }
+        ]
+      },
+      "2": {
+        "timestamp": "2026-12-18T19:10:14.820Z",
+        "base": "http://127.0.0.1:8138/",
+        "frames": 30,
+        "results": [
+          {
+            "scene": "menu",
+            "frames": 30,
+            "avgMs": 0.67,
+            "p50Ms": 0.6,
+            "p95Ms": 1,
+            "p99Ms": 1.4,
+            "fps": 1492.54,
+            "draws": 75,
+            "culled": 1066,
+            "live": 562,
+            "lod": [
+              null,
+              null,
+              null,
+              null
+            ],
+            "quality": null,
+            "postScene": null,
+            "capabilities": null,
+            "canvas": [
+              800,
+              393
+            ],
+            "renderer": "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)"
+          },
+          {
+            "scene": "tt-easy-01",
+            "frames": 30,
+            "avgMs": 1.267,
+            "p50Ms": 1.3,
+            "p95Ms": 1.6,
+            "p99Ms": 2.2,
+            "fps": 789.47,
+            "draws": 62,
+            "culled": 21974,
+            "live": 11008,
+            "lod": [
+              null,
+              null,
+              null,
+              null
+            ],
+            "quality": null,
+            "postScene": null,
+            "capabilities": null,
+            "canvas": [
+              800,
+              393
+            ],
+            "renderer": "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)"
+          },
+          {
+            "scene": "ctf-easy",
+            "frames": 30,
+            "avgMs": 8.96,
+            "p50Ms": 9.2,
+            "p95Ms": 10.4,
+            "p99Ms": 10.5,
+            "fps": 111.61,
+            "draws": 58,
+            "culled": 38016,
+            "live": 19023,
+            "lod": [
+              null,
+              null,
+              null,
+              null
+            ],
+            "quality": null,
+            "postScene": null,
+            "capabilities": null,
+            "canvas": [
+              800,
+              393
+            ],
+            "renderer": "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)"
+          }
+        ]
+      },
+      "3": {
+        "timestamp": "2026-12-18T19:23:28.528Z",
+        "base": "http://127.0.0.1:8138/",
+        "frames": 30,
+        "results": [
+          {
+            "scene": "menu",
+            "frames": 30,
+            "avgMs": 0.777,
+            "p50Ms": 0.8,
+            "p95Ms": 1.2,
+            "p99Ms": 1.5,
+            "fps": 1287.55,
+            "draws": 75,
+            "culled": 1066,
+            "live": 562,
+            "lod": [
+              null,
+              null,
+              null,
+              null
+            ],
+            "quality": null,
+            "postScene": null,
+            "capabilities": null,
+            "canvas": [
+              800,
+              393
+            ],
+            "renderer": "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)"
+          },
+          {
+            "scene": "tt-easy-01",
+            "frames": 30,
+            "avgMs": 1.733,
+            "p50Ms": 1.4,
+            "p95Ms": 3.8,
+            "p99Ms": 5.7,
+            "fps": 576.92,
+            "draws": 62,
+            "culled": 21974,
+            "live": 11008,
+            "lod": [
+              null,
+              null,
+              null,
+              null
+            ],
+            "quality": null,
+            "postScene": null,
+            "capabilities": null,
+            "canvas": [
+              800,
+              393
+            ],
+            "renderer": "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)"
+          },
+          {
+            "scene": "ctf-easy",
+            "frames": 30,
+            "avgMs": 8.363,
+            "p50Ms": 9,
+            "p95Ms": 10.4,
+            "p99Ms": 10.7,
+            "fps": 119.57,
+            "draws": 58,
+            "culled": 38016,
+            "live": 19023,
+            "lod": [
+              null,
+              null,
+              null,
+              null
+            ],
+            "quality": null,
+            "postScene": null,
+            "capabilities": null,
+            "canvas": [
+              800,
+              393
+            ],
+            "renderer": "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)"
+          }
+        ]
+      },
+      "4": {
+        "timestamp": "2026-12-18T19:25:19.740Z",
+        "base": "http://127.0.0.1:8138/",
+        "frames": 30,
+        "results": [
+          {
+            "scene": "menu",
+            "frames": 30,
+            "avgMs": 0.65,
+            "p50Ms": 0.6,
+            "p95Ms": 1.2,
+            "p99Ms": 1.3,
+            "fps": 1538.46,
+            "draws": 75,
+            "culled": 1066,
+            "live": 562,
+            "lod": [
+              null,
+              null,
+              null,
+              null
+            ],
+            "quality": null,
+            "postScene": null,
+            "capabilities": null,
+            "canvas": [
+              800,
+              393
+            ],
+            "renderer": "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)"
+          },
+          {
+            "scene": "tt-easy-01",
+            "frames": 30,
+            "avgMs": 1.913,
+            "p50Ms": 1.7,
+            "p95Ms": 4.6,
+            "p99Ms": 5.1,
+            "fps": 522.65,
+            "draws": 62,
+            "culled": 21974,
+            "live": 11008,
+            "lod": [
+              null,
+              null,
+              null,
+              null
+            ],
+            "quality": null,
+            "postScene": null,
+            "capabilities": null,
+            "canvas": [
+              800,
+              393
+            ],
+            "renderer": "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)"
+          },
+          {
+            "scene": "ctf-easy",
+            "frames": 30,
+            "avgMs": 10.82,
+            "p50Ms": 10.9,
+            "p95Ms": 14.2,
+            "p99Ms": 21.4,
+            "fps": 92.42,
+            "draws": 58,
+            "culled": 38016,
+            "live": 19023,
+            "lod": [
+              null,
+              null,
+              null,
+              null
+            ],
+            "quality": null,
+            "postScene": null,
+            "capabilities": null,
+            "canvas": [
+              800,
+              393
+            ],
+            "renderer": "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)"
+          }
+        ]
+      },
+      "5": {
+        "timestamp": "2026-12-18T19:27:07.440Z",
+        "base": "http://127.0.0.1:8138/",
+        "frames": 30,
+        "results": [
+          {
+            "scene": "menu",
+            "frames": 30,
+            "avgMs": 2.067,
+            "p50Ms": 1,
+            "p95Ms": 5.4,
+            "p99Ms": 19.3,
+            "fps": 483.87,
+            "draws": 75,
+            "culled": 1066,
+            "live": 562,
+            "lod": [
+              null,
+              null,
+              null,
+              null
+            ],
+            "quality": null,
+            "postScene": null,
+            "capabilities": null,
+            "canvas": [
+              800,
+              393
+            ],
+            "renderer": "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)"
+          },
+          {
+            "scene": "tt-easy-01",
+            "frames": 30,
+            "avgMs": 1.233,
+            "p50Ms": 1.2,
+            "p95Ms": 2.1,
+            "p99Ms": 2.2,
+            "fps": 810.81,
+            "draws": 62,
+            "culled": 21974,
+            "live": 11008,
+            "lod": [
+              null,
+              null,
+              null,
+              null
+            ],
+            "quality": null,
+            "postScene": null,
+            "capabilities": null,
+            "canvas": [
+              800,
+              393
+            ],
+            "renderer": "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)"
+          },
+          {
+            "scene": "ctf-easy",
+            "frames": 30,
+            "avgMs": 9.14,
+            "p50Ms": 9.1,
+            "p95Ms": 11.7,
+            "p99Ms": 12.1,
+            "fps": 109.41,
+            "draws": 58,
+            "culled": 38016,
+            "live": 19023,
+            "lod": [
+              null,
+              null,
+              null,
+              null
+            ],
+            "quality": null,
+            "postScene": null,
+            "capabilities": null,
+            "canvas": [
+              800,
+              393
+            ],
+            "renderer": "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)"
+          }
+        ]
+      }
+    }
+  },
+  "summary": {
+    "menu": {
+      "base": {
+        "medianAvgMs": 0.75,
+        "medianP50Ms": 0.7,
+        "medianP95Ms": 1.2,
+        "medianP99Ms": 1.4,
+        "avgMsRuns": [
+          0.75,
+          0.67,
+          0.777,
+          0.65,
+          2.067
+        ]
+      },
+      "after": {
+        "medianAvgMs": 0.557,
+        "medianP50Ms": 0.5,
+        "medianP95Ms": 0.8,
+        "medianP99Ms": 1.2,
+        "avgMsRuns": [
+          0.64,
+          0.607,
+          0.547,
+          0.513,
+          0.557
+        ]
+      }
+    },
+    "tt-easy-01": {
+      "base": {
+        "medianAvgMs": 1.267,
+        "medianP50Ms": 1.3,
+        "medianP95Ms": 2.1,
+        "medianP99Ms": 2.2,
+        "avgMsRuns": [
+          1.133,
+          1.267,
+          1.733,
+          1.913,
+          1.233
+        ]
+      },
+      "after": {
+        "medianAvgMs": 1.333,
+        "medianP50Ms": 1.1,
+        "medianP95Ms": 2.9,
+        "medianP99Ms": 4.7,
+        "avgMsRuns": [
+          1.05,
+          1.443,
+          1.417,
+          1.333,
+          1.29
+        ]
+      }
+    },
+    "ctf-easy": {
+      "base": {
+        "medianAvgMs": 9.14,
+        "medianP50Ms": 9.2,
+        "medianP95Ms": 11.1,
+        "medianP99Ms": 12.1,
+        "avgMsRuns": [
+          9.293,
+          8.96,
+          8.363,
+          10.82,
+          9.14
+        ]
+      },
+      "after": {
+        "medianAvgMs": 8.497,
+        "medianP50Ms": 8.8,
+        "medianP95Ms": 10.6,
+        "medianP99Ms": 11.6,
+        "avgMsRuns": [
+          8.497,
+          8.727,
+          7.907,
+          8.85,
+          8.49
+        ]
+      }
+    }
+  }
+}

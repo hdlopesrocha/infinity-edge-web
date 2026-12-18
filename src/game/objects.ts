@@ -346,6 +346,7 @@ export class SpaceObject extends Object3D {
     const j = clamp(Math.floor((3 * dist) / view + d.rc.options.detail), 0, models - 1);
     const gpu = arr[j] ?? fallback;
     if (!gpu) return null;
+    d.rc.renderer.trackLod(j);
     return { gpu, alpha: clamp((view - dist) / 32, 0, 1) };
   }
 

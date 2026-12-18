@@ -1,0 +1,429 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[margin=2.05cm]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage{booktabs}
+\usepackage{longtable}
+\usepackage{array}
+\usepackage{enumitem}
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage{hyperref}
+\hypersetup{colorlinks=true,linkcolor=blue!50!black,urlcolor=blue!50!black}
+\lstset{basicstyle=\ttfamily\small,breaklines=true,frame=single,columns=fullflexible}
+\setlist{itemsep=2pt,topsep=3pt}
+\newcommand{\code}[1]{\texttt{\detokenize{#1}}}
+\newcolumntype{L}[1]{>{\raggedright\arraybackslash}p{#1}}
+
+\title{Infinity Edge --- Modern Renderer Results\\\large Implemented WebGL2 and Android Vulkan Changes, Validation and Measurements}
+\author{Rendering modernisation programme --- Stages B--E}
+\date{18 December 2026}
+
+\begin{document}
+\maketitle
+\tableofcontents
+\newpage
+
+\section{Summary}
+
+This report records the implementation and validation that follow
+\code{docs/modern\_renderer\_audit.tex} (Stage~A).  The work stayed inside
+the existing architecture: the same shared C++ \code{ie\_core} simulation and
+binary protocol, the same shared GLSL single source of truth, the same Web
+routes/e2e hooks, and the same native Vulkan RHI/lifecycle/UI model.  No
+external dependency or new runtime framework was introduced.
+
+The main implemented changes are:
+\begin{itemize}
+\item \textbf{Shared instanced billboard rendering} (\code{shared/shaders/bbq.vert})
+  used by WebGL2 \code{Draw} and native Vulkan \code{VulkanRenderer}, replacing
+  per-sprite CPU quad expansion (54 floats/sprite) and per-quad JS/C++ objects
+  with a static 6-vertex corner quad and one 8-float (32-byte) instance record
+  per billboard, drawn with \code{drawArraysInstanced}/\code{vkCmdDraw}.
+\item \textbf{WebGL2 CPU/allocation and post-path cleanup}: reusable typed
+  billboard/smoke buffers (no per-quad/per-puff object or number-array
+  allocation), hoisted model uniforms and deduplicated texture binds, cached
+  post program state, removal of a dead half-resolution blur pass with exact
+  sampled-output preservation (and skipping the diagonal blur when flare is
+  off), opt-in dynamic offscreen render scale with full-resolution UI and
+  quality tiers, central capability detection (limits/float targets/anisotropy/
+  compressed formats; never GPU-name decisions), LOD visibility counters,
+  per-frame GPU submission/upload/post counters, JSON measurement export, an
+  opt-in DOM diagnostics overlay (\code{?perf=1}), and context-restore fixes
+  for overlay GL helpers.
+\item \textbf{Android Vulkan resource foundations}: a block suballocator with
+  separate host-mapped and device-local memory pools and coalescing free lists;
+  asynchronous batched upload command/staging buffers with fence retirement;
+  per-frame-slot persistent descriptor cache with dynamic UBO offsets;
+  pre-indexed UBO member offsets (no per-uniform string scans); an in-memory
+  \code{VkPipelineCache}; reused billboard/smoke containers and smoke scratch
+  storage; reduced frame host-visible arenas (1~MiB UBO / 4~MiB vertex per
+  slot instead of 4/8~MiB); the same dead-blur-pass removal; and diagnostic
+  counters for GPU suballocator blocks/bytes, buffer/image bytes and upload
+  activity in the 3~s log and debug overlay.
+\end{itemize}
+
+The default visual output is unchanged by the exact-output changes: the
+committed Web visual gate passes 4/4 (menu/settings/briefing SSIM~1.0000,
+game-ctf-easy SSIM~0.9932 as before) and the Android visual gate passed 4/4
+on the final APK during the emulator validation run (detailed caveats in
+Section~\ref{sec:validation}).  On paired alternating Web probe runs on the
+same shared host (baseline worktree vs current dist, five cycles each), menu
+median average frame time dropped from 0.750 to 0.557~ms ($\approx-26\%$)
+and speed-blurred CTF from 9.140 to 8.497~ms ($\approx-7\%$); TT averages
+were dominated by host-scheduler noise (median average 1.267 vs 1.333~ms,
+mean 1.456 vs 1.307~ms, median p50 1.3 vs 1.1~ms), so no TT speedup beyond
+noise is claimed.  CTF remains SwiftShader fill/sample-bound.  Android
+emulator numbers are reported only as software-rasteriser runtime evidence;
+no hardware-GPU or physical-device performance claim is made.
+
+\section{Final architecture}
+
+\subsection{Shared shader and billboard contract}
+
+\code{shared/shaders/bbq.vert} now declares:
+\begin{lstlisting}
+layout(location=0) in vec2 aCorner;   // static quad corner (-1..1)
+layout(location=1) in vec3 iCenter;   // world centre (instanced)
+layout(location=2) in vec4 iColor;    // rgb + alpha (instanced)
+layout(location=3) in float iSize;    // world half-size (instanced)
+\end{lstlisting}
+The shader extracts camera right/up from the view matrix and expands the
+corner in world space, reproducing the previous corner order, UV mapping,
+premultiplied colour and zero-coverage output exactly.  GLSL ES~3.00 and
+Vulkan SPIR-V (~\code{glslangValidator}+\code{spirv-val}) validate through the
+existing generator; no inline GLSL copy exists.
+
+WebGL2 binds a static 6-vertex corner VBO plus a dynamic per-texture instance
+VBO in a VAO with divisors on locations 1--3; batches are keyed by texture with
+reused typed arrays and one \code{drawArraysInstanced} call per texture.
+Vulkan creates pipeline \code{bbq} with two vertex bindings (binding~0 stride~8
+vertex-rate; binding~1 stride~32 instance-rate, attributes at locations
+1/2/3) and a static \code{bbqQuadVb\_}; \code{drawBillboard()} appends
+\code{(cx,cy,cz,r,g,b,a,size)} to a persistent per-texture vector and
+\code{flushEffects()} records one instanced draw per texture.  The instance
+payload shrinks from 54 to 8 floats per billboard (216~B to 32~B, 6.75x),
+with identical additive pass order and depth-tested billboard pass placement.
+The old expanded-billboard path was removed; instancing is core WebGL2 and
+Vulkan~1.1 so no feature-gated fallback is needed.
+
+\subsection{WebGL2 renderer}
+
+\paragraph{Frame/resource lifecycle.}
+\code{Renderer} now records a central \code{EngineCapabilities} object from
+\code{gl.ts} (limits, \code{EXT\_color\_buffer\_float},
+\code{EXT\_color\_buffer\_half\_float}, anisotropy, S3TC/ASTC/ETC2/BPTC
+extension presence and diagnostics strings; no decisions use renderer names).
+\code{Post} keeps presentation dimensions (\code{w,h}) separate from 3D scene
+target dimensions (\code{sceneW,sceneH}).  \code{Renderer.setRenderScale(0.5..1)}
+and \code{setQuality('high'|'balanced'|'low')} resize scene/soft-depth/blur/
+flare/focus targets while keeping the UI target and composite viewport at
+native presentation size, so HUD/menu text stays sharp and the composite
+upscales bilinearly.  Default quality is \code{high} (scale~1.0, 16 zoom taps)
+so the committed visual baselines are unchanged.  On context restoration the
+renderer also drops cached overlay/panel GL objects, rebinds the existing
+render scale and resets previous-frame matrices before scene rebuild.
+
+\paragraph{Draw-path changes.}
+\code{Draw} reuses typed smoke storage (6 vertices $\times$ 15 floats per puff,
+preallocated order/depth/sorted arrays), sorts indices far-to-near without
+allocating per-puff vectors, reuses billboard instance arrays per texture, and
+counts actual draws, triangles, instances, batches, program switches, texture
+binds and uploaded bytes.  Model drawing hoists invariant uniforms out of the
+mesh loop, skips repeated texture binds for the same material texture, and
+uses the shared identity matrix for wall quads.  Post caches the current
+program, resets pass counters per frame, and removed the overwritten
+half-resolution vertical blur pass; when lens flare is off the unused diagonal
+blur pass is also skipped.  The sampled \code{bloom} result is identical.
+
+\paragraph{Diagnostics and export.}
+\code{RenderStats} now carries \code{visible}, \code{gpuDrawCalls},
+\code{triangles}, \code{instances}, \code{batches}, \code{programSwitches},
+\code{textureBinds}, \code{uploadBytes}, \code{postPasses} and
+\code{lod0..lod3}.  \code{Renderer.exportMetrics()}/\code{exportMetricsJSON()}
+return JSON-serializable stats, frame/canvas/post dimensions, quality/render
+scale and capabilities.  \code{setDebugOverlay(true)} (or \code{?perf=1})
+creates an opt-in DOM overlay; when disabled no DOM element or per-frame DOM
+work exists.
+
+\subsection{Android Vulkan renderer}
+
+\paragraph{Memory suballocation.}
+\code{allocateSubMemory()}/\code{freeSubMemory()} maintain blocks per memory
+type with aligned free ranges and coalescing.  Host-visible blocks (8~MiB
+default) are mapped once at creation and kept in a separate pool from
+device-local blocks (16~MiB default); this separation was necessary on
+SwiftShader/gfxstream where sharing a persistently mapped block with
+device-only resources caused emulator host JIT faults.  All buffers and images
+use the allocator; \code{Buffer}/\code{Texture}/\code{Offscreen/swapchain}
+depth resources store offsets/sizes for teardown.  Frame UBO/dynamic vertex
+capacity was reduced to 1~MiB/4~MiB per slot (from 4/8~MiB) and HUD staging is
+mapped persistently.  Stats expose used/allocated bytes, block count and
+buffer/image bytes.
+
+\paragraph{Asynchronous uploads and pipeline cache.}
+Startup/lazy buffers and textures queue copy/barrier commands into one upload
+command buffer using mapped staging buffers retained until the upload fence
+signals.  The batch is submitted and waited at the frame boundary with a fence
+(never \code{vkQueueWaitIdle}) so staging ranges can be retired; window/
+device teardown flushes/retire upload resources before destroying targets
+({\it init} loses the empty window after startup uploads are queued, so the
+teardown path must flush rather than discard).  \code{VkPipelineCache} is
+created in-memory and passed to all graphics pipeline creations (it is not
+persisted across process launches; see limitations).
+
+\paragraph{Descriptors, uniforms and allocation reuse.}
+Descriptor sets are cached per frame slot keyed by pipeline pointer + bound
+texture pointers.  Uniform-buffer descriptors use
+\code{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC}; the per-draw ring offset is
+supplied at \code{vkCmdBindDescriptorSets} time, so a unique set is allocated
+and updated once rather than every draw/frame.  Cache/pools are invalidated
+on pipeline destruction, offscreen target/scale recreation, texture trim,
+UI texture replacement and device teardown.  \code{PipelineInfo} pre-indexes
+UBO members by name into offsets; renderer/uniform writers use the index
+instead of scanning the member vector per uniform.  Billboard batches keep
+vector capacity and smoke uses persistent scratch storage.
+
+\paragraph{Post/pass changes and diagnostics.}
+The native post chain removes the same overwritten half-resolution blur pass
+and skips the diagonal pass when flare is off, with identical sampled
+\code{bloom} targets.  The 3~s log now appends
+\code{vram=<used>/<allocated>MB blocks=<n> up=<KB>/window}, the debug overlay
+has a seventh VRAM/upload line, and \code{summary()} reports GPU memory,
+buffer/image bytes and cumulative upload bytes.  Existing dynamic offscreen
+scale (0.85/0.70), SwappyVk pacing, ADPF, thermal input, double-buffered slots,
+per-pass GPU queries and device-loss rebuild remain connected.
+
+\section{Benchmarks and measurements}
+
+\subsection{Methodology and hardware limits}
+
+Web measurements use \code{tools/perf-probe.mjs}: headless Chrome with
+ANGLE/SwiftShader, 800x480 CSS window (canvas backing store 800x393), scene
+loaded and allowed to settle, \code{requestAnimationFrame} stopped, five warm-up
+frames then 30 timed synchronous \code{renderer.onFrame(33.333)} calls each
+ending in \code{gl.finish()}.  The probe now also exports the new stats,
+capabilities, post target dimensions and quality/render-scale fields.  These
+are software-rasteriser regression measurements, not a mobile/hardware GPU
+benchmark.  Because the shared host was busy and timings varied strongly,
+the primary Web comparison is a paired experiment: the baseline commit
+(\code{37c08cc}) was built in a temporary worktree and its \code{dist/} served
+on port 8138 while the current build was served on 8137; baseline and after
+probes ran alternately in five cycles with identical probe settings.  Raw
+runs and per-scene medians are committed in
+\code{docs/perf-modern-web-paired.json}; the earlier single-run audit baseline
+and after files remain in \code{docs/perf-modern-web-baseline.json} and
+\code{docs/perf-modern-web-after.json} for historical traceability.
+
+Android measurements come from an Android~15 x86\_64 emulator
+(\code{ie_modern_test}, SwiftShader Vulkan, 1280x640 surface, density 160)
+with the final debug APK; the host was shared with another running emulator,
+so emulator timings are explicitly correctness/runtime evidence only.  Prior
+baseline numbers are the recorded 2026-12-17/18 emulator baseline in
+\code{docs/RENDERING\_PERFORMANCE.md} (same AVD/system image family and
+resolution, earlier checkout); they are not treated as a hardware speedup
+claim.
+
+\subsection{Web deterministic probe: before and after}
+
+\begin{table}[h]
+\centering
+\begin{tabular}{lrrrrr}
+\toprule
+ & \multicolumn{3}{c}{Baseline median} & \multicolumn{2}{c}{After median} \\
+\cmidrule(lr){2-4}\cmidrule(lr){5-6}
+Scene & avg & p50 & p95 & avg & p50 \\
+\midrule
+menu (background) & 0.750 & 0.7 & 1.2 & 0.557 & 0.5 \\
+\code{tt-easy-01} & 1.267 & 1.3 & 2.1 & 1.333 & 1.1 \\
+\code{ctf-easy} & 9.140 & 9.2 & 11.1 & 8.497 & 8.8 \\
+\bottomrule
+\end{tabular}
+\caption{Paired Web deterministic probe (five alternating baseline/after
+cycles, 30 frames each, milliseconds; medians across five runs per column).
+Menu median average $-25.7\%$ and p50 $-28.6\%$; CTF average $-7.0\%$ and
+p50 $-4.3\%$; TT median average $+5.2\%$ (within noisy-host variance: p50
+median $-15.4\%$, mean average 1.456$\rightarrow$1.307~ms).  P95/P99 had
+scheduler spikes (raw runs in \code{docs/perf-modern-web-paired.json}).
+Software SwiftShader/ANGLE measurements only; CTF is fill/sample-bound.}
+\end{table}
+
+\begin{table}[h]
+\centering
+\begin{tabular}{lrrrrrrrr}
+\toprule
+Scene & GPU draws & Tris & Instances & Batches & Program switches & Tex binds & Post passes & Upload B/frame \\
+\midrule
+menu & 60 & 9{,}026 & 15 & 2 & 4 & 23 & 7 & 480 \\
+\code{tt-easy-01} & 53 & 11{,}382 & 13 & 2 & 5 & 16 & 7 & 416 \\
+\code{ctf-easy} & 54 & 3{,}644 & 8 & 2 & 4 & 17 & 7 & 256 \\
+\bottomrule
+\end{tabular}
+\caption{After-state per-frame diagnostics in the deterministic Web probe
+(last frame of the measured run; \code{gpuDrawCalls} includes Draw-layer
+submissions plus post passes, excludes HUD/UI overlay quads).  The same run
+reports \code{visible} = 29/21/15 and LOD histograms 3/0/0/10, 6/0/0/0,
+2/0/0/6.}
+\end{table}
+
+The paired probe is software-rasteriser and scheduler-noise limited, so the
+structural reductions dominate the signal: the CPU-side expansion/object/sort
+churn of the old billboard path is removed (now two batched instanced draws
+and small typed buffers), and the deleted blur pass reduces post submissions
+from 8 to 7 in the flare path (and from 4 to 2 half-res blur passes when
+flare is off).  CTF remains dominated by full-resolution composite zoom taps
+under SwiftShader; no claim is made that this is a hardware-GPU bottleneck.
+The earlier isolated clean runs (after avg 0.340 / 1.017 / 9.077~ms) and the
+initial baseline capture (0.527 / 3.343 / 9.227~ms) differed in host load and
+are not used as speedup claims.
+
+\subsection{Android emulator runtime measurements}
+
+Final APK logcat sample (\code{game-ctf-easy} capture freeze, 3~s windows;
+\code{q} is the existing dynamic quality level and \code{scale} the existing
+dynamic offscreen render scale):
+
+\begin{table}[h]
+\centering
+\begin{tabular}{L{4.1cm}rrrL{5.1cm}}
+\toprule
+State & FPS & GPU ms & Post ms & Other logged fields \\
+\midrule
+q0, scale 1.00 & 10.8 & 86.5 & 74.1 & draws=33 tris=2384 pipes=9; sky 6.8/scene 1.4/bb 4.3; vram 88.9/112.0 MB, blocks=9; up=86{,}306 KB \\
+q1, scale 0.85 & 10.3 & 103.8 & 88.7 & 33 draws / 2{,}384 tris; vram 88.9/112.0 MB; up=65{,}536 KB \\
+q2, scale 0.70 (first window) & 28.8 & 26.1 & 20.3 & 29 draws / 2{,}380 tris; vram 69.8/112.0 MB, blocks=9; up=178{,}176 KB \\
+q2, next window & 20.7 & 28.2 & 21.8 & frame p95=53.5 ms p99=65.9 ms; 29 draws / 2{,}380 tris \\
+\bottomrule
+\end{tabular}
+\caption{Final Android emulator sample (SwiftShader, 1280x640, shared loaded
+host).  GPU time/pass split is emulator software-rasterizer time; values are
+not comparable as hardware performance and show no speedup claim.  Earlier
+recorded emulator baseline for the same CTF scene was q0
+\code{fps=12.9 frame=76.9 ms gpu=72.0 ms post=62.5 ms}, q2 scope 0.70
+\code{fps=30.0--31.3 post=20.1--22.0 ms}; the after run reproduces the same
+ballpark and dynamic-scale behaviour under current host load.}
+\end{table}
+
+Menu capture after the changes logged \code{draws=40 tris=5141 pipes=9
+vis=7 cull=135 lod=1/0/0/4 vram=88.9/112.0 MB blocks=9}, and
+\code{up=61{,}730 KB} in the first 3~s window (startup uploads plus HUD
+texture uploads), illustrating why upload activity is now visible.  The new
+suballocator uses 9 blocks for 112~MiB committed / 88.9~MiB used at full scale
+(and drops used memory to 69.8~MiB at 0.70 scale when offscreen targets are
+recreated).  Descriptor sets are reused per slot/key; the static billboard
+quad and per-instance payload reduce billboard arena traffic by 6.75x.
+
+\subsection{Structural and byte-level outcomes}
+
+\begin{itemize}
+\item Billboard instance payload: 54 floats (216~B) $\rightarrow$ 8 floats
+  (32~B) per sprite; static quad 6 vertices $\times$ 2 floats (48~B) once.
+  CPU no longer creates four corner arrays/UV arrays/index arrays per sprite
+  in either backend.
+\item Web smoke puffs: preallocated typed buffers (90 floats/puff) and
+  reusable sort/sorted storage eliminate per-puff JS objects, number arrays,
+  flatten arrays and typed-array copies each frame.
+\item Vulkan uploads: one batched upload command buffer with fence-tracked
+  staging buffers replaces per-asset \code{vkQueueWaitIdle} immediate submits;
+  host/device suballocation replaces one \code{vkAllocateMemory} per
+  buffer/image (observed 9 memory blocks).
+\item Descriptor/uniform path: descriptor sets cached per slot/key with dynamic
+  UBO offsets; UBO offsets/members pre-indexed by name; smoke/billboard vectors
+  reuse capacity; composite/post texture lists avoid per-pass heap vectors.
+\item Post passes: dead half-res blur removed (exact sampled outputs);
+  flare-off path drops two unneeded half-res blur passes; WebUI/HUD remain
+  native-resolution when scene scale is reduced.
+\end{itemize}
+
+\section{Validation}
+\label{sec:validation}
+
+\begin{longtable}{L{4.3cm}L{8.1cm}L{3.2cm}}
+\toprule
+Check & Result & Notes \\
+\midrule
+\code{npm run typecheck} & Passed & includes new capability types/stats/API \\
+\code{npm test} & 44 test files passed / 1 skipped; 337 tests passed / 1 skipped (338 total) & includes new \code{tests/gl-capabilities.test.ts} (3 tests); prior 334/1 baseline \\
+\code{npm run build} & Passed & Vite production bundle; dist regenerated \\
+\code{npm run shared:validate} & Passed & 18 shader programs: GLSL ES 3.00 + Vulkan GLSL/SPIR-V + spirv-val \\
+\code{npm run server:test} & ctest 3/3 passed & shared/server core regression \\
+Web visual gate & 4/4 passed & menu/settings/briefing SSIM 1.0000, game-ctf-easy SSIM 0.9932 (unchanged) \\
+Web perf probe & Recorded & paired five-cycle baseline/after medians above; \code{docs/perf-modern-web-paired.json} plus audit baseline/after JSONs \\
+Android \code{:app:testDebugUnitTest} & 21 tests passed, 0 failures & JVM Kotlin tests (2+4+6+3+6) \\
+Android \code{:app:assembleDebug} & Passed & arm64-v8a + x86\_64 debug APK, shaders packaged \\
+Android visual gate & 4/4 passed & final APK emulator run after dismissing a System UI ANR dialog on the loaded host: menu/settings/briefing SSIM 1.0000, game-ctf-easy 0.9998 (see caveat below) \\
+Android emulator runtime & Verified & final APK rendered menu/CTF; dynamic quality q0→q1→q2 and scale 0.85→0.70; simulated device-loss rebuild recovered in 1478.3 ms preserving match; metrics include vram/up \\
+\bottomrule
+\end{longtable}
+
+\paragraph{Android visual-gate caveat.}
+On the loaded shared host (another emulator and unrelated builds running),
+emulator screenshots were intermittently contaminated by Android system
+overlays/window transitions: one run captured a uniformly dark launch-transition
+frame for the fourth scene (SSIM 0.3407; standalone rerun passed 0.9997), and
+another run captured an Android ``System UI isn't responding'' ANR dialog over
+the menu.  After dismissing the dialog and re-running the committed gate on
+the final APK, all four scenes passed (menu/settings/briefing SSIM 1.0000,
+game-ctf-easy 0.9998).  The deterministic rendering paths are identical at
+frozen \code{dt=0}; the flakes are an emulator/host-contention capture issue,
+but should be eliminated by a system-UI guard/settle-retry in CI or verified
+on dedicated hardware.
+
+\paragraph{Not validated / blocked.}
+No physical arm64 Android device, hardware GPU, thermal throttling, real
+driver \code{VK\_ERROR\_DEVICE\_LOST}, or webcam/audio/headset hardware was
+available.  Web measurements use SwiftShader; Android measurements use the
+x86\_64 emulator SwiftShader.  No Vulkan Khronos validation-layer run was
+repeated in this change set (prior validation-layer pass is recorded in the
+parity doc; descriptor-cache/dynamic-UBO paths were exercised by emulator
+rendering and device-loss recovery).  Compressed texture formats are detected
+in capabilities/formats but no compressed asset stream exists in the
+repository (assets remain PNG/RGBA8); therefore no compressed upload path was
+fabricated.
+
+\section{Decisions and remaining opportunities}
+
+\paragraph{Decisions retained.}
+\begin{itemize}
+\item Keep instancing in the shared shader and both backends; additive
+  billboards are order-independent so no CPU depth sort is needed.
+\item Keep host-mapped and device-local suballocation pools separate (a
+  hard-won correctness requirement on emulator SwiftShader/gfxstream).
+\item Flush asset uploads once at the frame boundary with a fence rather than
+  per-resource queue-idle; keep the upload command reusable and staging ranges
+  retired only after the fence signals.
+\item Default Web quality/render scale stays 1.0/16 taps to preserve the
+  committed baselines; dynamic scaling/quality tiers are explicit opt-in API
+  (\code{setQuality}/\code{setRenderScale}) and are wired into
+  \code{Post}/\code{ExportMetrics}.
+\item Pipeline cache stays in-memory; persistent disk caching needs a
+  platform cache-file JNI bridge under app control and is not faked.
+\end{itemize}
+
+\paragraph{Remaining opportunities.}
+\begin{itemize}
+\item Android HUD software painting + 2~MiB texture uploads every HUD update
+  dominate logged upload bandwidth ($\sim$65--86~MB per 3~s window); dirty
+  rectangles, a glyph/atlas cache or uploading only changed regions would cut
+  this substantially.  Hardware GPU profiling is required before claiming a
+  frame-time gain.
+\item Web CTF is fill-bound under SwiftShader because the composite shader
+  evaluates up to 16 zoom taps per full-resolution pixel; a prefiltered
+  low-resolution zoom pass or quality-tier default could reduce bandwidth on
+  real mobile GPUs, but would require new visual baselines and measurements.
+  The shared host's scheduler noise (large paired-run outliers, e.g., TT mean
+  vs median divergence) means CPU-side billboard savings should be re-measured
+  on an isolated/hardware GPU browser before claiming end-to-end gains.
+\item Tile-based mobile Vulkan can fuse scene/billboard/post passes with
+  subpasses and transient attachments in a future change once hardware
+  measurements justify it; current code keeps the six-stage Web-equivalent
+  chain.
+\item Compressed texture streaming (KTX2/ASTC/ETC2/BC7 with RGBA8 fallback)
+  remains capability-detected but not asset-pipeline-enabled; adding it needs
+  a generated asset set and GPU texture-format validation.
+\item Physical-device profiling, thermal throttling, real driver-loss and
+  launch-transition flake hardening remain required before production sign-off.
+\end{itemize}
+
+\end{document}

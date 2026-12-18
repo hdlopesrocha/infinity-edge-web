@@ -521,6 +521,7 @@ export class GameMap {
       return db - da;
     });
     this.visible = list;
+    r.stats.visible = list.length;
     draw.setOpaque();
     for (const o of list) o.solidDraw(d);
     draw.setTransparent();

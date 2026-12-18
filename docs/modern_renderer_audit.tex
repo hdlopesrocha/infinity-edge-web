@@ -1,0 +1,411 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[margin=2.1cm]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage{booktabs}
+\usepackage{longtable}
+\usepackage{array}
+\usepackage{enumitem}
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage{hyperref}
+\hypersetup{colorlinks=true,linkcolor=blue!50!black,urlcolor=blue!50!black}
+\lstset{basicstyle=\ttfamily\small,breaklines=true,frame=single,columns=fullflexible}
+\setlist{itemsep=2pt,topsep=3pt}
+\newcommand{\code}[1]{\texttt{\detokenize{#1}}}
+\newcolumntype{L}[1]{>{\raggedright\arraybackslash}p{#1}}
+
+\title{Infinity Edge --- Modern Renderer Audit\\\large WebGL2 and Android Vulkan}
+\author{Rendering modernisation programme --- Stage A}
+\date{18 December 2026}
+
+\begin{document}
+\maketitle
+\tableofcontents
+\newpage
+
+\section{Scope and method}
+
+This report is the Stage~A audit and baseline for the renderer modernisation
+programme on the repository at commit \code{37c08cc} (Web/Android
+\code{v1.1.32}).  It is based on direct inspection of the WebGL2 engine
+(\code{src/engine/*}), the native Vulkan renderer
+(\code{android/app/src/main/cpp/vulkan_renderer.*}), the native frame host
+(\code{engine_host.cpp}), the shared GLSL sources (\code{shared/shaders/}),
+the shader generator (\code{tools/shader-build.mjs}), and measurements made
+with the existing deterministic probe and documentation.  Where a conclusion
+comes from prior recorded measurements it is labelled \emph{recorded
+baseline}; where it comes from the new probe run it is labelled
+\emph{measured}.
+
+No optimisation is claimed in this document.  The purpose is to identify
+what is actually executed on each platform, measure a reproducible starting
+point, separate CPU-bound from fill-bound costs, and define an implementation
+order with explicit correctness and visual-parity gates.  The implementation
+and its measured results are documented separately in
+\code{docs/modern_renderer_results.tex}.
+
+\paragraph{Platform limits at audit time.}
+The only Android runtime available is an x86\_64 Android~15 emulator using
+SwiftShader (software Vulkan).  No physical arm64 Android device or hardware
+GPU is attached; Android numbers are therefore correctness/regression data,
+not mobile-GPU performance proxies.  Web measurements are taken in headless
+Chrome using SwiftShader via ANGLE for the same reason.  All claims requiring
+real hardware remain explicitly unverified.
+
+\section{Current WebGL2 architecture}
+
+\subsection{Frame and resource flow}
+
+\code{src/engine/renderer.ts} owns one \code{WebGL2RenderingContext},
+\code{Camera}, frustum, \code{Draw}, \code{Post}, noise texture, HUD and
+UI-overlay helpers.  The Web build uses the shared C++ \code{ie_core}
+WASM simulation for offline and browser-hosted matches through
+\code{NetGame}; the legacy TypeScript simulation remains the menu backdrop
+and deterministic oracle.
+
+\begin{enumerate}
+\item \code{Renderer.beginFrame()} resizes the canvas if needed, resets
+  culling counters, extracts six frustum planes, stores the previous
+  view-projection for velocity, and binds the full-resolution
+  \code{sceneFbo} (RGBA8 colour + D24 depth) after clearing it.
+\item \code{GameInstance.draw()} draws the sky into a separate
+  \code{skyFbo}, runs a depth-only prepass over the octree-visible objects
+  with colour writes masked off, then draws opaque and transparent models
+  into the scene target while deferring billboard/smoke queues.
+\item The models' depth is copied with \code{gl.blitFramebuffer} into a
+  second depth texture so soft-particle smoke can sample it without a
+  feedback loop.  Billboards and smoke render into a full-resolution
+  \code{bbFbo} sharing the scene depth attachment.
+\item The shared C++-WASM or TypeScript scene data is dominated by 10k
+  mini-star billboards, 1k cloud billboards and up to 8k asteroids in CTF;
+  octree culling rejects the majority of objects, leaving roughly 15--30
+  visible draws per frame in the measured camera poses.
+\item \code{Renderer.endFrame()} paints the Canvas2D HUD/menu into the
+  full-resolution UI target, then \code{Post.present()} runs the post chain:
+  lens-flare bright/blur at quarter resolution, a half-resolution model
+  blur chain, optional quarter-resolution focus-veil blur, and a
+  full-resolution composite with up to 16 zoom taps, five lens-flare taps,
+  focus mask/border and UI mix.
+\item \code{drawShipsSharp()} optionally re-draws selected ships directly to
+  the canvas after the composite when speed blur is active.
+\end{enumerate}
+
+\subsection{Resource and submission facts}
+
+\begin{itemize}
+\item Bills are expanded on the CPU in \code{Draw.drawBillboard()}: every
+  camera-facing quad creates four corner arrays and a 12-float array per
+  vertex, is stored in a JavaScript object with a view-space depth, sorted
+  far-to-near in \code{flushBillboards()}, flattened into a new
+  \code{number[]}, copied into a new \code{Float32Array}, and uploaded with
+  \code{gl.bufferData} every frame.  Smoke uses a second similar path
+  (\code{drawSmoke()}/\code{flushSmoke()}).
+\item \code{flushBillboards()} binds the legacy 12-float-per-vertex format
+  and draws six vertices per sprite.  There is no instancing in WebGL2 even
+  though it is core WebGL2 functionality.
+\item \code{Draw.drawModel()} issues uniform calls and a texture bind per
+  mesh part; some invariants (ambient, light direction, diffuse, shininess)
+  are recomputed in the mesh loop and the inverse-transpose matrix is
+  computed per object.
+\item \code{Post} exposes no dynamic render scale and no quality tier; every
+  target is allocated at canvas resolution (except the existing fixed
+  half/quarter reductions) and unknown extensions/limits are not collected
+  in one capability object.  \code{gl.getExtension('EXT_color_buffer_float')}
+  is the only capability check used by the renderer.
+\item Capability/compressed-format detection, measurement export and a
+  configurable diagnostics overlay do not exist in the Web renderer.  The
+  only stats are \code{fps}, an estimated object draw count and a cull
+  counter; the existing \code{tools/perf-probe.mjs} records frame times and
+  a few of those fields.
+\item Context-loss recovery rebuilds \code{Draw}, \code{Post} and the noise
+  texture and clears texture/model caches, but the HUD/UI overlay and panel
+  border helpers keep old-context GL objects until recreated; those fields
+  are not reset in \code{Renderer.handleRestored()}.
+\end{itemize}
+
+\subsection{Web baseline (headless Chrome / SwiftShader)}
+
+The deterministic probe opens a scene, waits for assets, stops
+\code{requestAnimationFrame}, warms up 5 frames, then times 30 synchronous
+\code{renderer.onFrame(33.333)} calls with \code{gl.finish()} after each
+frame.  It measures JS update, GL command submission and SwiftShader
+execution together.  Environment: Linux, Chrome 153 headless,
+ANGLE/SwiftShader, 800x480 CSS window, canvas backing store 800x393.
+
+\begin{table}[h]
+\centering
+\begin{tabular}{lrrrrrr}
+\toprule
+Scene & Avg ms & p50 & p95 & p99 & Draws & Culled \\
+\midrule
+menu (background) & 0.527 & 0.4 & 0.9 & 3.6 & 75 & 1{,}066 \\
+game \code{tt-easy-01} & 3.343 & 2.5 & 7.5 & 7.8 & 62 & 21{,}974 \\
+game \code{ctf-easy} & 9.227 & 9.5 & 10.9 & 11.0 & 58 & 38{,}016 \\
+\bottomrule
+\end{tabular}
+\caption{Stage~A Web baseline, 30 frames, chosen baseline commit
+\code{37c08cc}.  \code{ctf-easy} is fill/sample-bound under SwiftShader
+because speed-blur is active and the composite shader takes 16 taps; the
+menu and TT scenes show the CPU-side billboard expansion and post work more
+clearly.  Canvas 800x393; renderer string
+\code{ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero)))}.}
+\end{table}
+
+The earlier performance document records a different absolute baseline
+(menu 2.063 ms, TT 2.457 ms, CTF 2.000 ms) from a 2026-12-17 run at the Vite
+dev server; the new run is retained as the same-checkout regression baseline
+for this programme, and both are software-rasterised measurements.
+
+\section{Current Android Vulkan architecture}
+
+\subsection{Native frame path}
+
+\code{engine_host.cpp} owns the shared C++ \code{ie::Game} simulation and
+the platform loop; \code{VulkanRenderer} owns the Vulkan instance/device,
+swapchain, pipelines, targets, textures, models and frame submissions.
+
+\begin{itemize}
+\item The renderer uses \code{kFramesInFlight = 2}: each frame slot has its
+  own command buffer, semaphores, fence, 4~MiB dynamic UBO ring, 8~MiB
+  mapped dynamic vertex arena, descriptor pool, HUD staging buffer and
+  offscreen target set (sky, scene + depth, billboards, bright/blur,
+  flare bright/blur, focus scene/blur, sampled depth copy).  Swapchain
+  composite framebuffers have one depth image per swapchain image.
+\item Offscreen targets scale dynamically at quality levels 0/1/2
+  (1.00/0.85/0.70) while the swapchain and HUD stay full-resolution.
+  SwappyVk pacing, ADPF hints, thermal status input, per-pass GPU timestamp
+  queries and a debug overlay are already present.
+\item Render passes are sky, scene (models), billboards/smoke, colour-only
+  post passes and swapchain composite; the native scene is a forward pass.
+  Depth-only prepass and motion-blur shaders are not used natively; shared
+  \code{post_motion_blur}/\code{post_velocity_debug} validate but are not
+  instantiated in the live path.
+\item The UI is a software-painted 1024x512 RGBA canvas uploaded into a
+  per-slot texture; the HUD is painted at 20~Hz and menus at 4~Hz.
+\end{itemize}
+
+\subsection{Observed native bottlenecks and code evidence}
+
+\begin{enumerate}
+\item \textbf{Per-draw descriptor allocation and update.}
+  \code{VulkanRenderer::allocateDescriptorSet()} allocates a new descriptor
+  set from the per-frame pool and calls \code{vkUpdateDescriptorSets} for
+  every model mesh, billboard batch, effect and post pass; the descriptor
+  pool is reset at every \code{beginFrame()}.  The binding side effect goes
+  through the shared \code{pendingSets_} member.  This is O(draws) heap and
+  driver descriptor churn per frame.
+\item \textbf{Per-draw uniform-member linear scans.}
+  Renderer helpers repeatedly search \code{pipe->members} by
+  \code{std::string} name for every uniform write in \code{drawSky()},
+  \code{drawModel()}, \code{drawUnlitModel()}, \code{drawWallQuad()},
+  \code{drawGlow()}, \code{drawPlume()}, \code{flushEffects()} and
+  \code{finishEyeComposite()}, then \code{memcpy} into the ring.  Typical
+  draws perform dozens of string comparisons per uniform.
+\item \textbf{Expanded billboard vertices and dynamic uploads.}
+  \code{drawBillboard()} expands each billboard to six 9-float vertices
+  (54 floats/sprite) on the CPU and appends to
+  \code{bbqBatches_[texPath]}.  \code{flushEffects()} copies the expanded
+  vectors into the mapped dynamic arena and queues one \code{vkCmdDraw} per
+  batch.  The 10k mini-stars and 1k clouds are therefore 6x larger in memory
+  and vertex-shader work than necessary, and the map/vector churn repeats
+  every frame.
+\item \textbf{Synchronous uploads with \code{vkQueueWaitIdle}.}
+  \code{createDeviceBuffer()}, \code{createTextureFromImage()},
+  \code{createTexture3DFromData()} and offscreen target initialization all
+  call \code{submitImmediate()}, which submits a fresh command buffer and
+  calls \code{vkQueueWaitIdle(queue_)}.  The same immediate path is used
+  for texture/model preloads and lazy loads during gameplay, so asset
+  streaming and cache misses stall the GPU queue instead of using a
+  fence/timeline-tracked staging ring.
+\item \textbf{One \code{vkAllocateMemory} per buffer/image.}
+  \code{createBuffer()}, \code{createImage()}, \code{createImage3D()},
+  swapchain depth images and render targets each allocate and free their own
+  \code{VkDeviceMemory} object.  There is no block suballocator, alignment
+  reuse, coalescing or GPU memory accounting; allocation count grows with
+  textures/models/targets and memory pressure is invisible to the metrics.
+\item \textbf{No pipeline cache.}
+  \code{vkCreateGraphicsPipelines()} is called with \code{VK_NULL_HANDLE}
+  for every window/swapchain recreation, and there is no
+  \code{VkPipelineCache}.
+\item \textbf{Redundant post pass.}
+  Both Web \code{Post.present()} and native
+  \code{finishEyeComposite()} run a half-resolution vertical blur into
+  \code{blurB}, then immediately overwrite \code{blurB} with the wider
+  diagonal blur from \code{blurA}.  The intermediate pass is never sampled.
+  When lens flare is disabled, \code{bloom} falls back to \code{blurA} and
+  the diagonal pass's \code{blurB} result is also unused.  On SwiftShader
+  every full/half-resolution pass is measurable fill cost.
+\item \textbf{Per-frame heap churn.}
+  \code{finishEyeComposite()} creates a fresh \code{std::vector<Texture*>}
+  for composite descriptors; \code{runPostPass()} takes temporary
+  \code{std::vector<Texture*>} arguments; \code{flushEffects()} allocates a
+  fresh flattened smoke \code{vector<float>} and clears the billboard map
+  (freeing vector capacities) each frame; the HUD staging buffer is mapped
+  and unmapped on every upload.
+\item \textbf{Missing central memory/upload diagnostics.}
+  The 3~s native metrics line reports draws/triangles/pipeline switches,
+  visibility/LOD, RSS, GPU/pass timestamps, quality and render scale, but not
+  Vulkan suballocator block/used memory, buffer/image bytes or upload
+  activity.  There is no persistent GPU pipeline cache telemetry.
+\end{enumerate}
+
+\subsection{Recorded Android baseline (emulator SwiftShader)}
+
+The following figures are from \code{docs/RENDERING_PERFORMANCE.md}
+(Android 15 x86\_64 emulator, SwiftShader, 1280x640, debug APK at the
+pre-modernisation baseline; these are software-rasterizer correctness
+measurements and not hardware-GPU promises).
+
+\begin{table}[h]
+\centering
+\begin{tabular}{L{4.6cm}rrrL{4.4cm}}
+\toprule
+Scene / configuration & Draws & Triangles & Observed & Notes \\
+\midrule
+Main menu backdrop (post) & 36 & 27{,}435 & $\sim$10--14 FPS & software painted menu 4 Hz \\
+TT \code{tt-easy-01} countdown & 37 & 7{,}877 & $\sim$11--14 FPS & full post chain \\
+CTF \code{ctf-easy} combat (pre-LOD) & 35--48 & 14{,}320--31{,}048 & $\sim$10--13 FPS & optimised to 2.4--6.7k tris; still $\sim$10 FPS under fill-bound SwiftShader \\
+CTF q2 render scale 0.70 & 57--66 & 4.5--6.3k & $\sim$30 FPS & 896x448 offscreen, HUD sharp; emulator-only \\
+CTF q2 + sharp-ships overlay & 57--110 & 4.5--9.0k & $\sim$22--24 FPS & overlay costs 8--15 ms post on SwiftShader \\
+\bottomrule
+\end{tabular}
+\caption{Recorded pre-modernisation Android emulator baselines.  Per-pass GPU
+timestamps on SwiftShader showed sky $\sim$4.7 ms, scene $\sim$1.5 ms,
+billboards $\sim$3.6 ms and post $\sim$55--61 ms at q0, confirming the post
+chain is fill-bound on the software rasterizer.}
+\end{table}
+
+Prior emulator validation also verified dynamic quality/downshift to q2,
+SwappyVk pacing, ADPF hints, per-pass GPU timestamps, double-buffered frame
+slots, simulated device-loss rebuild, lifecycle HOME/resume and Khronos
+validation-layer print mode (clean at runtime after a render-pass dependency
+fix).  Physical device, thermal throttling and real driver-loss validation
+remain blocked.
+
+\section{Cross-platform problem statement}
+
+The real workload is not triangle-heavy: after octree culling and LOD, the
+scenes issue roughly 35--75 draws and 2--30k triangles on Web/native.  The
+dominant costs are therefore:
+
+\begin{enumerate}
+\item \emph{CPU submission and allocation}: per-billboard JS/C++ expansion and
+  sorting, per-draw descriptor allocation/updates and string-keyed uniform
+  lookup, repeated post/frame vectors, and uploads that wait for the queue to
+  go idle.
+\item \emph{Fragment/fill work}: full-resolution sky/scene/billboards/UI
+  targets, several blur passes, a full-resolution composite with up to 16
+  zoom samples and five flare samples, lens-flare and focus passes, and HUD
+  overlay uploads.
+\item \emph{Resource scalability and diagnostics}: one Vulkan allocation per
+  resource, no pipeline cache, no shared Web capability model/quality tiers,
+  no Web measurement export or overlay, and no GPU buffer/image/upload bytes
+  in native metrics.
+\end{enumerate}
+
+No shadow pass or multi-light workload exists in either renderer, so shadow
+maps or clustered lighting would add unneeded complexity; they are explicitly
+deferred until a scene actually needs them.  Similarly, compressed texture
+transcoding (ASTC/ETC2/BC7) is detected in native capabilities but the
+canonical asset set is RGBA PNG/decoded RGBA8 with no compressed source
+pipeline; it remains a capability-gated future stream rather than a
+hand-edited asset fork.
+
+\section{Proposed modern architecture and fallbacks}
+
+\paragraph{Shared rendering algorithms.}
+Keep one shared GLSL source of truth.  Add an instanced camera-facing
+billboard shader (\code{bbq.vert}) that takes a static corner quad plus a
+per-instance centre, colour+alpha and size and computes camera right/up from
+the view matrix; both WebGL2 and Vulkan consume the same generated source
+through the existing shader generator/validation gate.  Both backends keep
+their existing additive pass ordering and premultiplied zero-alpha output so
+compositing is unchanged, and instancing needs only core features (WebGL2
+core; Vulkan non-instanced fallback can remain the old expanded path if a
+future device lacks it).
+
+\paragraph{WebGPU/WebGL2 plan.}
+\begin{enumerate}
+\item Replace CPU billboard expansion/sorting with reused typed-array
+  batches and \code{drawArraysInstanced} (static quad VAO + per-texture
+  instance buffer, one draw per texture).  Keep smoke on its alpha-sorted
+  path and reduce its heap churn.
+\item Hoist constant uniforms out of mesh loops, bind textures through a
+  counted helper, cache post program state, remove the dead blur pass with
+  exact output preservation, and avoid redundant identity allocations.
+\item Add central WebGL2 capability detection (limits, float targets,
+  anisotropy, compressed-texture support; no GPU-name decisions), dynamic
+  offscreen render scale with full-resolution UI presentation, and quality
+  tiers that trade zoom-blur samples/scene scale.
+\item Add full per-frame counters (GPU draws, triangles, instances, batches,
+  program switches, texture binds, upload bytes, post passes, visible/LOD
+  histogram), JSON measurement export and an opt-in DOM overlay disabled by
+  default; fix context-loss recovery for overlay helpers.
+\item Validate each change with unit tests, typecheck/build, shader
+  validation and the committed 4-scene Web visual gate.
+\end{enumerate}
+
+\paragraph{Android Vulkan plan.}
+\begin{enumerate}
+\item Add a block suballocator (one mapped memory block per memory type,
+  aligned free-list reuse and coalescing) for buffers and images, keeping
+  persistent host mappings and exposing used/allocated/block and
+  buffer/image byte counters.  All existing teardown/device-loss paths must
+  free suballocations correctly.
+\item Replace \code{vkQueueWaitIdle} uploads with a batched upload command
+  buffer and fence-tracked staging buffers; queue buffers/textures
+  asynchronously, flush once before frame submission and reuse staging only
+  after the upload fence signals.  Rare setup paths retain a fence wait.
+\item Add an in-memory \code{VkPipelineCache} passed to
+  \code{vkCreateGraphicsPipelines}; cache descriptor sets persistently per
+  frame slot with a dynamic UBO offset (one descriptor update per unique
+  pipeline/texture combination instead of per draw); add pre-indexed UBO
+  member offsets to remove per-uniform string scans; reuse billboard/smoke
+  vectors and smoke scratch storage across frames.
+\item Convert billboards to the shared instanced shader using two vertex
+  bindings (static quad + per-instance 32-byte payload), eliminating the
+  54-float expansion and reducing uploaded arena bytes by roughly 6.75x.
+\item Remove the dead half-res blur pass (and skip the diagonal pass when
+  flare is off), preserving sampled outputs exactly; keep existing dynamic
+  scale/quality/Swappy/ADPF/double-buffering/device-recovery infrastructure.
+\item Extend stats and log/overlay output with GPU suballocator memory,
+  buffer/image bytes, block count and upload throughput; run
+  \code{:app:testDebugUnitTest}, \code{:app:assembleDebug}, emulator
+  metrics/visual/validation checks where tooling permits.
+\end{enumerate}
+
+\paragraph{Order, risks and fallbacks.}
+The order is: (1) profiling/measurement infrastructure and exact-parity
+cleanups; (2) instanced billboards on both backends with new shader
+validation and visual gates; (3) Android memory/upload/descriptor/pipeline
+foundations; (4) Web capability/render-scale/quality and context recovery;
+(5) validation, before/after probe runs, emulator measurements and reports.
+Risks include shader interface drift (guarded by
+\code{npm run shared:validate} and Android Gradle shader packaging),
+descriptor-lifetime errors across resize/device loss (guarded by explicit
+cache invalidation and emulator validation), upload ordering hazards
+(same-queue frame upload flush + fence retention), visual changes from
+instancing/precision (guarded by the Web/Android visual gates), and memory
+accounting leaks (guarded by teardown paths and device-loss rebuild).  Any
+regression triggers reverting to the previous code path; no unverified
+speedup will be reported.
+
+\section{Validation plan}
+
+\begin{itemize}
+\item Web: \code{npm run typecheck}, \code{npm test},
+  \code{npm run build}, \code{npm run shared:validate},
+  \code{npm run visual:gate}, deterministic \code{tools/perf-probe.mjs}
+  before/after and quality-tier runs; optional \code{?perf=1} overlay
+  smoke check and \code{renderer.exportMetrics()} JSON export.
+\item Android: Gradle \code{:app:testDebugUnitTest} and
+  \code{:app:assembleDebug}; emulator launch/logcat metrics before and
+  after, visual gate where an emulator is available, simulated device-loss
+  recovery, dynamic quality/scale and Swappy validation; Khronos validation
+  print mode if supported by the emulator run.
+\item Shared/server regression: \code{npm run server:test}.
+\end{itemize}
+
+\end{document}

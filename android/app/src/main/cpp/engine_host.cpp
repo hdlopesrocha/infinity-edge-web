@@ -5549,7 +5549,9 @@ void EngineHost::renderIfReady(float dtSeconds) {
     }
     const VulkanRenderer::Stats& gs = renderer_.stats();
     const float gpuMs = gs.gpuTimeMs;
-    LOGI("fps=%.1f frame=%.2fms p50=%.2fms p95=%.2fms p99=%.2fms work=%.2fms gpu=%.2fms passes=sky:%.2f/scene:%.2f/bb:%.2f/post:%.2f draws=%llu tris=%llu pipes=%llu vis=%d cull=%d lod=%d/%d/%d/%d mem=%.1fMB rtt=%dms q=%d scale=%.2f thermal=%d screen=%d",
+    lastUploadKb_ = static_cast<uint32_t>((gs.uploadBytes - lastUploadBytes_) / 1024ull);
+    lastUploadBytes_ = gs.uploadBytes;
+    LOGI("fps=%.1f frame=%.2fms p50=%.2fms p95=%.2fms p99=%.2fms work=%.2fms gpu=%.2fms passes=sky:%.2f/scene:%.2f/bb:%.2f/post:%.2f draws=%llu tris=%llu pipes=%llu vis=%d cull=%d lod=%d/%d/%d/%d mem=%.1fMB vram=%.1f/%.1fMB blocks=%llu up=%uKB rtt=%dms q=%d scale=%.2f thermal=%d screen=%d",
          fps_, smoothedFrameMs_, p50Ms_, p95Ms_, p99Ms_, workEmaMs_, gpuMs,
          gs.gpuSkyMs, gs.gpuSceneMs, gs.gpuBillboardsMs, gs.gpuPostMs,
          static_cast<unsigned long long>(lastDraws_),
@@ -5557,7 +5559,12 @@ void EngineHost::renderIfReady(float dtSeconds) {
          static_cast<unsigned long long>(lastPipes_),
          lastVisible_, lastCulled_,
          lodCounts_[0], lodCounts_[1], lodCounts_[2], lodCounts_[3],
-         rssMb_, netRttMs_, qualityLevel_, renderer_.renderScale(), thermalStatus_, static_cast<int>(screen_));
+         rssMb_,
+         static_cast<double>(gs.gpuMemoryUsedBytes) / (1024.0 * 1024.0),
+         static_cast<double>(gs.gpuMemoryAllocatedBytes) / (1024.0 * 1024.0),
+         static_cast<unsigned long long>(gs.gpuMemoryBlocks),
+         lastUploadKb_,
+         netRttMs_, qualityLevel_, renderer_.renderScale(), thermalStatus_, static_cast<int>(screen_));
   }
   render();
   if (!captureMode_.empty() && !captureLogged_) {
@@ -6119,7 +6126,7 @@ void EngineHost::paintHud() {
     }
   }
   if (debugOverlay_) {
-    char l1[128], l2[128], l3[128], l4[128], l5[128], l6[160];
+    char l1[128], l2[128], l3[128], l4[128], l5[128], l6[160], l7[160];
     const VulkanRenderer::Stats& gs = renderer_.stats();
     const float gpuMs = gs.gpuTimeMs;
     std::snprintf(l1, sizeof(l1), "q=%d th=%d fps=%.1f frame=%.1f work=%.1f gpu=%.1fms",
@@ -6135,11 +6142,15 @@ void EngineHost::paintHud() {
                   renderer_.renderScale());
     std::snprintf(l6, sizeof(l6), "passes sky=%.1f scene=%.1f bb=%.1f post=%.1fms",
                   gs.gpuSkyMs, gs.gpuSceneMs, gs.gpuBillboardsMs, gs.gpuPostMs);
-    const float bx = 10.0f, by = 30.0f, bw = 374.0f, bh = 108.0f;
+    std::snprintf(l7, sizeof(l7), "vram=%.1f/%.1fMB blk=%llu up=%uKB",
+                  static_cast<double>(gs.gpuMemoryUsedBytes) / (1024.0 * 1024.0),
+                  static_cast<double>(gs.gpuMemoryAllocatedBytes) / (1024.0 * 1024.0),
+                  static_cast<unsigned long long>(gs.gpuMemoryBlocks), lastUploadKb_);
+    const float bx = 10.0f, by = 30.0f, bw = 374.0f, bh = 124.0f;
     p.fillRect(bx, by, bw, bh, 0, 0, 0, 160);
     p.strokeRect(bx, by, bw, bh, accent8[0], accent8[1], accent8[2], 110);
-    const char* lines[6] = {l1, l2, l3, l4, l5, l6};
-    for (int i = 0; i < 6; ++i) {
+    const char* lines[7] = {l1, l2, l3, l4, l5, l6, l7};
+    for (int i = 0; i < 7; ++i) {
       p.text(lines[i], bx + 8, by + 7 + i * 16, 12, 190, 255, 220, 235, 0, false, false);
     }
   }
@@ -7983,8 +7994,15 @@ std::string EngineHost::summary() const {
   s += "Frames: " + std::to_string(frameCount_) + "  FPS: " + std::to_string(static_cast<int>(fps_)) +
        "  frame ms: " + std::to_string(smoothedFrameMs_) +
        "  p50/p95/p99: " + std::to_string(p50Ms_) + "/" + std::to_string(p95Ms_) + "/" + std::to_string(p99Ms_) + "\n";
+  const VulkanRenderer::Stats& gs = renderer_.stats();
   s += "Draws last frame: " + std::to_string(lastDraws_) +
        "  triangles: " + std::to_string(lastTris_) +
        "  pipeline switches: " + std::to_string(lastPipes_) + "  RSS MB: " + std::to_string(rssMb_) + "\n";
+  s += "GPU memory used/allocated MB: " + std::to_string(static_cast<double>(gs.gpuMemoryUsedBytes) / (1024.0 * 1024.0)) +
+       "/" + std::to_string(static_cast<double>(gs.gpuMemoryAllocatedBytes) / (1024.0 * 1024.0)) +
+       "  blocks: " + std::to_string(gs.gpuMemoryBlocks) +
+       "  buffer MB: " + std::to_string(static_cast<double>(gs.gpuBufferBytes) / (1024.0 * 1024.0)) +
+       "  image MB: " + std::to_string(static_cast<double>(gs.gpuImageBytes) / (1024.0 * 1024.0)) +
+       "  uploaded KB: " + std::to_string(gs.uploadBytes / 1024) + "\n";
   return s;
 }

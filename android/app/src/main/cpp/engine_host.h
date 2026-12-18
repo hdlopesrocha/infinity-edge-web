@@ -338,6 +338,8 @@ class EngineHost {
   float p50Ms_ = 0.0f, p95Ms_ = 0.0f, p99Ms_ = 0.0f;
   float workEmaMs_ = 0.0f;
   uint64_t lastDraws_ = 0, lastTris_ = 0, lastPipes_ = 0;
+  uint64_t lastUploadBytes_ = 0;
+  uint32_t lastUploadKb_ = 0;
   int lastVisible_ = 0, lastCulled_ = 0;
   std::array<int, 4> lodCounts_{0, 0, 0, 0};
   int thermalStatus_ = 0;

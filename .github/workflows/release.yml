@@ -122,6 +122,7 @@ jobs:
           - VR gaze cursor + dwell activation in menus (Web 2.0 s default dwell)
           - Adaptive launcher icon from the shared ship artwork
           - Shared C++ ie_core WebAssembly build now drives Web offline play and browser-hosted rooms (Web/Android/server runtime parity)
+          - Modern renderer: shared instanced billboard shader on WebGL2 + Vulkan, Vulkan block suballocator + batched fence-tracked uploads + persistent descriptor/dynamic-UBO cache + in-memory pipeline cache, Web typed-array batching + capability detection + dynamic render scale/quality tiers + metrics export/overlay, GPU VRAM/upload diagnostics
           - Requires Android 8.0+ (API 26) and a Vulkan-capable device
           - Installable APK signed with the Android debug key for this build; allow installation from unknown sources when prompted
 

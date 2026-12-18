@@ -17,6 +17,8 @@ const BASE = args[0] && args[0].startsWith('http') ? args[0] : 'https://127.0.0.
 const FRAMES = Number(arg('--frames', '60'));
 const SCENES = (arg('--scenes', 'menu,tt-easy-01,ctf-easy')).split(',');
 const OUT = arg('--out', '');
+const QUALITY = arg('--quality', '');
+const SCALE = arg('--scale', '');
 
 const port = 9388;
 const { chrome } = await launchChrome({ port, windowSize: '800,480', profilePrefix: 'ie-perf' });
@@ -43,6 +45,15 @@ try {
     }
     // Let textures/models settle, then stop RAF and time deterministic frames.
     await sleep(800);
+    if (QUALITY || SCALE) {
+      await page.evaluate(`(() => {
+        const r = window.__ieRenderer;
+        r.stop();
+        if (${JSON.stringify(QUALITY)}) r.setQuality(${JSON.stringify(QUALITY)});
+        if (${JSON.stringify(SCALE)}) r.setRenderScale(Number(${JSON.stringify(SCALE)}));
+      })()`);
+      await sleep(150);
+    }
     const data = await page.evaluate(`(() => {
       const r = window.__ieRenderer;
       const g = window.__ieGame;
@@ -71,6 +82,8 @@ try {
         const ext = gl.getExtension('WEBGL_debug_renderer_info');
         rendererName = ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER);
       } catch {}
+      const metrics = typeof r.exportMetrics === 'function' ? r.exportMetrics() : null;
+      const s = r.stats;
       return {
         scene: ${JSON.stringify(scene)},
         frames,
@@ -80,6 +93,20 @@ try {
         p99Ms: +p(0.99).toFixed(3),
         fps: +(1000 / avg).toFixed(2),
         draws, culled, live,
+        gpuDrawCalls: s.gpuDrawCalls,
+        triangles: s.triangles,
+        instances: s.instances,
+        batches: s.batches,
+        programSwitches: s.programSwitches,
+        textureBinds: s.textureBinds,
+        postPasses: s.postPasses,
+        uploadBytes: s.uploadBytes,
+        visible: s.visible,
+        lod: [s.lod0, s.lod1, s.lod2, s.lod3],
+        renderScale: metrics ? metrics.renderScale : r.renderScale,
+        quality: metrics ? metrics.quality : null,
+        postScene: metrics ? [metrics.post.sceneW, metrics.post.sceneH] : null,
+        capabilities: metrics ? metrics.capabilities : null,
         canvas: [r.canvas.width, r.canvas.height],
         renderer: rendererName,
       };

@@ -39,6 +39,8 @@ export interface PresentOptions {
   fbo?: WebGLFramebuffer | null;
   /** Zoom-blur radius at the screen edge, in UV (0 = off). */
   zoom: number;
+  /** Taps along the zoom ray (defaults to ZOOM_BLUR.samples). */
+  zoomSamples?: number;
   /** Screen point (UV) the ship is flying toward. */
   zoomCenterX: number;
   zoomCenterY: number;
@@ -77,8 +79,13 @@ export const ZOOM_BLUR = {
 
 export class Post {
   gl: WebGL2RenderingContext;
+  /** Presentation dimensions (canvas / XR layer; UI target size). */
   w = 0;
   h = 0;
+  /** 3D scene target dimensions (w/h * dynamic render scale). */
+  sceneW = 0;
+  sceneH = 0;
+  private renderScale = 1;
   /** Stage 2 colour: all 3D meshes, alpha = coverage (sky is separate). */
   colorTex: WebGLTexture | null = null;
   /** Stage 3 colour: billboards + smoke (premultiplied, zero coverage). */
@@ -107,6 +114,10 @@ export class Post {
   private focusB: Target = { fbo: null, tex: null, w: 0, h: 0 };
   private quadVao: WebGLVertexArrayObject | null = null;
 
+  /** Per-frame post-processing pass counter for diagnostics. */
+  passCount = 0;
+  /** Last bound post program (avoids redundant useProgram when unchanged). */
+  private currentProgram: WebGLProgram | null = null;
   private progBright: WebGLProgram;
   private progBlur: WebGLProgram;
   private progFocusScene: WebGLProgram;
@@ -162,11 +173,35 @@ export class Post {
     return this.makeColor(w, h, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE);
   }
 
+  /** Dynamic offscreen resolution scale (0.5..1). Scene + soft-particle depth
+   *  targets scale; the UI target and final composite stay presentation-sized
+   *  so HUD/menu text remains sharp and the composite upscales bilinearly. */
+  setRenderScale(scale: number): void {
+    const s = Math.max(0.5, Math.min(1, scale));
+    if (Math.abs(s - this.renderScale) < 1e-4) return;
+    const w = this.w;
+    const h = this.h;
+    this.renderScale = s;
+    if (w > 0 && h > 0) {
+      this.w = 0;
+      this.h = 0;
+      this.resize(w, h);
+    }
+  }
+
+  getRenderScale(): number {
+    return this.renderScale;
+  }
+
   resize(w: number, h: number): void {
-    if (w === this.w && h === this.h && this.sceneFbo) return;
+    const sw = Math.max(1, Math.round(w * this.renderScale));
+    const sh = Math.max(1, Math.round(h * this.renderScale));
+    if (w === this.w && h === this.h && sw === this.sceneW && sh === this.sceneH && this.sceneFbo) return;
     const gl = this.gl;
     this.w = w;
     this.h = h;
+    this.sceneW = sw;
+    this.sceneH = sh;
     const disposeTarget = (t: Target) => {
       if (t.fbo) gl.deleteFramebuffer(t.fbo);
       if (t.tex) gl.deleteTexture(t.tex);
@@ -196,10 +231,10 @@ export class Post {
     if (this.depthCopyFboCache) gl.deleteFramebuffer(this.depthCopyFboCache);
     this.depthCopyFboCache = null;
 
-    this.colorTex = this.colorTarget(w, h);
+    this.colorTex = this.colorTarget(sw, sh);
     // Sky: the dome is drawn here, untouched by the blur stage. It covers the
     // whole view, so it is cleared once here rather than every frame.
-    this.skyTex = this.colorTarget(w, h);
+    this.skyTex = this.colorTarget(sw, sh);
     this.skyFbo = gl.createFramebuffer();
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.skyFbo);
     gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, this.skyTex, 0);
@@ -208,7 +243,7 @@ export class Post {
     // Depth: attached to the scene FBO (rendered into) ...
     this.depthRb = gl.createTexture()!;
     gl.bindTexture(gl.TEXTURE_2D, this.depthRb);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.DEPTH_COMPONENT24, w, h, 0, gl.DEPTH_COMPONENT, gl.UNSIGNED_INT, null);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.DEPTH_COMPONENT24, sw, sh, 0, gl.DEPTH_COMPONENT, gl.UNSIGNED_INT, null);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
@@ -216,7 +251,7 @@ export class Post {
     // ... and copied here each frame before the transparent pass.
     this.depthTex = gl.createTexture()!;
     gl.bindTexture(gl.TEXTURE_2D, this.depthTex);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.DEPTH_COMPONENT24, w, h, 0, gl.DEPTH_COMPONENT, gl.UNSIGNED_INT, null);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.DEPTH_COMPONENT24, sw, sh, 0, gl.DEPTH_COMPONENT, gl.UNSIGNED_INT, null);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
@@ -231,7 +266,7 @@ export class Post {
 
     // Stage 3 shares the models' depth attachment: billboards depth-test
     // against the meshes without clearing or rewriting their depth.
-    this.bbTex = this.colorTarget(w, h);
+    this.bbTex = this.colorTarget(sw, sh);
     this.bbFbo = gl.createFramebuffer();
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.bbFbo);
     gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, this.bbTex, 0);
@@ -251,8 +286,8 @@ export class Post {
     gl.clearColor(0, 0, 0, 0);
     gl.clear(gl.COLOR_BUFFER_BIT);
 
-    const halfW = Math.max(1, w >> 1);
-    const halfH = Math.max(1, h >> 1);
+    const halfW = Math.max(1, sw >> 1);
+    const halfH = Math.max(1, sh >> 1);
     const mk = (t: Target, sw: number, sh: number) => {
       t.w = sw;
       t.h = sh;
@@ -264,12 +299,12 @@ export class Post {
     mk(this.bright, halfW, halfH);
     mk(this.blurA, halfW, halfH);
     mk(this.blurB, halfW, halfH);
-    mk(this.flareA, Math.max(1, w >> 2), Math.max(1, h >> 2));
-    mk(this.flareB, Math.max(1, w >> 2), Math.max(1, h >> 2));
+    mk(this.flareA, Math.max(1, sw >> 2), Math.max(1, sh >> 2));
+    mk(this.flareB, Math.max(1, sw >> 2), Math.max(1, sh >> 2));
     // Quarter-res is intentional: the veil only shows a soft, low-frequency
     // world behind the UI, so the extra passes stay cheap even in stereo XR.
-    mk(this.focusA, Math.max(1, w >> 2), Math.max(1, h >> 2));
-    mk(this.focusB, Math.max(1, w >> 2), Math.max(1, h >> 2));
+    mk(this.focusA, Math.max(1, sw >> 2), Math.max(1, sh >> 2));
+    mk(this.focusB, Math.max(1, sw >> 2), Math.max(1, sh >> 2));
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
   }
 
@@ -278,7 +313,7 @@ export class Post {
     const gl = this.gl;
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.sceneFbo);
     gl.drawBuffers([gl.COLOR_ATTACHMENT0]);
-    gl.viewport(0, 0, this.w, this.h);
+    gl.viewport(0, 0, this.sceneW, this.sceneH);
     // Colour starts fully transparent: the scene holds the objects and their
     // coverage, and the composite lays them over the sky and their own trail.
     gl.clearColor(0, 0, 0, 0);
@@ -291,7 +326,7 @@ export class Post {
     const gl = this.gl;
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.skyFbo);
     gl.drawBuffers([gl.COLOR_ATTACHMENT0]);
-    gl.viewport(0, 0, this.w, this.h);
+    gl.viewport(0, 0, this.sceneW, this.sceneH);
   }
 
   /** Stage 3: bind the billboard target (colour cleared, models' depth kept). */
@@ -299,7 +334,7 @@ export class Post {
     const gl = this.gl;
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.bbFbo);
     gl.drawBuffers([gl.COLOR_ATTACHMENT0]);
-    gl.viewport(0, 0, this.w, this.h);
+    gl.viewport(0, 0, this.sceneW, this.sceneH);
     gl.depthMask(false);
     gl.clearColor(0, 0, 0, 0);
     gl.clear(gl.COLOR_BUFFER_BIT);
@@ -320,7 +355,7 @@ export class Post {
     const gl = this.gl;
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.sceneFbo);
     gl.drawBuffers([gl.COLOR_ATTACHMENT0]);
-    gl.viewport(0, 0, this.w, this.h);
+    gl.viewport(0, 0, this.sceneW, this.sceneH);
   }
 
   /** Copy the opaque scene depth so soft particles can sample it. */
@@ -332,7 +367,8 @@ export class Post {
     const dst = this.depthCopyFbo();
     gl.bindFramebuffer(gl.READ_FRAMEBUFFER, this.sceneFbo);
     gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, dst);
-    gl.blitFramebuffer(0, 0, this.w, this.h, 0, 0, this.w, this.h, gl.DEPTH_BUFFER_BIT, gl.NEAREST);
+    gl.blitFramebuffer(0, 0, this.sceneW, this.sceneH, 0, 0, this.sceneW, this.sceneH,
+                       gl.DEPTH_BUFFER_BIT, gl.NEAREST);
     // Restore the scene target as the draw framebuffer: the transparent pass
     // (flares, smoke, shells, walls) must keep rendering into it, otherwise the
     // composite that runs at the end of the frame overwrites it on the canvas.
@@ -360,11 +396,15 @@ export class Post {
     gl.disable(gl.DEPTH_TEST);
     gl.depthMask(false);
     gl.disable(gl.BLEND);
-    gl.useProgram(prog);
+    if (this.currentProgram !== prog) {
+      this.currentProgram = prog;
+      gl.useProgram(prog);
+    }
     bind();
     gl.bindVertexArray(this.quadVao);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     gl.bindVertexArray(null);
+    this.passCount++;
   }
 
   private bindTex(loc: WebGLUniformLocation | null, unit: number, tex: WebGLTexture | null): void {
@@ -377,6 +417,8 @@ export class Post {
   /** Run the post chain: blur the models, then composite 1+4+2+3+5. */
   present(opts: PresentOptions): void {
     const gl = this.gl;
+    this.passCount = 0;
+    this.currentProgram = null;
     const models = this.colorTex;
     // 4. blur, from the models only (stage 2): the sky is never blurred and
     // the billboards stay sharp on top. Also feeds the lens-flare ghosts.
@@ -404,22 +446,22 @@ export class Post {
         this.bindTex(this.uBlur.uTex, 0, models);
         gl.uniform2f(this.uBlur.uDir, 0, 0);
       }, this.bright.w, this.bright.h);
-      const dirs: [number, number][] = [[1, 0], [0, 1]];
-      let src = this.bright;
-      let dst = this.blurA;
-      for (let i = 0; i < 2; i++) {
-        this.blitPass(this.progBlur, dst, () => {
-          this.bindTex(this.uBlur.uTex, 0, src.tex);
-          gl.uniform2f(this.uBlur.uDir, (dirs[i][0] * 2.4) / dst.w, (dirs[i][1] * 2.4) / dst.h);
-        }, dst.w, dst.h);
-        src = dst;
-        dst = dst === this.blurA ? this.blurB : this.blurA;
+      // Horizontal/downsample pass. The previous implementation also ran a
+      // vertical half-res pass into blurB here, then immediately overwrote
+      // blurB with the wider diagonal blur below; that intermediate pass was
+      // never sampled. Keep only the two passes whose outputs are consumed.
+      this.blitPass(this.progBlur, this.blurA, () => {
+        this.bindTex(this.uBlur.uTex, 0, this.bright.tex);
+        gl.uniform2f(this.uBlur.uDir, 2.4 / this.blurA.w, 0);
+      }, this.blurA.w, this.blurA.h);
+      if (flare > 0) {
+        // second, wider pass over the result (sampled as bloom); skipped when
+        // lens flare is off because bloom falls back to blurA.
+        this.blitPass(this.progBlur, this.blurB, () => {
+          this.bindTex(this.uBlur.uTex, 0, this.blurA.tex);
+          gl.uniform2f(this.uBlur.uDir, 6 / this.blurB.w, 6 / this.blurB.h);
+        }, this.blurB.w, this.blurB.h);
       }
-      // second, wider pass over the result
-      this.blitPass(this.progBlur, this.blurB, () => {
-        this.bindTex(this.uBlur.uTex, 0, this.blurA.tex);
-        gl.uniform2f(this.uBlur.uDir, 6 / this.blurB.w, 6 / this.blurB.h);
-      }, this.blurB.w, this.blurB.h);
     }
     const bloom = flare > 0 ? this.blurB.tex : this.blurA.tex;
     // A quarter-res world copy for the UI focus veil. It is blurred
@@ -477,7 +519,8 @@ export class Post {
       gl.uniform1f(this.uComposite.uExposureKnee, 0.55);
       gl.uniform2f(this.uComposite.uZoomCenter, opts.zoomCenterX, opts.zoomCenterY);
       gl.uniform1f(this.uComposite.uZoom, opts.zoom);
-      gl.uniform1i(this.uComposite.uZoomSamples, ZOOM_BLUR.samples);
+      gl.uniform1i(this.uComposite.uZoomSamples,
+        Math.max(2, Math.min(16, Math.round(opts.zoomSamples ?? ZOOM_BLUR.samples))));
       if (vp) gl.viewport(vp.x, vp.y, vp.w, vp.h);
     }, viewW, viewH, opts.fbo ?? null);
   }

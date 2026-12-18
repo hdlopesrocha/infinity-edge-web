@@ -830,6 +830,31 @@ following Phase~1--2 changes have been implemented and are reflected in
   (physical devices unavailable in this environment). The Web build, unit
   tests (325 passed + 1 skipped, 326 total), shared shader/config validation
   and deterministic 4-scene Web visual gate (4/4 bit-identical) pass.
+\item \textbf{Modern renderer programme (2026-12-18):} shared instanced
+  billboard shader (\code{bbq.vert}: static corner quad + 8-float/32-byte
+  instance payload instead of 54 expanded floats) is consumed by WebGL2 and
+  Vulkan; Vulkan adds a block suballocator with separate host-mapped and
+  device-local pools, batched fence-tracked upload command/staging buffers
+  (no per-resource \code{vkQueueWaitIdle}), persistent per-frame-slot
+  descriptor sets with dynamic UBO offsets, pre-indexed uniform member
+  offsets, an in-memory \code{VkPipelineCache}, reduced 1 MiB/4 MiB frame
+  host arenas, and GPU memory/upload diagnostics (\code{vram=} and
+  \code{up=}); Web adds typed-array billboard/smoke batching, hoisted model
+  uniforms, cached post program state, removal of the overwritten half-res
+  blur pass, central WebGL2 capability detection, opt-in dynamic scene render
+  scale/quality tiers with native-resolution UI/composite, full per-frame
+  stats, JSON export and an opt-in \code{?perf=1} overlay, plus context-loss
+  overlay fixes. Validation: Web 4/4 visual gate (identical SSIM), 337 tests
+  passed/1 skipped, paired 5-cycle probe medians (menu 0.750→0.557 ms,
+  CTF 9.140→8.497 ms; TT 1.267→1.333 ms within noisy-host variance, p50
+  1.3→1.1 ms) on SwiftShader; Android 21 JVM tests + debug APK,
+  emulator visual gate 4/4 (with one later loaded-host launch-transition
+  capture flake recorded), device-loss rebuild recovered in 1478.3 ms,
+  q0→q1→q2 dynamic scale and VRAM/upload logs verified. No physical device or
+  hardware-GPU timing was possible; pipeline cache is in-memory only and
+  compressed texture detection remains capability-only. Details:
+  \code{docs/modern\_renderer\_audit.tex} and
+  \code{docs/modern\_renderer\_results.tex}.
 \item \textbf{Current status:} the native renderer/post chain, audio/Visualizer
   adapter, menus/HUD/settings, native multiplayer (WebSocket/WebRTC/Nostr),
   NWC/Keystore, visual parity tooling, performance instrumentation, dynamic

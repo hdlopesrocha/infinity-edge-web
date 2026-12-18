@@ -225,3 +225,115 @@ made for this change; runtime Web/Android/server now share the same `ie_core`
 simulation (fixed 30 Hz on Web via `LocalWasmTransport::pump`). The standalone
 Emscripten 7.0.5 SDK used to rebuild the committed artifact is not shipped or
 needed for normal `npm run build`.
+
+## Modern renderer programme (2026-12-18)
+
+Full audit and results are in `docs/modern_renderer_audit.tex` and
+`docs/modern_renderer_results.tex` (PDFs alongside). Summary of measured
+changes on this checkout:
+
+### Web deterministic probe (headless Chrome / ANGLE SwiftShader, 800x393)
+
+Tool: `node tools/perf-probe.mjs <base> --frames 30 --out <json>`. Baseline
+(`docs/perf-modern-web-baseline.json`) was captured before the renderer
+modernisation; after (`docs/perf-modern-web-after.json`) after instanced
+billboards, typed smoke billboards, post pass cleanup, capability/stats
+instrumentation and `Post`/`Draw` state caching (identical per-frame counters
+to the final code). Software rasteriser measurements only.
+
+Primary comparison (paired alternating baseline worktree at commit `37c08cc`
+vs current `dist/`, 5 cycles, 30 frames each, medians; raw runs in
+`docs/perf-modern-web-paired.json`; shared host scheduler noise is visible in
+p95/p99 outliers):
+
+| Scene | Baseline median avg / p50 ms | After median avg / p50 ms | Result |
+|---|---:|---:|---|
+| menu (background) | 0.750 / 0.7 | 0.557 / 0.5 | avg -25.7%, p50 -28.6% |
+| game `tt-easy-01` | 1.267 / 1.3 | 1.333 / 1.1 | avg +5.2% within noisy-host variance (mean 1.456→1.307 ms, p50 -15.4%); no speedup claim |
+| game `ctf-easy` | 9.140 / 9.2 | 8.497 / 8.8 | avg -7.0%, p50 -4.3% (fill-bound) |
+
+Earlier single-run captures under different host load (`docs/perf-modern-web-baseline.json`
+0.527/3.343/9.227 ms; `docs/perf-modern-web-after.json` 0.340/1.017/9.077 ms)
+are retained for traceability but are not used as speedup claims.
+
+After-state diagnostics (last measured frame): GPU draws/tris/instances/batches/
+program switches/texture binds/post passes/upload bytes were 60/9026/15/2/4/23/7/480
+(menu), 53/11382/13/2/5/16/7/416 (`tt-easy-01`) and 54/3644/8/2/4/17/7/256
+(`ctf-easy`); visible objects 29/21/15; LOD histograms 3/0/0/10, 6/0/0/0,
+2/0/0/6. `postPasses` is 7 in the flare-enabled path (previously 8 because the
+dead vertical half-res blur pass was removed; flare-off drops two more passes).
+The Web `Renderer` now exposes `renderScale`, opt-in
+`setQuality('high'|'balanced'|'low')` (native 16/10/6 zoom taps with
+1.00/0.85/0.70 scene target scale; UI/HUD stay native resolution), central
+capability detection, `exportMetrics()/exportMetricsJSON()`, an opt-in DOM
+overlay (`?perf=1` or `setDebugOverlay(true)`) and context-restore fixes for
+overlay helpers. Default quality remains high (visual gate unchanged: menu/
+settings/briefing SSIM 1.0000, `game-ctf-easy` SSIM 0.9932).
+
+### Android emulator run (Android 15 x86_64 SwiftShader, 1280x640)
+
+Final debug APK (single-host shared with another running emulator during the
+measurement window; software rasteriser, not a hardware-GPU claim):
+
+| Scene / state | Logged metrics |
+|---|---|
+| CTF `game-ctf-easy` q0 scale 1.00 | `fps=10.8 frame=91.13ms gpu=86.53ms passes=sky:6.80/scene:1.37/bb:4.26/post:74.10 draws=33 tris=2384 pipes=9 vis=4 cull=8019 lod=1/0/0/1 vram=88.9/112.0MB blocks=9 up=86306KB` |
+| CTF q1 scale 0.85 | `fps=10.3 gpu=103.8ms post=88.7ms vram=88.9/112.0MB up=65536KB` |
+| CTF q2 scale 0.70 | first window `fps=28.8 frame=35.2ms gpu=26.1ms post=20.3ms vram=69.8/112.0MB blocks=9 up=178176KB`; next window `fps=20.7 p95=53.5ms post=21.8ms` |
+| Menu capture q0 | `draws=40 tris=5141 pipes=9 lod=1/0/0/4 vram=88.9/112.0MB blocks=9`; `up=61730KB` first 3 s |
+| Device-loss rebuild | `debug.ie.simulate-loss` recovered in 1478.3 ms, models=16, scale=0.70, match/level=ctf-easy preserved |
+
+Recorded prior emulator baseline (`ctf-easy`, same resolution/software path):
+q0 `fps=12.9 frame=76.9ms gpu=72.0ms post=62.5ms`; q2 `fps=30.0-31.3
+post=20.1-22.0ms`. The after run is in the same ballpark (host was loaded) so
+no Android speedup is claimed; the dynamic-quality/scale, Swappy, ADPF,
+double-buffering and device-loss paths remain connected and verified. The HUD
+upload metric (`up`) now exposes the 2 MiB software HUD texture upload traffic
+(~65-86 MB per 3 s window including startup) as a concrete remaining bandwidth
+target.
+
+### Android implementation and validation notes
+
+- Instanced billboard shader (`shared/shaders/bbq.vert`): static 6-vertex quad
+  + 8-float instance payload (32 B instead of 54 floats / 216 B expanded per
+  sprite, 6.75x smaller). WebGL2 uses a divisor VAO; Vulkan uses two vertex
+  bindings (binding 0 stride 8 vertex, binding 1 stride 32 instance) and
+  `vkCmdDraw` with `instanceCount`.
+- Vulkan block suballocator: separate persistently mapped host-visible blocks
+  (8 MiB default) and device-local blocks (16 MiB default) with aligned
+  free-list reuse/coalescing; mapped blocks are never shared with device-only
+  resources (required on emulator SwiftShader/gfxstream, where mixing them
+  caused host JIT faults). Frame host arenas reduced to 1 MiB UBO + 4 MiB
+  dynamic vertex per slot; HUD staging mapped once.
+- Batched async upload command buffer + fence-tracked staging buffers replace
+  per-resource `vkQueueWaitIdle` in `createDeviceBuffer` /
+  `createTextureFromImage` / `createTexture3DFromData`; the batch is flushed
+  and waited once at the frame boundary, and window/device teardown flushes
+  before destroying referenced targets.
+- Per-frame-slot persistent descriptor cache keyed by pipeline + texture
+  pointers with `VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC` offsets (no
+  per-draw allocate/update), invalidated on target/texture/pipeline teardown;
+  UBO member offsets pre-indexed by name; in-memory `VkPipelineCache`; smoke/
+  billboard vectors reuse capacity; dead half-res blur pass removed (and
+  diagonal blur skipped when flare is off).
+- Event log/overlay now include `vram=used/allocatedMB blocks=N up=KB/window`
+  and `summary()` reports GPU memory, buffer/image bytes and cumulative upload
+  bytes.
+- Android validation: `./gradlew :app:testDebugUnitTest` passed (21 tests),
+  `:app:assembleDebug` passed; committed Android visual gate passed 4/4 on the
+  final APK on the loaded shared host after dismissing an Android "System UI
+  isn't responding" ANR dialog (menu/settings/briefing SSIM 1.0000,
+  `game-ctf-easy` 0.9998; earlier loaded-host captures were contaminated by a
+  dark launch-transition frame and the system ANR dialog, while standalone
+  reruns passed). No physical arm64 device, hardware GPU, real thermal
+  throttling or real driver device-loss validation is available; those remain
+  blocked.
+
+### Web validation
+
+`npm run typecheck`, `npm run build`, `npm test` (44 files passed / 1 skipped;
+337 tests passed / 1 skipped), `npm run shared:validate` (18 programs:
+GLSL ES 3.00 + Vulkan SPIR-V + spirv-val) and `npm run visual:gate` (4/4)
+passed. New `tests/gl-capabilities.test.ts` covers feature-based capability
+detection/fallbacks. `docs/modern_renderer_results.tex` records the complete
+evidence and limitations.

@@ -539,7 +539,8 @@ ancestry for cold deep links. Reload rebuilds the stack.
   caches drop, scene rebuilds), 2x DPR backing store, no page errors. Run
   against both the dev server and the production build, over HTTP and over the
   WebSocket channel.
-- `npm test`: 334 tests passed / 1 skipped (335 total across 44 files; protocol
+- `npm test`: 44 test files passed / 1 skipped; 337 tests passed / 1 skipped
+  (338 total; protocol
   framing/gzip/threshold/malformed input, frustum + ocTree culling, converted
   models/levels, physics and life pools, BIP-340/NIP-19 vectors, Nostr event
   signing, multiplayer rooms/host over a local relay, the voice wire format,

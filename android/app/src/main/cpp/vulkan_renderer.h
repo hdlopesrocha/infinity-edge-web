@@ -8,9 +8,11 @@
 
 #include <cstdint>
 #include <functional>
+#include <initializer_list>
 #include <map>
 #include <memory>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "asset_loader.h"
@@ -148,6 +150,14 @@ class VulkanRenderer {
     float gpuSceneMs = -1.0f;
     float gpuBillboardsMs = -1.0f;
     float gpuPostMs = -1.0f;
+    /** Suballocator accounting: committed block bytes / live suballocated bytes. */
+    uint64_t gpuMemoryAllocatedBytes = 0;
+    uint64_t gpuMemoryUsedBytes = 0;
+    uint64_t gpuMemoryBlocks = 0;
+    uint64_t gpuBufferBytes = 0;
+    uint64_t gpuImageBytes = 0;
+    /** Cumulative bytes staged through the asynchronous upload queue. */
+    uint64_t uploadBytes = 0;
   };
   const Stats& stats() const { return stats_; }
 
@@ -156,10 +166,15 @@ class VulkanRenderer {
     VkBuffer buffer = VK_NULL_HANDLE;
     VkDeviceMemory memory = VK_NULL_HANDLE;
     VkDeviceSize size = 0;
+    VkDeviceSize memoryOffset = 0;
+    VkDeviceSize memorySize = 0;
+    uint8_t* mapped = nullptr;
   };
   struct Texture {
     VkImage image = VK_NULL_HANDLE;
     VkDeviceMemory memory = VK_NULL_HANDLE;
+    VkDeviceSize memoryOffset = 0;
+    VkDeviceSize memorySize = 0;
     VkImageView view = VK_NULL_HANDLE;
     VkSampler sampler = VK_NULL_HANDLE;
     int width = 0;
@@ -207,6 +222,8 @@ class VulkanRenderer {
     Target depthCopy;
     VkImage sceneDepthImage = VK_NULL_HANDLE;
     VkDeviceMemory sceneDepthMemory = VK_NULL_HANDLE;
+    VkDeviceSize sceneDepthMemoryOffset = 0;
+    VkDeviceSize sceneDepthMemorySize = 0;
     VkImageView sceneDepthView = VK_NULL_HANDLE;
   };
   struct PipelineInfo {
@@ -217,8 +234,16 @@ class VulkanRenderer {
     VkPipeline pipeline = VK_NULL_HANDLE;
     uint32_t uboSize = 0;
     std::vector<UniformMember> members;
+    std::unordered_map<std::string, uint32_t> memberIndex;
     std::vector<SamplerSlot> samplers;
     bool hasUbo = false;
+    const UniformMember* member(const char* name) const {
+      auto it = memberIndex.find(name);
+      return it == memberIndex.end() ? nullptr : &members[it->second];
+    }
+  };
+  struct CachedDescriptor {
+    VkDescriptorSet sets[2] = {VK_NULL_HANDLE, VK_NULL_HANDLE};
   };
   struct Frame {
     VkCommandBuffer cmd = VK_NULL_HANDLE;
@@ -234,12 +259,29 @@ class VulkanRenderer {
     VkDeviceSize dynCapacity = 0;
     VkDeviceSize dynOffset = 0;
     VkDescriptorPool descPool = VK_NULL_HANDLE;
+    /** Persistent descriptor cache keyed by pipeline + bound texture set.
+     *  UBO binding uses a dynamic offset so cached sets are reusable across
+     *  draws and frames without vkAllocate/vkUpdateDescriptorSets churn. */
+    std::unordered_map<uint64_t, CachedDescriptor> descCache;
   };
   enum class VertexLayout { Model, Pos2, Bbq, Smoke };
   struct PendingSmoke {
     float vz = 0;
     float v[72];  // 6 vertices x 12 floats (pos3 uv2 data4 tint3)
   };
+  struct MemoryRange {
+    VkDeviceSize offset = 0;
+    VkDeviceSize size = 0;
+  };
+  struct MemoryBlock {
+    VkDeviceMemory memory = VK_NULL_HANDLE;
+    VkDeviceSize size = 0;
+    uint32_t typeIndex = 0;
+    uint8_t* mapped = nullptr;
+    std::vector<MemoryRange> freeRanges;
+  };
+  /** Per-instance billboard payload: centre(3), colour+alpha(4), size(1). */
+  static constexpr uint32_t kBbqFloats = 8;
 
   // setup
   bool createInstance(std::string* err);
@@ -273,9 +315,17 @@ class VulkanRenderer {
   bool createDeviceBuffer(const void* data, VkDeviceSize size, VkBufferUsageFlags usage,
                           Buffer* out, std::string* err);
   bool createImage(uint32_t w, uint32_t h, VkFormat format, VkImageUsageFlags usage,
-                   VkImage* image, VkDeviceMemory* mem, std::string* err, uint32_t mipLevels = 1);
+                   VkImage* image, VkDeviceMemory* mem, std::string* err, uint32_t mipLevels = 1,
+                   VkDeviceSize* outOffset = nullptr, VkDeviceSize* outSize = nullptr);
   bool createImage3D(uint32_t w, uint32_t h, uint32_t d, VkFormat format, VkImageUsageFlags usage,
-                     VkImage* image, VkDeviceMemory* mem, std::string* err);
+                     VkImage* image, VkDeviceMemory* mem, std::string* err,
+                     VkDeviceSize* outOffset = nullptr, VkDeviceSize* outSize = nullptr);
+  uint32_t findMemoryType(uint32_t typeBits, VkMemoryPropertyFlags props) const;
+  bool allocateSubMemory(const VkMemoryRequirements& req, VkMemoryPropertyFlags props,
+                         VkDeviceMemory* mem, VkDeviceSize* offset, VkDeviceSize* size);
+  void freeSubMemory(VkDeviceMemory mem, VkDeviceSize offset, VkDeviceSize size);
+  void destroyMemoryBlocks();
+  void updateMemoryStats();
   bool createTextureFromImage(const ImageData& img, Texture* out, const std::string& key, std::string* err);
   bool createTexture3DFromData(const uint8_t* rgba, uint32_t size, Texture* out, const std::string& key,
                                std::string* err);
@@ -287,14 +337,22 @@ class VulkanRenderer {
   void destroyTexture(Texture* t);
   void destroyBuffer(Buffer* b);
   bool submitImmediate(const std::function<void(VkCommandBuffer)>& fn);
+  bool queueUpload(const std::function<void(VkCommandBuffer)>& fn);
+  bool flushUploads(bool wait);
+  bool ensureUploadCommand();
+  void destroyUploadResources();
 
   // drawing
   bool allocateDescriptorSet(PipelineInfo* pipe, const Buffer& ubo, VkDeviceSize uboOffset,
-                             uint32_t uboRange, const std::vector<Texture*>& textures,
+                             uint32_t uboRange, std::initializer_list<Texture*> textures,
                              VkDescriptorSet* out);
   void recordDraw(PipelineInfo* pipe, VkDescriptorSet set, const Mesh* mesh, uint32_t vertexCount, bool indexed);
   void recordDrawArrays(PipelineInfo* pipe, VkDescriptorSet set, const Buffer& vb, VkDeviceSize offset,
                         uint32_t count);
+  void recordDrawArraysInstanced(PipelineInfo* pipe, VkDescriptorSet set, const Buffer& vb, VkDeviceSize vbOffset,
+                                 uint32_t vertexCount, const Buffer& instanceVb, VkDeviceSize instanceOffset,
+                                 uint32_t instanceCount);
+  void resetDescriptorCaches();
   bool beginSkyPass();
   bool finishEyeComposite(float x, float y, float w, float h, bool firstEye, bool lastEye,
                           const OverlayHook& overlay);
@@ -302,7 +360,7 @@ class VulkanRenderer {
   void ensureScenePass();
   void ensureBbPass();
   bool runPostPass(const std::string& pipelineKey, VkFramebuffer fb, uint32_t w, uint32_t h,
-                   const std::vector<Texture*>& textures,
+                   std::initializer_list<Texture*> textures,
                    const std::function<void(uint8_t* block, const PipelineInfo* pipe)>& writeUbo);
   bool allocDynamic(const void* data, VkDeviceSize bytes, VkDeviceSize* offset);
   bool createMeshFromArrays(const std::vector<float>& interleaved, const std::vector<uint32_t>& indices,
@@ -323,10 +381,22 @@ class VulkanRenderer {
   VkInstance instance_ = VK_NULL_HANDLE;
   VkSurfaceKHR surface_ = VK_NULL_HANDLE;
   VkPhysicalDevice physical_ = VK_NULL_HANDLE;
+  VkPhysicalDeviceMemoryProperties memProps_{};
   VkDevice device_ = VK_NULL_HANDLE;
+  std::vector<MemoryBlock> memoryBlocks_;
+  VkDeviceSize memoryAllocatedBytes_ = 0;
+  VkDeviceSize memoryUsedBytes_ = 0;
+  VkDeviceSize bufferMemoryBytes_ = 0;
+  VkDeviceSize imageMemoryBytes_ = 0;
   VkQueue queue_ = VK_NULL_HANDLE;
   uint32_t queueFamily_ = 0;
   VkCommandPool commandPool_ = VK_NULL_HANDLE;
+  VkPipelineCache pipelineCache_ = VK_NULL_HANDLE;
+  VkCommandBuffer uploadCmd_ = VK_NULL_HANDLE;
+  VkFence uploadFence_ = VK_NULL_HANDLE;
+  bool uploadActive_ = false;
+  bool uploadFencePending_ = false;
+  std::vector<Buffer> uploadStaging_;
 
   VkSwapchainKHR swapchain_ = VK_NULL_HANDLE;
   VkFormat swapFormat_ = VK_FORMAT_B8G8R8A8_UNORM;
@@ -348,6 +418,8 @@ class VulkanRenderer {
   const Offscreen& off() const { return offscreen_[currentFrame_ % 2]; }
   std::vector<VkImage> swapDepthImages_;
   std::vector<VkDeviceMemory> swapDepthMemories_;
+  std::vector<VkDeviceSize> swapDepthMemoryOffsets_;
+  std::vector<VkDeviceSize> swapDepthMemorySizes_;
   std::vector<VkImageView> swapDepthViews_;
   VkFormat depthFormat_ = VK_FORMAT_D24_UNORM_S8_UINT;
 
@@ -381,15 +453,20 @@ class VulkanRenderer {
   PostSettings post_{};
 
   Buffer fullscreenVb_;
+  Buffer bbqQuadVb_;
   Mesh plumeMesh_;
   Mesh glowMesh_;
   std::map<std::string, std::vector<float>> bbqBatches_;
+  bool bbqHasInstances_ = false;
   std::vector<PendingSmoke> smokeQuads_;
+  std::vector<float> smokeScratch_;
   float timeSeconds_ = 0.0f;
   float nearPlane_ = 0.1f;
   float farPlane_ = 192.0f;
   VkDescriptorSet pendingSets_[2] = {VK_NULL_HANDLE, VK_NULL_HANDLE};
   uint32_t pendingSetCount_ = 0;
+  bool pendingHasDynamicOffset_ = false;
+  uint32_t pendingDynamicOffset_ = 0;
   RenderCamera cam_{};
   float skyHsb_[3] = {0, 1, 1};
   float skyContrast_ = 1.0f;

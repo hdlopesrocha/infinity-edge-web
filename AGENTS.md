@@ -167,8 +167,15 @@ Key existing invariants:
 
 - Web: WebGL 2; 6-stage post chain (sky, models+velocity, billboards/smoke,
   blur, UI, composite) with motion blur, lens flare, focus veil, zoom blur;
-  octree frustum culling; batched billboards; Perlin 3D smoke; volumetric flare
-  plume; additive glow shells. Preserve existing behavior and appearance.
+  octree frustum culling; instanced billboards (`shared/shaders/bbq.vert`,
+  static corner quad + 8-float instance payload) shared with Vulkan; reusable
+  typed smoke buffers; Perlin 3D smoke; volumetric flare plume; additive glow
+  shells. `Post` separates presentation size from scaled scene targets
+  (`setRenderScale`/opt-in quality tiers), `Renderer` owns central WebGL2
+  capability detection, full per-frame submission/LOD counters,
+  `exportMetrics()` and the opt-in `?perf=1` overlay. Preserve existing
+  behavior and appearance; default quality/scale keeps the committed visual
+  baselines.
 - Android: Vulkan 1.1+ (preferred) with runtime capability detection; optional
   GLES backend only behind the same `RHI` interface. Tile-based GPU awareness:
   minimize render target count/attachments, use load/store ops (`DONT_CARE`/
@@ -177,7 +184,14 @@ Key existing invariants:
 - Graphics abstraction: `shared/engine/include/ie/rhi.hpp` defines capabilities
   + a thin backend interface with batched command recording. Keep hot paths
   free of per-draw allocations and avoid virtual dispatch inside tight loops
-  where a switch/enum or command-list batch is cheaper.
+  where a switch/enum or command-list batch is cheaper. The native Vulkan
+  renderer uses a block suballocator with separate host-mapped/device-local
+  memory pools (never mix mapped host blocks with device-only resources),
+  batched fence-tracked upload staging (no per-resource `vkQueueWaitIdle`),
+  persistent per-slot descriptor sets with dynamic UBO offsets, pre-indexed
+  uniform offsets, an in-memory `VkPipelineCache`, and shared instanced
+  billboard rendering. These paths are validated on the emulator and must not
+  be regressed by renderer changes.
 - Rendering optimizations require measurements. Baseline first; document in
   `docs/RENDERING_PERFORMANCE.md` with hardware, resolution, quality settings,
   scene and method.

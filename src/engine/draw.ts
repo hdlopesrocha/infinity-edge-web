@@ -29,6 +29,23 @@ export interface QuadMesh {
   count: number;
 }
 
+/** Per-frame GPU submission counters for profiling/diagnostics. */
+export interface DrawFrameStats {
+  drawCalls: number;
+  triangles: number;
+  instances: number;
+  programSwitches: number;
+  textureBinds: number;
+  batches: number;
+  uploadBytes: number;
+}
+
+interface BbqBatch {
+  tex: TexEntry | null;
+  data: Float32Array;
+  count: number;
+}
+
 /** Simple pos/normal/uv mesh used by the flare plume and glow shells. */
 interface Mesh3D {
   vao: WebGLVertexArrayObject | null;
@@ -36,6 +53,17 @@ interface Mesh3D {
 }
 
 const IDENTITY = mat4.create();
+
+/** Six smoke billboard corners: (cornerX, cornerY, u, v), matching the original
+ *  corner/UV/indices expansion (c0,c1,c2,c1,c3,c2). */
+const SMOKE_CORNERS = new Float32Array([
+  -1, -1, 0, 0,
+  -1, 1, 0, 1,
+  1, -1, 1, 0,
+  -1, 1, 0, 1,
+  1, 1, 1, 1,
+  1, -1, 1, 0,
+]);
 
 function createMesh3D(
   gl: WebGL2RenderingContext,
@@ -135,17 +163,23 @@ export class Draw {
   // default: Enabled, DiffuseColor One, Direction Vector3.Down. The shader
   // receives -DirLight0Direction (XNA: dot(N, -DirLight0Direction)).
   lightDir = vec3.fromValues(0, 1, 0);
-  // Batched billboard state (Draws.DrawBillBoard is one quad per call; the
-  // 10k miniStar + 1k cloud billboards are merged per texture instead).
+  // Instanced billboard state (the 10k miniStar + 1k cloud billboards are
+  // merged per texture into one instance buffer + drawArraysInstanced).
   private bbq: WebGLProgram;
   private uBbq: Record<string, WebGLUniformLocation | null>;
   private bbqVao: WebGLVertexArrayObject | null = null;
+  private bbqQuadVbo: WebGLBuffer | null = null;
   private bbqVbo: WebGLBuffer | null = null;
-  /** Billboard batches, one per texture: the models pass defers every flush
-   *  (see `deferred`), so batches accumulate per texture and land in the
-   *  billboard framebuffer afterwards. Each quad keeps its view-space depth so
-   *  a batch is emitted far-to-near (correct for alpha-blended sprites). */
-  private bbqBatches: { tex: TexEntry | null; quads: { vz: number; verts: number[] }[] }[] = [];
+  /** Billboard batches keyed by texture: accumulates reusable typed arrays
+   *  (no per-quad objects) during the deferred models pass; additive blending
+   *  is order-independent, so no per-frame depth sort or quad expansion. */
+  private bbqBatches = new Map<TexEntry | null, BbqBatch>();
+  private bbqActive: BbqBatch[] = [];
+  /** Per-frame submission counters (read by Renderer for diagnostics). */
+  readonly frameStats: DrawFrameStats = {
+    drawCalls: 0, triangles: 0, instances: 0, programSwitches: 0, textureBinds: 0, batches: 0, uploadBytes: 0,
+  };
+  private currentProgram: WebGLProgram | null = null;
   /** While true (the models pass), flushBillboards/flushSmoke hold their
    *  queues instead of drawing: the billboard framebuffer is rendered after
    *  the models, depth-tested against the models' depth. */
@@ -155,8 +189,13 @@ export class Draw {
   private uSmoke: Record<string, WebGLUniformLocation | null>;
   private smokeVao: WebGLVertexArrayObject | null = null;
   private smokeVbo: WebGLBuffer | null = null;
-  /** Smoke particles with their view-space depth (sorted far-to-near). */
-  private smokeQuads: { vz: number; verts: number[] }[] = [];
+  /** Reusable smoke particle storage: 6 vertices * 15 floats (90 floats) per
+   *  puff plus one view-space depth, sorted far-to-near at flush time. */
+  private smokeData = new Float32Array(64 * 90);
+  private smokeDepths = new Float32Array(64);
+  private smokeOrder = new Uint32Array(64);
+  private smokeSorted = new Float32Array(64 * 90);
+  private smokeCount = 0;
   // Flare geometry.
   private plumeProg: WebGLProgram;
   private uPlume: Record<string, WebGLUniformLocation | null>;
@@ -172,28 +211,36 @@ export class Draw {
     this.uLit = uniforms(gl, this.lit, ['uWorld', 'uView', 'uProj', 'uWorldInvT', 'uPrevWorld', 'uViewProjPrev', 'uTex', 'uHasTex', 'uDiffuse', 'uEmissive', 'uAmbient', 'uLightDir', 'uLightDiffuse', 'uLightSpec', 'uShininess', 'uCamPos', 'uAlpha', 'uTint', 'uHue']);
     this.uUnlit = uniforms(gl, this.unlit, ['uWorld', 'uPrevWorld', 'uViewProjPrev', 'uView', 'uProj', 'uTex', 'uHasTex', 'uColor', 'uAlpha', 'uHue', 'uSat', 'uVal', 'uContrast']);
     this.bbq = linkProgram(gl, BBQ_VERT, BBQ_FRAG);
-    this.uBbq = uniforms(gl, this.bbq, ['uView', 'uProj', 'uViewProjPrev', 'uTex']);
+    this.uBbq = uniforms(gl, this.bbq, ['uView', 'uProj', 'uTex']);
     {
       const vao = gl.createVertexArray();
       gl.bindVertexArray(vao);
-      const vbo = gl.createBuffer();
-      gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
-      gl.bufferData(gl.ARRAY_BUFFER, 0, gl.DYNAMIC_DRAW);
-      // pos(3) prevPos(3) uv(2) color(3) alpha(1)
-      const stride = 48;
+      // Static unit quad: corner x/y = (-1,-1),(-1,+1),(+1,-1) twice (6 verts).
+      const qvbo = gl.createBuffer();
+      gl.bindBuffer(gl.ARRAY_BUFFER, qvbo);
+      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([
+        -1, -1, -1, 1, 1, -1, -1, 1, 1, 1, 1, -1,
+      ]), gl.STATIC_DRAW);
       gl.enableVertexAttribArray(0);
-      gl.vertexAttribPointer(0, 3, gl.FLOAT, false, stride, 0);
+      gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 8, 0);
+      const ivbo = gl.createBuffer();
+      gl.bindBuffer(gl.ARRAY_BUFFER, ivbo);
+      gl.bufferData(gl.ARRAY_BUFFER, 0, gl.DYNAMIC_DRAW);
+      // instance: center(3), rgba(4), size(1) = 8 floats / 32 bytes
+      const stride = 32;
       gl.enableVertexAttribArray(1);
-      gl.vertexAttribPointer(1, 3, gl.FLOAT, false, stride, 12);
+      gl.vertexAttribPointer(1, 3, gl.FLOAT, false, stride, 0);
       gl.enableVertexAttribArray(2);
-      gl.vertexAttribPointer(2, 2, gl.FLOAT, false, stride, 24);
+      gl.vertexAttribPointer(2, 4, gl.FLOAT, false, stride, 12);
       gl.enableVertexAttribArray(3);
-      gl.vertexAttribPointer(3, 3, gl.FLOAT, false, stride, 32);
-      gl.enableVertexAttribArray(4);
-      gl.vertexAttribPointer(4, 1, gl.FLOAT, false, stride, 44);
+      gl.vertexAttribPointer(3, 1, gl.FLOAT, false, stride, 28);
+      gl.vertexAttribDivisor(1, 1);
+      gl.vertexAttribDivisor(2, 1);
+      gl.vertexAttribDivisor(3, 1);
       gl.bindVertexArray(null);
       this.bbqVao = vao;
-      this.bbqVbo = vbo;
+      this.bbqQuadVbo = qvbo;
+      this.bbqVbo = ivbo;
     }
     this.smokeProg = linkProgram(gl, SMOKE_VERT, SMOKE_FRAG);
     this.uSmoke = uniforms(gl, this.smokeProg, ['uView', 'uProj', 'uViewProjPrev', 'uNoise', 'uDepth', 'uTime', 'uNear', 'uFar', 'uFreq', 'uSoftness', 'uDensity']);
@@ -234,6 +281,36 @@ export class Draw {
     gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
     gl.bindVertexArray(null);
     this.quadVao = vao;
+  }
+
+  /** Reset per-frame profiling counters (called by Renderer.beginFrame). */
+  resetFrameStats(): void {
+    const st = this.frameStats;
+    st.drawCalls = 0;
+    st.triangles = 0;
+    st.instances = 0;
+    st.programSwitches = 0;
+    st.textureBinds = 0;
+    st.batches = 0;
+    st.uploadBytes = 0;
+    this.currentProgram = null;
+  }
+
+  private use(prog: WebGLProgram): void {
+    // Always call useProgram: Post/HUD/overlay modules switch programs behind
+    // Draw's back between frames (and in the sharp overlay pass after post).
+    if (this.currentProgram !== prog) {
+      this.currentProgram = prog;
+      this.frameStats.programSwitches++;
+    }
+    this.gl.useProgram(prog);
+  }
+
+  private bindTexture(unit: number, target: number, tex: WebGLTexture | null): void {
+    const gl = this.gl;
+    gl.activeTexture(gl.TEXTURE0 + unit);
+    gl.bindTexture(target, tex);
+    this.frameStats.textureBinds++;
   }
 
   /** Seconds since the renderer started; drives smoke/plume animation. */
@@ -323,7 +400,7 @@ export class Draw {
     const gl = this.gl;
     this.flushBillboards();
     this.flushSmoke();
-    gl.useProgram(this.lit);
+    this.use(this.lit);
     const U = this.uLit;
     gl.uniformMatrix4fv(U.uView, false, view as Float32Array);
     gl.uniformMatrix4fv(U.uProj, false, proj as Float32Array);
@@ -351,24 +428,34 @@ export class Draw {
     const tint = opts.tint ?? [1, 1, 1];
     gl.uniform3f(U.uTint, tint[0], tint[1], tint[2]);
     gl.uniform1f(U.uHue, opts.hue ?? 0);
+    gl.uniform1i(U.uTex, 0);
+    gl.uniform1i(U.uHasTex, 1);
+    const d = opts.diffuse ?? [1, 1, 1];
+    gl.uniform3f(U.uDiffuse, d[0], d[1], d[2]);
+    gl.uniform3f(U.uEmissive, opts.emissive[0], opts.emissive[1], opts.emissive[2]);
+    gl.uniform1f(U.uShininess, 1024);
     const fallbackTex = tex ?? getFallback(gl);
+    let boundTex: WebGLTexture | null = null;
+    let lastAlpha = NaN;
     for (const m of model.meshes) {
       const bound = (texes && texes[m.materialIndex]) || fallbackTex;
-      gl.activeTexture(gl.TEXTURE0);
-      gl.bindTexture(gl.TEXTURE_2D, bound.tex);
-      gl.uniform1i(U.uTex, 0);
-      gl.uniform1i(U.uHasTex, 1);
+      if (bound.tex !== boundTex) {
+        boundTex = bound.tex;
+        this.bindTexture(0, gl.TEXTURE_2D, bound.tex);
+      }
       const mat = model.materials[m.materialIndex] ?? model.materials[0];
       // Model3D.LoadModel overrides every mesh part's DiffuseColor to White
       // (only the texture albedo shades the surface); the .xnb material colours
       // are replaced at load time and never reach the draw call.
-      const d = opts.diffuse ?? [1, 1, 1];
-      gl.uniform3f(U.uDiffuse, d[0], d[1], d[2]);
-      gl.uniform3f(U.uEmissive, opts.emissive[0], opts.emissive[1], opts.emissive[2]);
-      gl.uniform1f(U.uShininess, 1024);
-      gl.uniform1f(U.uAlpha, opts.alpha * (mat?.alpha ?? 1));
+      const alpha = opts.alpha * (mat?.alpha ?? 1);
+      if (alpha !== lastAlpha) {
+        lastAlpha = alpha;
+        gl.uniform1f(U.uAlpha, alpha);
+      }
       gl.bindVertexArray(m.vao);
       gl.drawElements(gl.TRIANGLES, m.indexCount, m.indexType, 0);
+      this.frameStats.drawCalls++;
+      this.frameStats.triangles += m.indexCount / 3;
     }
     gl.bindVertexArray(null);
   }
@@ -384,7 +471,7 @@ export class Draw {
     const gl = this.gl;
     this.flushBillboards();
     this.flushSmoke();
-    gl.useProgram(this.unlit);
+    this.use(this.unlit);
     const U = this.uUnlit;
     const tint = hsb ?? [0, 1, 1];
     gl.uniform1f(U.uHue, tint[0]);
@@ -397,8 +484,7 @@ export class Draw {
     gl.uniformMatrix4fv(U.uPrevWorld, false, (prevWorld ?? world) as Float32Array);
     gl.uniformMatrix4fv(U.uViewProjPrev, false, this.prevViewProj as Float32Array);
     const t = tex ?? getFallback(gl);
-    gl.activeTexture(gl.TEXTURE0);
-    gl.bindTexture(gl.TEXTURE_2D, t.tex);
+    this.bindTexture(0, gl.TEXTURE_2D, t.tex);
     gl.uniform1i(U.uTex, 0);
     gl.uniform1i(U.uHasTex, tex ? 1 : 0);
     gl.uniform3f(U.uColor, color[0], color[1], color[2]);
@@ -406,6 +492,8 @@ export class Draw {
     for (const m of model.meshes) {
       gl.bindVertexArray(m.vao);
       gl.drawElements(gl.TRIANGLES, m.indexCount, m.indexType, 0);
+      this.frameStats.drawCalls++;
+      this.frameStats.triangles += m.indexCount / 3;
     }
     gl.bindVertexArray(null);
   }
@@ -416,42 +504,34 @@ export class Draw {
     view: mat4, proj: mat4,
   ): void {
     if (alpha <= 0.001 || size <= 0) return;
-    let batch = this.bbqBatches.length > 0 ? this.bbqBatches[this.bbqBatches.length - 1] : null;
-    if (!batch || batch.tex !== tex) {
-      batch = { tex, quads: [] };
-      this.bbqBatches.push(batch);
-    }
     this.bbqView = view;
     this.bbqProj = proj;
-    // Draws.DrawBillBoard corners: center + size * (-up - side), (up - side),
-    // (-up + side), (up + side) with UV (1,0), (1,1), (0,0), (0,1).
-    const v = view as unknown as Float32Array;
-    const sx = v[0], sy = v[4], sz = v[8];
-    const ux = v[1], uy = v[5], uz = v[9];
-    const s = size;
-    const c: [number, number, number][] = [
-      [cx + (-ux - sx) * s, cy + (-uy - sy) * s, cz + (-uz - sz) * s],
-      [cx + (ux - sx) * s, cy + (uy - sy) * s, cz + (uz - sz) * s],
-      [cx + (-ux + sx) * s, cy + (-uy + sy) * s, cz + (-uz + sz) * s],
-      [cx + (ux + sx) * s, cy + (uy + sy) * s, cz + (uz + sz) * s],
-    ];
-    const uv: [number, number][] = [[1, 0], [1, 1], [0, 0], [0, 1]];
-    const idx = [0, 1, 2, 1, 3, 2];
-    const verts: number[] = [];
-    for (const i of idx) {
-      verts.push(
-        c[i][0], c[i][1], c[i][2],
-        this.bbqPrev ? this.bbqPrev[0] : c[i][0], this.bbqPrev ? this.bbqPrev[1] : c[i][1], this.bbqPrev ? this.bbqPrev[2] : c[i][2],
-        uv[i][0], uv[i][1], color[0], color[1], color[2], alpha,
-      );
+    let batch = this.bbqBatches.get(tex);
+    if (!batch) {
+      batch = { tex, data: new Float32Array(256 * 8), count: 0 };
+      this.bbqBatches.set(tex, batch);
     }
-    // View-space depth of the centre: far is more negative, so ascending vz
-    // is far-to-near.
-    const vf = view as unknown as Float32Array;
-    batch!.quads.push({ vz: vf[2] * cx + vf[6] * cy + vf[10] * cz + vf[14], verts });
+    if (batch.count === 0) this.bbqActive.push(batch);
+    const off = batch.count * 8;
+    if (off + 8 > batch.data.length) {
+      const next = new Float32Array(Math.max(off + 8, batch.data.length * 2));
+      next.set(batch.data);
+      batch.data = next;
+    }
+    batch.data[off] = cx;
+    batch.data[off + 1] = cy;
+    batch.data[off + 2] = cz;
+    batch.data[off + 3] = color[0];
+    batch.data[off + 4] = color[1];
+    batch.data[off + 5] = color[2];
+    batch.data[off + 6] = alpha;
+    batch.data[off + 7] = size;
+    batch.count++;
   }
 
-  /** Previous-frame centre for the *next* billboard (velocity). */
+  /** Previous-frame centre kept for callers that still supply billboard
+   *  velocity hints; the instanced BBQ shader is additive (premultiplied,
+   *  zero coverage) so motion blur comes from the separate velocity target. */
   private bbqPrev: [number, number, number] | null = null;
   private bbqView: mat4 | null = null;
   private bbqProj: mat4 | null = null;
@@ -462,38 +542,43 @@ export class Draw {
 
   flushBillboards(): void {
     if (this.deferred) return;
-    if (this.bbqBatches.length === 0 || !this.bbqView || !this.bbqProj) {
-      this.bbqBatches.length = 0;
+    if (this.bbqActive.length === 0 || !this.bbqView || !this.bbqProj) {
+      this.resetBillboards();
       return;
     }
     const gl = this.gl;
-    gl.useProgram(this.bbq);
+    this.use(this.bbq);
     gl.uniformMatrix4fv(this.uBbq.uView, false, this.bbqView as unknown as Float32Array);
     gl.uniformMatrix4fv(this.uBbq.uProj, false, this.bbqProj as unknown as Float32Array);
-    gl.uniformMatrix4fv(this.uBbq.uViewProjPrev, false, this.prevViewProj as Float32Array);
     gl.uniform1i(this.uBbq.uTex, 0);
     gl.bindVertexArray(this.bbqVao);
     gl.bindBuffer(gl.ARRAY_BUFFER, this.bbqVbo);
-    // Draws.DrawBillBoard temporarily sets RasterizerState.CullNone (the camera
-    // basis builds the quad clockwise on screen, so back-face culling hides
-    // every star/smoke/cloud/flare); restore the caller's state afterwards.
+    // Draws.DrawBillBoard temporarily sets RasterizerState.CullNone: the quad
+    // winding is built from the view basis and back-face culling would hide
+    // every star/smoke/cloud/flare. Restore the caller's state afterwards.
     const cull = gl.isEnabled(gl.CULL_FACE);
     if (cull) gl.disable(gl.CULL_FACE);
-    for (const batch of this.bbqBatches) {
-      if (batch.quads.length === 0) continue;
-      // Far to near, so alpha-blended sprites layer correctly.
-      batch.quads.sort((a, b) => a.vz - b.vz);
-      const flat: number[] = [];
-      for (const q of batch.quads) for (const n of q.verts) flat.push(n);
+    for (const batch of this.bbqActive) {
+      if (batch.count === 0) continue;
+      const bytes = batch.count * 32;
+      gl.bufferData(gl.ARRAY_BUFFER, batch.data.subarray(0, batch.count * 8), gl.DYNAMIC_DRAW);
       const t = batch.tex ?? getFallback(gl);
-      gl.activeTexture(gl.TEXTURE0);
-      gl.bindTexture(gl.TEXTURE_2D, t.tex);
-      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(flat), gl.DYNAMIC_DRAW);
-      gl.drawArrays(gl.TRIANGLES, 0, flat.length / 12);
+      this.bindTexture(0, gl.TEXTURE_2D, t.tex);
+      gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, batch.count);
+      this.frameStats.drawCalls++;
+      this.frameStats.instances += batch.count;
+      this.frameStats.triangles += batch.count * 2;
+      this.frameStats.batches++;
+      this.frameStats.uploadBytes += bytes;
     }
     if (cull) gl.enable(gl.CULL_FACE);
     gl.bindVertexArray(null);
-    this.bbqBatches.length = 0;
+    this.resetBillboards();
+  }
+
+  private resetBillboards(): void {
+    for (const b of this.bbqActive) b.count = 0;
+    this.bbqActive.length = 0;
   }
 
   // ------------------------------------------------------------------ smoke
@@ -512,28 +597,42 @@ export class Draw {
     if (alpha <= 0.003 || size <= 0) return;
     this.smokeView = view;
     this.smokeProj = proj;
+    if (this.smokeCount >= this.smokeDepths.length) {
+      const cap = Math.max(this.smokeCount + 1, this.smokeDepths.length * 2);
+      const nextData = new Float32Array(cap * 90);
+      nextData.set(this.smokeData);
+      this.smokeData = nextData;
+      const nextSorted = new Float32Array(cap * 90);
+      nextSorted.set(this.smokeSorted);
+      this.smokeSorted = nextSorted;
+      const nextDepths = new Float32Array(cap);
+      nextDepths.set(this.smokeDepths);
+      this.smokeDepths = nextDepths;
+      const nextOrder = new Uint32Array(cap);
+      nextOrder.set(this.smokeOrder);
+      this.smokeOrder = nextOrder;
+    }
+    const index = this.smokeCount++;
     const color = tint ?? this.smokeTint;
     const v = view as unknown as Float32Array;
     const sx = v[0], sy = v[4], sz = v[8];
     const ux = v[1], uy = v[5], uz = v[9];
     const s = size;
-    const c: [number, number, number][] = [
-      [cx + (-ux - sx) * s, cy + (-uy - sy) * s, cz + (-uz - sz) * s],
-      [cx + (ux - sx) * s, cy + (uy - sy) * s, cz + (uz - sz) * s],
-      [cx + (-ux + sx) * s, cy + (-uy + sy) * s, cz + (-uz + sz) * s],
-      [cx + (ux + sx) * s, cy + (uy + sy) * s, cz + (uz + sz) * s],
-    ];
-    const uv: [number, number][] = [[0, 0], [0, 1], [1, 0], [1, 1]];
-    const idx = [0, 1, 2, 1, 3, 2];
-    const verts: number[] = [];
-    for (const i of idx) {
-      verts.push(
-        c[i][0], c[i][1], c[i][2], prevX, prevY, prevZ,
-        uv[i][0], uv[i][1], seed, age01, alpha, turbulence,
-        color[0], color[1], color[2],
-      );
+    const d = this.smokeData;
+    let off = index * 90;
+    for (let k = 0; k < 6; k++) {
+      const c = k * 4;
+      const lx = SMOKE_CORNERS[c];
+      const ly = SMOKE_CORNERS[c + 1];
+      d[off++] = cx + (sx * lx + ux * ly) * s;
+      d[off++] = cy + (sy * lx + uy * ly) * s;
+      d[off++] = cz + (sz * lx + uz * ly) * s;
+      d[off++] = prevX; d[off++] = prevY; d[off++] = prevZ;
+      d[off++] = SMOKE_CORNERS[c + 2]; d[off++] = SMOKE_CORNERS[c + 3];
+      d[off++] = seed; d[off++] = age01; d[off++] = alpha; d[off++] = turbulence;
+      d[off++] = color[0]; d[off++] = color[1]; d[off++] = color[2];
     }
-    this.smokeQuads.push({ vz: v[2] * cx + v[6] * cy + v[10] * cz + v[14], verts });
+    this.smokeDepths[index] = v[2] * cx + v[6] * cy + v[10] * cz + v[14];
   }
 
   private smokeView: mat4 | null = null;
@@ -541,12 +640,12 @@ export class Draw {
 
   flushSmoke(): void {
     if (this.deferred) return;
-    if (this.smokeQuads.length === 0 || !this.smokeView || !this.smokeProj) {
-      this.smokeQuads.length = 0;
+    if (this.smokeCount === 0 || !this.smokeView || !this.smokeProj) {
+      this.smokeCount = 0;
       return;
     }
     const gl = this.gl;
-    gl.useProgram(this.smokeProg);
+    this.use(this.smokeProg);
     const U = this.uSmoke;
     gl.uniformMatrix4fv(U.uView, false, this.smokeView as unknown as Float32Array);
     gl.uniformMatrix4fv(U.uProj, false, this.smokeProj as unknown as Float32Array);
@@ -557,33 +656,43 @@ export class Draw {
     gl.uniform1f(U.uFreq, 0.09);
     gl.uniform1f(U.uSoftness, 1.4);
     gl.uniform1f(U.uDensity, this.smokeDensity);
-    gl.activeTexture(gl.TEXTURE1);
-    gl.bindTexture(gl.TEXTURE_3D, this.noiseTex);
+    this.bindTexture(1, gl.TEXTURE_3D, this.noiseTex);
     gl.uniform1i(U.uNoise, 1);
-    gl.activeTexture(gl.TEXTURE2);
-    gl.bindTexture(gl.TEXTURE_2D, this.depthTex);
+    this.bindTexture(2, gl.TEXTURE_2D, this.depthTex);
     gl.uniform1i(U.uDepth, 2);
     gl.activeTexture(gl.TEXTURE0);
     gl.bindVertexArray(this.smokeVao);
     gl.bindBuffer(gl.ARRAY_BUFFER, this.smokeVbo);
+    const n = this.smokeCount;
+    const order = this.smokeOrder;
+    for (let i = 0; i < n; i++) order[i] = i;
     // Far to near: the puffs are alpha blended, so front puffs must land last.
-    this.smokeQuads.sort((a, b) => a.vz - b.vz);
-    const flat: number[] = [];
-    for (const q of this.smokeQuads) for (const n of q.verts) flat.push(n);
-    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(flat), gl.DYNAMIC_DRAW);
+    const depths = this.smokeDepths;
+    if (n > 1) order.subarray(0, n).sort((a, b) => depths[a] - depths[b]);
+    const src = this.smokeData;
+    const dst = this.smokeSorted;
+    for (let i = 0; i < n; i++) {
+      const base = order[i] * 90;
+      const out = i * 90;
+      for (let k = 0; k < 90; k++) dst[out + k] = src[base + k];
+    }
+    gl.bufferData(gl.ARRAY_BUFFER, dst.subarray(0, n * 90), gl.DYNAMIC_DRAW);
     const cull = gl.isEnabled(gl.CULL_FACE);
     if (cull) gl.disable(gl.CULL_FACE);
-    gl.drawArrays(gl.TRIANGLES, 0, flat.length / 15);
+    gl.drawArrays(gl.TRIANGLES, 0, n * 6);
+    this.frameStats.drawCalls++;
+    this.frameStats.triangles += n * 2;
+    this.frameStats.uploadBytes += n * 90 * 4;
     if (cull) gl.enable(gl.CULL_FACE);
     gl.bindVertexArray(null);
-    this.smokeQuads.length = 0;
+    this.smokeCount = 0;
   }
 
   /** Drop everything queued so far (the depth-only prepass queues see-through
    *  geometry that the colour pass will queue again). */
   clearBatches(): void {
-    this.bbqBatches.length = 0;
-    this.smokeQuads.length = 0;
+    this.resetBillboards();
+    this.smokeCount = 0;
   }
 
   /** Camera planes + smoke look; set by the renderer once per frame. */
@@ -606,7 +715,7 @@ export class Draw {
     // with dark edges.
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.ONE, gl.ONE);
-    gl.useProgram(this.plumeProg);
+    this.use(this.plumeProg);
     const U = this.uPlume;
     gl.uniformMatrix4fv(U.uWorld, false, world as Float32Array);
     gl.uniformMatrix4fv(U.uPrevWorld, false, prevWorld as Float32Array);
@@ -617,12 +726,13 @@ export class Draw {
     gl.uniform3f(U.uCamPos, camPos[0], camPos[1], camPos[2]);
     gl.uniform3f(U.uColor, color[0], color[1], color[2]);
     gl.uniform1f(U.uIntensity, intensity);
-    gl.activeTexture(gl.TEXTURE1);
-    gl.bindTexture(gl.TEXTURE_3D, this.noiseTex);
+    this.bindTexture(1, gl.TEXTURE_3D, this.noiseTex);
     gl.uniform1i(U.uNoise, 1);
     gl.activeTexture(gl.TEXTURE0);
     gl.bindVertexArray(this.plumeMesh.vao);
     gl.drawElements(gl.TRIANGLES, this.plumeMesh.count, gl.UNSIGNED_SHORT, 0);
+    this.frameStats.drawCalls++;
+    this.frameStats.triangles += this.plumeMesh.count / 3;
     gl.bindVertexArray(null);
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
   }
@@ -638,7 +748,7 @@ export class Draw {
     this.flushSmoke();
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.ONE, gl.ONE);
-    gl.useProgram(this.glowProg);
+    this.use(this.glowProg);
     const U = this.uGlow;
     gl.uniformMatrix4fv(U.uWorld, false, world as Float32Array);
     gl.uniformMatrix4fv(U.uPrevWorld, false, prevWorld as Float32Array);
@@ -651,6 +761,8 @@ export class Draw {
     gl.uniform1f(U.uSoftness, softness);
     gl.bindVertexArray(this.glowMesh.vao);
     gl.drawElements(gl.TRIANGLES, this.glowMesh.count, gl.UNSIGNED_SHORT, 0);
+    this.frameStats.drawCalls++;
+    this.frameStats.triangles += this.glowMesh.count / 3;
     gl.bindVertexArray(null);
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
   }
@@ -691,16 +803,15 @@ export class Draw {
     const gl = this.gl;
     this.flushBillboards();
     this.flushSmoke();
-    gl.useProgram(this.unlit);
+    this.use(this.unlit);
     const U = this.uUnlit;
     gl.uniformMatrix4fv(U.uView, false, view as Float32Array);
     gl.uniformMatrix4fv(U.uProj, false, proj as Float32Array);
-    gl.uniformMatrix4fv(U.uWorld, false, new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]));
-    gl.uniformMatrix4fv(U.uPrevWorld, false, new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]));
+    gl.uniformMatrix4fv(U.uWorld, false, IDENTITY);
+    gl.uniformMatrix4fv(U.uPrevWorld, false, IDENTITY);
     gl.uniformMatrix4fv(U.uViewProjPrev, false, this.prevViewProj as Float32Array);
     const t = tex ?? getFallback(gl);
-    gl.activeTexture(gl.TEXTURE0);
-    gl.bindTexture(gl.TEXTURE_2D, t.tex);
+    this.bindTexture(0, gl.TEXTURE_2D, t.tex);
     gl.uniform1i(U.uTex, 0);
     gl.uniform1i(U.uHasTex, tex ? 1 : 0);
     gl.uniform3f(U.uColor, color[0], color[1], color[2]);
@@ -710,6 +821,8 @@ export class Draw {
     const cull = gl.isEnabled(gl.CULL_FACE);
     if (cull) gl.disable(gl.CULL_FACE);
     gl.drawArrays(gl.TRIANGLES, 0, q.count);
+    this.frameStats.drawCalls++;
+    this.frameStats.triangles += q.count / 3;
     if (cull) gl.enable(gl.CULL_FACE);
     gl.bindVertexArray(null);
   }

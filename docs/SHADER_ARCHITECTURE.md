@@ -13,7 +13,7 @@ shared/shaders/
   lit.vert / lit.frag          BasicEffect-style per-pixel lit model shader
   unlit.vert / unlit.frag      sky / walls / HSB-graded unlit shader
   bb.vert / bb.frag            single camera-facing billboard
-  bbq.vert / bbq.frag          batched billboards (additive premultiplied)
+  bbq.vert / bbq.frag          instanced camera-facing billboard quad (static corner + per-instance centre/colour+alpha/size; additive premultiplied)
   smoke.vert / smoke.frag      3D Perlin smoke + soft depth fade
   plume.vert / plume.frag      volumetric engine flare cone
   glow.frag                    additive glow shell (uses plume.vert)
@@ -75,10 +75,17 @@ program pair:
 
 The Android Gradle build runs `tools/shader-build.mjs` and packages all SPIR-V
 files plus `shader_layout.json` under APK assets `shaders/`. The native
-`VulkanRenderer` loads the layout metadata and drives UBO writes generically
-from member names/offsets; it does not use push constants because several
-programs (e.g. `post_composite`) exceed the 128-byte guaranteed push-constant
-minimum.
+`VulkanRenderer` loads the layout metadata, pre-indexes uniform member names
+into offsets and drives UBO writes through that index; it does not use push
+constants because several programs (e.g. `post_composite`) exceed the 128-byte
+guaranteed push-constant minimum.
+
+Instanced billboard interface (both backends consume the same `bbq.vert`):
+locations 0–3 are `vec2 aCorner`, `vec3 iCenter`, `vec4 iColor`,
+`float iSize`; WebGL2 binds the corner buffer plus an instanced buffer with
+attribute divisors, and Vulkan creates two vertex bindings (binding 0 stride 8
+vertex-rate; binding 1 stride 32 instance-rate). The billboard payload is 8
+floats/instance (32 B), down from the former expanded 6-vertex/54-float layout.
 
 ## Validation
 
