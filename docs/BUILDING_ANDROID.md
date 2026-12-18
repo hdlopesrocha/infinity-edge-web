@@ -173,9 +173,9 @@ Local Android 15 x86_64 SwiftShader evidence (1280x640): the gate passed
 twice (`menu`/`settings`/`briefing-tt-easy-01` SSIM 1.0000; `game-ctf-easy`
 SSIM 0.9997-0.9998, PSNR 53+). `.github/workflows/release.yml` enables KVM and
 runs the same gate on `reactivecircus/android-emulator-runner@v2` (API 35
-`google_apis` x86_64, SwiftShader) before creating a release; the local gate is
-verified, while the remote Actions run cannot be triggered from this
-environment.
+`google_apis` x86_64, SwiftShader) before creating a release. The tag v1.1.31
+GitHub Actions run completed successfully with the Android visual regression
+gate step passing and published the APK asset.
 
 ## Controls (native Web-parity layout)
 
@@ -470,10 +470,9 @@ reference it. In-game menus/HUD remain part of the engine rendering.
   emulator-verified (status 0/2/3 via `thermalservice override-status`);
   real thermal throttling transitions and hardware pacing benefit still need
   a physical-device test.
-- Android live visual capture in CI: local deterministic gate verified
-  (`npm run android:visual:gate`, 4 committed baselines), and the release
-  workflow now includes a KVM + Android emulator step; execution on GitHub
-  Actions has not been observed from this local environment. No
+- Android live visual capture in CI: deterministic gate verified locally
+  (`npm run android:visual:gate`, 4 committed baselines) and in the tag v1.1.31
+  GitHub Actions release run (KVM + Android emulator step passed). No
   depth/object-mask comparison channels yet.
 - If a tool is missing, builds stop with an explicit error (no silent
   fallbacks); report missing SDK/NDK/device validation honestly.
