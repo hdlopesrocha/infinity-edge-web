@@ -294,17 +294,17 @@ menus/HUD remain part of the engine rendering.
 - Launcher icon: adaptive + legacy mipmaps generated from the shared ship
   artwork (`res/mipmap-*/ic_launcher*`, `mipmap-anydpi-v26/*.xml`,
   `@color/ic_launcher_background`); manifest sets `android:icon` and
-  `android:roundIcon`. Version 1.1.26 (versionCode 31).
+  `android:roundIcon`. Version 1.1.27 (versionCode 32).
 
 ## Current limitations / untested configurations
 
 - Validated on Android 15 x86_64 emulator with SwiftShader Vulkan only; no
   physical arm64 device test was run in this environment.
-- Native post chain runs single-buffered (`kFramesInFlight=1`) to keep shared
-  offscreen targets race-free; double-buffered post targets remain future work
-  (whole-frame and first-eye per-pass GPU timestamp queries, dynamic offscreen
-  render scaling 0.85/0.70 and the sharp-ships overlay after zoom blur are
-  implemented). Memory-pressure
+- Native post chain runs double-buffered (`kFramesInFlight=2`): per-slot
+  offscreen targets, per-swapchain-image depth attachments, per-slot GPU
+  timestamp query pools and HUD staging; whole-frame and first-eye per-pass GPU
+  timestamp queries, dynamic offscreen render scaling 0.85/0.70 and the
+  sharp-ships overlay after zoom blur are implemented. Memory-pressure
   `onTrimMemory`/`onLowMemory` trims CPU image/glyph caches on the render thread
   (verified with `am send-trim-memory`); GPU device-loss recovery rebuilds the
   renderer/pipelines/models on the same surface preserving CPU state and is
@@ -346,15 +346,15 @@ menus/HUD remain part of the engine rendering.
   end-to-end. Custom soundtrack picking opens DocumentsUI and persists the
   copy; audible playback of a picked file was not verified on the `-no-audio`
   emulator.
-- Native post chain runs single-buffered (`kFramesInFlight=1`); double-buffered
-  targets are future work (whole-frame and first-eye per-pass GPU timestamp
-  queries, dynamic offscreen render scaling 0.85/0.70 at quality levels 1/2
-  and the sharp-ships overlay after zoom blur are implemented). The sharp
+- Native post chain is double-buffered (`kFramesInFlight=2`, per-slot targets
+  and query pools, per-swapchain-image depth) with whole-frame and first-eye
+  per-pass GPU timestamp queries, dynamic offscreen render scaling 0.85/0.70
+  at quality levels 1/2 and the sharp-ships overlay after zoom blur. The sharp
   overlay costs ~8-15 ms post on SwiftShader when active (hardware GPU
   unmeasured). Model LOD selection, SwappyVk frame pacing (Game SDK 2.1.3)
   and ADPF performance hints are implemented and emulator-verified; texture
-  compression (ASTC/KTX2), mipmaps, GPU-driven culling/indirect draws and
-  double-buffered post targets are not yet implemented. The measured dynamic
+  compression (ASTC/KTX2), mipmaps and GPU-driven culling/indirect draws are
+  not yet implemented. The measured dynamic
   quality levels + Android thermal status listener are wired and
   emulator-verified (status 0/2/3 via `thermalservice override-status`);
   real thermal throttling transitions and hardware pacing benefit still need

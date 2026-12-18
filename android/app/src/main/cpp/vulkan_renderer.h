@@ -194,6 +194,18 @@ class VulkanRenderer {
     uint32_t w = 0;
     uint32_t h = 0;
   };
+  /** All offscreen targets for one frame slot (double-buffered so the CPU can
+   *  record frame N+1 while the GPU still samples frame N's targets). */
+  struct Offscreen {
+    Target sky, scene, bb;
+    Target bright, blurA, blurB;
+    Target flareA, flareB;
+    Target focusA, focusB;
+    Target depthCopy;
+    VkImage sceneDepthImage = VK_NULL_HANDLE;
+    VkDeviceMemory sceneDepthMemory = VK_NULL_HANDLE;
+    VkImageView sceneDepthView = VK_NULL_HANDLE;
+  };
   struct PipelineInfo {
     std::string program;
     VkDescriptorSetLayout setLayouts[2] = {VK_NULL_HANDLE, VK_NULL_HANDLE};
@@ -328,18 +340,13 @@ class VulkanRenderer {
   VkRenderPass colorPass_ = VK_NULL_HANDLE;
   std::vector<VkFramebuffer> framebuffers_;
   std::vector<VkFramebuffer> framebuffersLoad_;
-  Target skyTarget_, sceneTarget_, bbTarget_;
-  Target brightTarget_, blurATarget_, blurBTarget_;
-  Target flareATarget_, flareBTarget_;
-  Target focusATarget_, focusBTarget_;
-  Target depthCopyTarget_;
-  VkImage depthImage_ = VK_NULL_HANDLE;
-  VkDeviceMemory depthMemory_ = VK_NULL_HANDLE;
-  VkImageView depthView_ = VK_NULL_HANDLE;
+  Offscreen offscreen_[2];
+  Offscreen& off() { return offscreen_[currentFrame_ % 2]; }
+  const Offscreen& off() const { return offscreen_[currentFrame_ % 2]; }
+  std::vector<VkImage> swapDepthImages_;
+  std::vector<VkDeviceMemory> swapDepthMemories_;
+  std::vector<VkImageView> swapDepthViews_;
   VkFormat depthFormat_ = VK_FORMAT_D24_UNORM_S8_UINT;
-  VkImage sceneDepthImage_ = VK_NULL_HANDLE;
-  VkDeviceMemory sceneDepthMemory_ = VK_NULL_HANDLE;
-  VkImageView sceneDepthView_ = VK_NULL_HANDLE;
 
   std::map<std::string, PipelineInfo> pipelines_;
   std::map<std::string, std::unique_ptr<Model>> models_;
@@ -357,7 +364,7 @@ class VulkanRenderer {
   uint32_t hudWidth_ = 1024;
   uint32_t hudHeight_ = 512;
 
-  static constexpr uint32_t kFramesInFlight = 1;
+  static constexpr uint32_t kFramesInFlight = 2;
   Frame frames_[kFramesInFlight];
   uint32_t currentFrame_ = 0;
   uint32_t imageIndex_ = 0;
@@ -385,15 +392,15 @@ class VulkanRenderer {
   float skyContrast_ = 1.0f;
   Stats stats_;
   VkPipeline lastPipeline_ = VK_NULL_HANDLE;
-  VkQueryPool gpuQueryPool_ = VK_NULL_HANDLE;
+  VkQueryPool gpuQueryPools_[2] = {VK_NULL_HANDLE, VK_NULL_HANDLE};
   bool gpuTimestampSupported_ = false;
   bool swappyDeviceRegistered_ = false;
   bool swappySwapchainActive_ = false;
   uint64_t desiredSwapNs_ = 16666667ull;
   uint64_t appliedSwapNs_ = 0;
   std::string swappyStatus_ = "disabled";
-  bool gpuQueryPending_ = false;
-  uint32_t gpuPassMask_ = 0;
+  bool gpuQueryPending_[2] = {false, false};
+  uint32_t gpuPassMask_[2] = {0, 0};
   float gpuTimestampPeriodNs_ = 1.0f;
   std::vector<VkFence> pendingFences_;
 };
