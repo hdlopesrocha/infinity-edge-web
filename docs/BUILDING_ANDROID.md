@@ -174,8 +174,8 @@ twice (`menu`/`settings`/`briefing-tt-easy-01` SSIM 1.0000; `game-ctf-easy`
 SSIM 0.9997-0.9998, PSNR 53+). `.github/workflows/release.yml` enables KVM and
 runs the same gate on `reactivecircus/android-emulator-runner@v2` (API 35
 `google_apis` x86_64, SwiftShader) before creating a release. The tag v1.1.31
-GitHub Actions run completed successfully with the Android visual regression
-gate step passing and published the APK asset.
+and v1.1.32 GitHub Actions runs completed successfully with the Android visual
+regression gate step passing and published the APK asset.
 
 ## Controls (native Web-parity layout)
 

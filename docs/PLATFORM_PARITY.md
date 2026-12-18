@@ -42,7 +42,10 @@ Validation date: 2026-12-18 (native services / WebRTC multiplayer host+guest + h
   SSIM 0.9932, PSNR 32.28, MAE 0.43 after streaming the shared cloud list).
   Bundle impact at the same build setup: `dist/assets/index-*.js` went from
   1,001.57 kB (316.74 kB gzip) to 1,073.64 kB (337.41 kB gzip), +72.1 kB raw /
-  +20.7 kB gzip; no Web FPS speedup claim is made in this change.
+  +20.7 kB gzip; no Web FPS speedup claim is made in this change. The tag
+  v1.1.32 GitHub Actions release run (50343395871) completed successfully
+  (Web tests/build/visual gate, Android assembleDebug, API 35 emulator Android
+  visual gate) and published the `InfinityEdge-android.apk` asset.
 - Visual parity tooling: `tools/visual-parity.mjs` decodes Chrome/adb PNG
   captures and computes SSIM/PSNR/MAE/mean colour delta with ignore masks and
   optional diff PNGs; `tests/visual-parity.test.ts` (5 tests) covers codec
