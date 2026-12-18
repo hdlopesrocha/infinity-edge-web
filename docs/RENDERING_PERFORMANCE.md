@@ -123,8 +123,10 @@ reported only when the graphics queue exposes timestamps, otherwise `-1.00`);
 `vis`/`cull` come from the frustum pass; `lod` is the histogram of solid-model
 LOD draws; `mem` is `/proc/self/status` VmRSS; `rtt` is decoded from server
 `Pong` frames. `debug.ie.overlay` paints the same metrics over the live HUD.
-Frame-time percentiles are over the last 128 frames. Per-pass GPU timing is
-not implemented. Emulator SwiftShader sample (CTF `ctf-easy`, 1280x640):
+Frame-time percentiles are over the last 128 frames. Per-pass GPU timestamp
+breakdown (sky/scene/billboards/post; first eye in stereo) was added in 1.1.19;
+earlier 1.1.9 baselines reported whole-frame GPU time only. Emulator SwiftShader
+sample (CTF `ctf-easy`, 1280x640):
 `fps=10.1 frame=96.13ms p50=100.00ms p95=100.00ms p99=100.00ms work=108.95ms
 gpu=94.54ms draws=34 tris=2385 pipes=9 vis=4 cull=8019 lod=1/0/0/1 ...` —
 whole-frame GPU time tracks the software-rasterized frame cost.

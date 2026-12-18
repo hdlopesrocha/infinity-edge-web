@@ -46,3 +46,34 @@ describe('committed visual baseline set', () => {
     }
   });
 });
+
+describe('committed Android visual baseline set', () => {
+  const manifest = JSON.parse(readFileSync(resolve('tools/android-visual-scenes.json'), 'utf8'));
+  const width = manifest.viewport?.width ?? 1280;
+  const height = manifest.viewport?.height ?? 640;
+  const baselineDir = resolve(manifest.baselineDir ?? 'tests/visual-baselines/android');
+
+  it('contains the deterministic capture scenes with committed baselines', () => {
+    const scenes = manifest.scenes ?? [];
+    expect(scenes.map((s: { name: string }) => s.name)).toEqual([
+      'menu', 'settings', 'briefing-tt-easy-01', 'game-ctf-easy',
+    ]);
+    expect(manifest.app).toBe('com.infinityedge.game/.MainActivity');
+    for (const scene of scenes) {
+      const file = resolve(baselineDir, `${scene.name}.png`);
+      expect(existsSync(file), `missing baseline ${file}`).toBe(true);
+      expect(pngSize(file)).toEqual({ width, height });
+    }
+  });
+
+  it('declares usable Android comparison tolerances', () => {
+    for (const scene of manifest.scenes ?? []) {
+      expect(scene.minSsim).toBeGreaterThan(0.5);
+      expect(scene.minSsim).toBeLessThanOrEqual(1);
+      expect(scene.minPsnr).toBeGreaterThan(5);
+      expect(scene.maxMae).toBeGreaterThanOrEqual(0);
+      expect(scene.maxMeanDelta).toBeGreaterThanOrEqual(0);
+      expect(Array.isArray(scene.ignore)).toBe(true);
+    }
+  });
+});

@@ -32,6 +32,10 @@ npm run parity:compare -- manifest scenes.json --json
 # Deterministic Web regression gate (production dist + committed baselines)
 npm run build && npm run visual:gate
 npm run visual:update   # refresh tests/visual-baselines/web/*.png after review
+
+# Deterministic Android gate (connected emulator/device + installed debug APK)
+npm run android:visual:gate
+npm run android:visual:update   # refresh tests/visual-baselines/android/*.png
 ```
 
 Example manifest (`scenes.json`):
@@ -70,9 +74,16 @@ A failing threshold exits with code 1; malformed arguments/PNG return code 2.
   `--only menu,briefing,...`.
 - **Android** (emulator/device, 1280x640 surface):
   ```bash
+  # deterministic frozen scenes (clears app data, waits for capture-ready log)
+  npm run android:visual:gate
+  # manual capture of the current screen:
   adb shell wm size 1280x640 && adb shell wm density 160
   adb exec-out screencap -p > menu.png
   ```
+  `debug.ie.capture menu|settings|briefing-tt-easy-01|game-ctf-easy` freezes
+  simulation/backdrop time and logs `visual capture ready: <scene>` for
+  reproducible captures; `tools/android-visual-gate.mjs` drives it via adb and
+  compares against `tests/visual-baselines/android/`.
 - Same-scene comparisons should fix the route/level, settings, time of day and
   avoid or mask animated backgrounds (main menu backdrop rotates; game scenes
   run at different timestamps — compare HUD/menu regions via `ignore` or pause
@@ -113,6 +124,23 @@ The gate runs in `.github/workflows/release.yml` after `npm run build` on
 GitHub Actions (Ubuntu runner with Chrome); `npm run visual:update` refreshes
 baselines only after a reviewed visual change.
 
+## Deterministic Android reference set and CI gate
+
+`tools/android-visual-gate.mjs` + `tools/android-visual-scenes.json` capture
+the same four scenes (`menu`, `settings`, `briefing-tt-easy-01`,
+`game-ctf-easy`) on a connected Android emulator/device. The native
+`debug.ie.capture` hook freezes simulation/backdrop time and logs
+`visual capture ready: <scene>`; the script clears app data for repeatability,
+waits for that marker, writes `tests/visual-results/android/<scene>.png` via
+`adb exec-out screencap -p`, and compares against committed baselines in
+`tests/visual-baselines/android/`. Local Android 15 x86_64 SwiftShader
+1280x640 runs passed twice: `menu`/`settings`/`briefing-tt-easy-01`
+SSIM 1.0000 (bit-identical), `game-ctf-easy` SSIM 0.9997-0.9998 / PSNR 53+
+(frozen `READY IN 5` countdown frame). The release workflow adds a KVM +
+`reactivecircus/android-emulator-runner@v2` API 35 step that installs the
+debug APK and runs the gate before releasing; the workflow step is committed,
+while remote Actions execution has not been observed from this environment.
+
 ## Scope and current coverage
 
 - Unit tests: `tests/visual-parity.test.ts` covers PNG round-trip,
@@ -123,9 +151,11 @@ baselines only after a reviewed visual change.
 - Deterministic Web regression baseline: 4 committed 1280x640 scenes under
   `tests/visual-baselines/web/` with the frame-stepped headless-Chrome gate
   above (run locally and in the release workflow).
-- Android captures remain manual/emulator-driven (and Android vs Web same-scene
-  comparison uses `visual-parity.mjs manifest` with `ignore` masks for animated
-  backgrounds); there is no Android emulator step in the GitHub workflow.
-- Not implemented: depth/object-mask comparison channels; Android live capture
-  in CI. HUD fonts and procedural cloud/smoke detail remain expected differences
-  between Web and Android and are documented in `docs/PLATFORM_PARITY.md`.
+- Deterministic Android regression baseline: 4 committed 1280x640 scenes
+  under `tests/visual-baselines/android/` with the frozen-scene adb gate; local
+  emulator gate verified, release-workflow emulator step added (remote Actions
+  run not observable locally). Android vs Web same-scene comparison still uses
+  `visual-parity.mjs manifest` with `ignore` masks for animated backgrounds.
+- Not implemented: depth/object-mask comparison channels. HUD fonts and
+  procedural cloud/smoke detail remain expected differences between Web and
+  Android and are documented in `docs/PLATFORM_PARITY.md`.

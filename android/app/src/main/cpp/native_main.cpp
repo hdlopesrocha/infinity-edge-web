@@ -1092,6 +1092,11 @@ Java_com_infinityedge_game_MainActivity_nativeTrimMemory(JNIEnv*, jobject, jint 
   if (gHost) gHost->requestMemoryTrim(static_cast<int>(level));
 }
 
+extern "C" JNIEXPORT void JNICALL
+Java_com_infinityedge_game_MainActivity_nativePointerHover(JNIEnv*, jobject, jfloat x, jfloat y) {
+  if (gHost) gHost->onPointerEvent(static_cast<float>(x), static_cast<float>(y), 3);
+}
+
 extern "C" void android_main(struct android_app* app) {
   app->onAppCmd = onAppCmd;
   gHost = std::make_unique<EngineHost>();

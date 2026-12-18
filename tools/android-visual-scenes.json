@@ -1,0 +1,41 @@
+{
+  "viewport": { "width": 1280, "height": 640 },
+  "baselineDir": "tests/visual-baselines/android",
+  "app": "com.infinityedge.game/.MainActivity",
+  "timeoutMs": 120000,
+  "settleMs": 400,
+  "scenes": [
+    {
+      "name": "menu",
+      "minSsim": 0.9,
+      "minPsnr": 18,
+      "maxMae": 10,
+      "maxMeanDelta": 4,
+      "ignore": []
+    },
+    {
+      "name": "settings",
+      "minSsim": 0.9,
+      "minPsnr": 18,
+      "maxMae": 10,
+      "maxMeanDelta": 4,
+      "ignore": []
+    },
+    {
+      "name": "briefing-tt-easy-01",
+      "minSsim": 0.9,
+      "minPsnr": 18,
+      "maxMae": 10,
+      "maxMeanDelta": 4,
+      "ignore": []
+    },
+    {
+      "name": "game-ctf-easy",
+      "minSsim": 0.88,
+      "minPsnr": 17,
+      "maxMae": 11,
+      "maxMeanDelta": 5,
+      "ignore": []
+    }
+  ]
+}

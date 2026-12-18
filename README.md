@@ -22,6 +22,7 @@ npm run config:validate  # shared/config schema + shader manifest validation
 npm run shared:validate  # config + shader validation
 npm run android:build   # native Android APK (GameActivity + NDK + Vulkan)
 npm run android:test    # Android unit tests
+npm run android:visual:gate  # deterministic Android visual gate (connected emulator/device)
 node tools/perf-probe.mjs  # deterministic Web render-frame timing probe
 npm test                # unit tests (protocol+gzip, frustum/ocTree, models, physics)
 

@@ -41,7 +41,8 @@ jobs:
           if [ ! -x "$SDKMGR" ]; then SDKMGR="$(command -v sdkmanager)"; fi
           echo "Android SDK: $SDK (sdkmanager: $SDKMGR)"
           yes | "$SDKMGR" --licenses >/dev/null || true
-          "$SDKMGR" --install "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018" "cmake;3.22.1"
+          "$SDKMGR" --install "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018" "cmake;3.22.1" \
+            "emulator" "system-images;android-35;google_apis;x86_64"
           ls "$SDK/ndk" "$SDK/platforms"
 
       - name: Install JavaScript dependencies
@@ -63,6 +64,25 @@ jobs:
         run: |
           chmod +x android/gradlew
           (cd android && ./gradlew :app:assembleDebug --no-daemon --console=plain)
+
+      - name: Enable KVM for Android emulator
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Run Android visual regression gate (emulator)
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          profile: pixel_2
+          disable-animations: true
+          emulator-options: -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot -memory 4096
+          script: |
+            adb install -r android/app/build/outputs/apk/debug/app-debug.apk
+            npm run android:visual:gate
 
       - name: Prepare APK asset
         run: |

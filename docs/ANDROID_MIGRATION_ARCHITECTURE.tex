@@ -444,8 +444,14 @@ abandons Android audio focus on resume/pause and drives pause/duck policy;
 cache trimming without restarting the game. Emulator WAV-backend capture
 validated default and seeded custom soundtrack playback, framework-enforced
 focus ducking, transient focus pause/resume and real output-mix Visualizer
-FFT data; physical speaker/headset output and real telephony focus events
-remain untested. Platform services live in Kotlin
+FFT data; 1.1.31 added emulator WAV validation of SoundPool SFX and
+\code{VoiceChat} playback/capture (WAV mic input), mouse-hover forwarding and
+synthetic joystick axis injection, local mock NIP-47/LNURL flows for
+\code{pay\_invoice}, shop purchase, bet payout and relay score-profile fetch,
+and a deterministic Android visual baseline gate
+(\code{npm run android:visual:gate}) wired into the release workflow; physical
+speaker/headset/microphone output, hardware controllers and real telephony
+focus events remain untested. Platform services live in Kotlin
 (\code{GameServices.kt}, \code{NostrCrypto.kt}, \code{RelayPool.kt},
 \code{SecureStore.kt}): Android Keystore AES-256-GCM encrypts the Nostr nsec
 and NWC URI, a dependency-free Kotlin BIP-340/NIP-19/NIP-04 port and OkHttp

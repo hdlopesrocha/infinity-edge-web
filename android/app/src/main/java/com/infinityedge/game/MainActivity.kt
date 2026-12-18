@@ -40,6 +40,7 @@ class MainActivity : GameActivity(), SensorEventListener {
     private external fun nativeSetOrientation(yaw: Float, pitch: Float, roll: Float, tracking: Boolean)
     private external fun nativeSetThermalStatus(status: Int)
     private external fun nativeTrimMemory(level: Int)
+    private external fun nativePointerHover(x: Float, y: Float)
 
     private var sensorManager: SensorManager? = null
     private var rotationSensor: Sensor? = null
@@ -276,6 +277,14 @@ class MainActivity : GameActivity(), SensorEventListener {
 
     override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
         val src = event.source
+        // GameActivity's touch surface consumes pointer/touch events; mouse and
+        // trackpad hover arrive here as ACTION_HOVER_MOVE and are forwarded
+        // straight to the native UI hover state (Web pointer-move parity).
+        if (event.action == MotionEvent.ACTION_HOVER_MOVE &&
+            (src and InputDevice.SOURCE_MOUSE) == InputDevice.SOURCE_MOUSE) {
+            runCatching { nativePointerHover(event.x, event.y) }
+            return true
+        }
         if ((src and InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK ||
             (src and InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD) {
             padAxisX = event.getAxisValue(MotionEvent.AXIS_X)

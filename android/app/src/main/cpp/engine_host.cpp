@@ -1224,9 +1224,27 @@ bool EngineHost::init(AAssetManager* mgr, ANativeWindow* window, std::string* er
   const std::string finishProp = systemProp("debug.ie.finish");
   debugFinish_ = !finishProp.empty() && finishProp != "0" && finishProp != "off" &&
                  finishProp != "false" && finishProp != "none";
+  // Optional deterministic visual-capture mode (adb system property):
+  // freezes simulation/backdrop time and opens a named scene so visual-gate
+  // screenshots stay reproducible across emulator runs.
+  const std::string cap = systemProp("debug.ie.capture");
+  if (!cap.empty() && cap != "0" && cap != "off" && cap != "false" && cap != "none") {
+    captureMode_ = cap;
+    captureFrozen_ = true;
+  }
   // Optional direct-launch for testing/automation.
   const std::string prop = systemProp("debug.ie.level");
-  if (!prop.empty() && levels_.get(prop)) {
+  if (captureMode_ == "menu") {
+    startBackgroundMenu();
+  } else if (captureMode_ == "settings") {
+    startBackgroundMenu();
+    enterScreen(UiScreen::Settings);
+  } else if (captureMode_ == "briefing-tt-easy-01") {
+    startBackgroundMenu();
+    openBriefing("tt-easy-01");
+  } else if (captureMode_ == "game-ctf-easy") {
+    startLevel("ctf-easy", false);
+  } else if (!prop.empty() && levels_.get(prop)) {
     startLevel(prop, false);
   } else {
     startBackgroundMenu();
@@ -4494,6 +4512,7 @@ void EngineHost::updateNet(float dtSeconds) {
 // ============================================================================
 void EngineHost::tick(float dtSeconds) {
   if (!game_) return;
+  if (captureFrozen_) dtSeconds = 0.0f;
   updateParty(dtSeconds * 1000.0f);
   applyTeamColorsToGame();
   if (statusTimer_ > 0) {
@@ -5526,6 +5545,10 @@ void EngineHost::renderIfReady(float dtSeconds) {
          rssMb_, netRttMs_, qualityLevel_, renderer_.renderScale(), thermalStatus_, static_cast<int>(screen_));
   }
   render();
+  if (!captureMode_.empty() && !captureLogged_) {
+    captureLogged_ = true;
+    LOGI("visual capture ready: %s", captureMode_.c_str());
+  }
   lastDraws_ = renderer_.stats().draws;
   lastTris_ = renderer_.stats().triangles;
   lastPipes_ = renderer_.stats().pipelineSwitches;

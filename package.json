@@ -32,6 +32,8 @@
     "parity:compare": "node tools/visual-parity.mjs",
     "visual:gate": "node tools/visual-gate.mjs",
     "visual:update": "node tools/visual-gate.mjs --update",
+    "android:visual:gate": "node tools/android-visual-gate.mjs",
+    "android:visual:update": "node tools/android-visual-gate.mjs --update",
     "deploy": "node tools/deploy-gh-pages.mjs",
     "probe": "node tools/probe.mjs",
     "shaders:build": "node tools/shader-build.mjs",

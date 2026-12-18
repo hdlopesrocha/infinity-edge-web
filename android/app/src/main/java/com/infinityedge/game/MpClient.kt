@@ -1815,18 +1815,25 @@ class MpClient(
             val players = hostPlayerList()
             val hostPub = pubkeyProvider()
             val hostTeam = players.firstOrNull()?.team?.ifEmpty { null } ?: (teamsValue.firstOrNull() ?: "team1")
-            val winners = ArrayList<Pair<String, String>>()
-            val losers = ArrayList<String>()
-            if (!voided) {
-                val hostWon = won
-                if (hostWon) winners.add(Pair(hostPub, lud16Provider())) else losers.add(hostPub)
-                for (slot in hostAuthedSlots()) {
-                    val team = slot.team.ifEmpty { teamsValue.firstOrNull() ?: "team1" }
-                    val sameTeam = team == hostTeam
-                    if (hostWon == sameTeam) winners.add(Pair(slot.guestPubkey, slot.lud16)) else losers.add(slot.guestPubkey)
-                }
-            }
-            val perWinner = if (winners.isNotEmpty()) (amount + winners.size - 1) / winners.size else 0
+            val defaultTeam = teamsValue.firstOrNull() ?: "team1"
+            val settle = BetSettlement.compute(
+                hostWon = won,
+                draw = voided,
+                hostPubkey = hostPub,
+                hostTeam = hostTeam,
+                hostLud16 = lud16Provider(),
+                amountSats = amount,
+                guests = hostAuthedSlots().map { slot ->
+                    BetSettlement.Guest(
+                        pubkey = slot.guestPubkey,
+                        team = slot.team.ifEmpty { defaultTeam },
+                        lud16 = slot.lud16,
+                    )
+                },
+            )
+            val winners = settle.winners
+            val losers = settle.losers
+            val perWinner = settle.perWinner
             val payload = JsonObject().apply {
                 addProperty("t", "settle")
                 addProperty("voided", voided)

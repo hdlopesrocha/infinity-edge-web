@@ -349,6 +349,9 @@ class EngineHost {
   double netPingSentAt_ = -1.0;
   bool debugOverlay_ = false;
   bool debugFinish_ = false;
+  std::string captureMode_;
+  bool captureFrozen_ = false;
+  bool captureLogged_ = false;
   bool sharpOverlayLogged_ = false;
   double hudTimer_ = 0.0;
   double logTimer_ = 0.0;

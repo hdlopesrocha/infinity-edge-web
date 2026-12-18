@@ -105,6 +105,7 @@ adb shell setprop debug.ie.result off   # or: victory | gold | silver | bronze |
 adb shell setprop debug.ie.overlay 1    # debug metrics panel over the live HUD (0/off hides it)
 adb shell setprop debug.ie.simulate-loss 1   # one-shot hook: force the VK_ERROR_DEVICE_LOST rebuild path
 adb shell setprop debug.ie.finish 1          # one-shot hook: win after countdown + 180 ghost records (saves ghost/scores)
+adb shell setprop debug.ie.capture menu      # deterministic frozen scene: menu|settings|briefing-tt-easy-01|game-ctf-easy
 ```
 
 Runtime logging (`InfinityEdge` tag) reports Vulkan device/capabilities, the
@@ -153,6 +154,29 @@ adb shell wm size 1280x640 && adb shell wm density 160
 adb shell settings put secure immersive_mode_confirmations confirmed
 ```
 
+## Deterministic Android visual gate
+
+`tools/android-visual-gate.mjs` captures four frozen scenes (`menu`, `settings`,
+`briefing-tt-easy-01`, `game-ctf-easy`) via the `debug.ie.capture` native hook
+and compares them against committed baselines in
+`tests/visual-baselines/android/` using the same SSIM/PSNR/MAE tolerances as
+the Web gate. The script clears app data first for repeatability.
+
+```sh
+export ANDROID_SERIAL=emulator-5556   # when multiple devices are attached
+adb install -r android/app/build/outputs/apk/debug/app-debug.apk
+npm run android:visual:gate
+npm run android:visual:update          # refresh baselines after review
+```
+
+Local Android 15 x86_64 SwiftShader evidence (1280x640): the gate passed
+twice (`menu`/`settings`/`briefing-tt-easy-01` SSIM 1.0000; `game-ctf-easy`
+SSIM 0.9997-0.9998, PSNR 53+). `.github/workflows/release.yml` enables KVM and
+runs the same gate on `reactivecircus/android-emulator-runner@v2` (API 35
+`google_apis` x86_64, SwiftShader) before creating a release; the local gate is
+verified, while the remote Actions run cannot be triggered from this
+environment.
+
 ## Controls (native Web-parity layout)
 
 - Touch: left 2/3 of the screen is an analog stick (origin at the press point,
@@ -169,9 +193,15 @@ adb shell settings put secure immersive_mode_confirmations confirmed
   (edge-latched so a short press is not lost), D-pad fallback. Injected
   gamepad `BUTTON_START` pause/resume was verified on the emulator
   (`adb shell input gamepad keyevent KEYCODE_BUTTON_START`, screen 16→17→16
-  in 1.1.30); `adb shell input` only exposes scroll axes for joystick events,
-  so analog stick/trigger axes need a physical controller to exercise end to
-  end.
+  in 1.1.30); 1.1.31 injected a synthetic `SOURCE_JOYSTICK` `ACTION_MOVE`
+  with `AXIS_RTRIGGER=1` via `InputManagerGlobal` and verified the CTF ship
+  accelerated (`sharp ship overlay active`), exercising the analog-axis
+  adapter path. A physical controller is still needed for real hardware
+  calibration/rumble. Mouse/trackpad hover is forwarded by
+  `MainActivity.dispatchGenericMotionEvent` (`ACTION_HOVER_MOVE` →
+  `nativePointerHover`) and was screenshot-verified by injecting a mouse hover
+  event (`adb shell input mouse motionevent MOVE` cannot generate hover because
+  InputDispatcher rejects it as an unmatched `ACTION_MOVE`).
 - Gyro/VR: tap the VR goggles in the menu/game chrome to toggle. In menus a
   gaze cursor follows head yaw/pitch and dwells on the hovered region for
   VR Dwell Time seconds before activating it (Web GazeCursor). In a live
@@ -226,9 +256,12 @@ adb shell settings put secure immersive_mode_confirmations confirmed
 
 `com.infinityedge.game.SettingsActivity` is a Compose screen showing queried
 Vulkan device capabilities and engine info via a JNI boundary
-(`nativeDeviceInfo`). It is exported for explicit diagnostics launching
-(`adb shell am start -n com.infinityedge.game/.SettingsActivity`); in-game
-menus/HUD remain part of the engine rendering.
+(`nativeDeviceInfo`). It is exported only in debug builds via the debug
+source-set manifest (`adb shell am start -n com.infinityedge.game/.SettingsActivity`);
+the main/release manifest keeps `android:exported="false"`. Debug builds also
+use `android/app/src/debug/res/xml/ie_network_security.xml` (cleartext WebSocket
+relays + local user CA trust for mock LNURL endpoints); release does not
+reference it. In-game menus/HUD remain part of the engine rendering.
 
 ## Implemented native features (this build)
 
@@ -279,8 +312,14 @@ menus/HUD remain part of the engine rendering.
   by resume on focus gain. With `RECORD_AUDIO`, real output-mix FFT data logged
   `music visualizer data: energy=... bass=... rate=...` for both tracks (the
   `AudioFocusPolicy` 0.25x app-duck path remains JVM-tested for older dispatch
-  behavior). Physical speaker/headset output and telephony focus events remain
-  unverified; emulator validation uses the WAV backend, not `-no-audio`.
+  behavior). 1.1.31 additionally captured a menu-click SoundPool button SFX in
+  the WAV backend with music muted (RMS −58.4 dBFS, peak −48.9 dBFS),
+  validated actual `VoiceChat.play` 440 Hz PCM output in WAV (RMS −27.78 dBFS,
+  peak −20.53 dBFS, FFT ~437.7 Hz), and validated actual `VoiceChat.enable`
+  capture with emulator WAV microphone input (`qemu_in.wav` 440 Hz,
+  `-allow-host-audio`): `enable=true maxLevel=0.12507`. Physical speaker/
+  headset/microphone output and telephony focus events remain unverified;
+  emulator validation uses the WAV backend, not `-no-audio`.
 - Kotlin platform services (`GameServices.kt`, `NostrCrypto.kt`,
   `RelayPool.kt`, `SecureStore.kt`): Android Keystore AES-256-GCM storage for
   the Nostr nsec and NWC URI, BIP-340/NIP-19/NIP-04 crypto (JVM unit tested),
@@ -337,7 +376,7 @@ menus/HUD remain part of the engine rendering.
 - Launcher icon: adaptive + legacy mipmaps generated from the shared ship
   artwork (`res/mipmap-*/ic_launcher*`, `mipmap-anydpi-v26/*.xml`,
   `@color/ic_launcher_background`); manifest sets `android:icon` and
-  `android:roundIcon`. Version 1.1.30 (versionCode 35).
+  `android:roundIcon`. Version 1.1.31 (versionCode 36).
 
 ## Current limitations / untested configurations
 
@@ -361,8 +400,8 @@ menus/HUD remain part of the engine rendering.
   report of 2 query pools (abrupt SIGKILL) remain. Launcher icon includes a monochrome
   themed-icon layer (`ic_launcher_monochrome.png` + `<monochrome>`); native
   menus/pause/result support mouse-hover and VR-gaze hover highlights
-  (touch has no hover state; adb synthetic mouse-move did not exercise the
-  native mouse-hover path in the test emulator). SwiftShader multi-pass emulator FPS
+  (touch has no hover state; mouse hover forwarding was added and
+  screenshot-verified with an injected `ACTION_HOVER_MOVE` in 1.1.31). SwiftShader multi-pass emulator FPS
   is ~10-14 at 1280x640 full scale, ~30 at q2 scale 0.70 (hardware GPU
   measurement pending).
 - Multiplayer: WebRTC host/guest and direct `ie-server` join work. Mid-match
@@ -380,19 +419,28 @@ menus/HUD remain part of the engine rendering.
 - Social: relay list is editable through a native prompt; live DM/profile
   polling works when relays are reachable; contact picker/history paging are
   absent on Web too (native adds editable relay list).
-- NWC wallet: NIP-47 encryption/relay flow, Keystore persistence and UI were
-  verified on the emulator against the local NIP-01 relay and a protocol-
-  compatible mock wallet (`get_balance` = 1,234 sats, `make_invoice` copied to
-  clipboard, balance auto-refreshed after app restart). A real wallet service,
-  `pay_invoice` and shop LNURL-pay purchase are implemented but not tested
-  against live services; without `VITE_IE_SHOP_LUD16` the shop is read-only.
+- NWC wallet / shop / bet payout / score profiles: NIP-47 encryption/relay
+  flow, Keystore persistence and UI were verified on the emulator against the
+  local NIP-01 relay and a protocol-compatible mock wallet (`get_balance` =
+  1,234 sats, `make_invoice` copied to clipboard, balance auto-refreshed after
+  app restart). 1.1.31 extended this with a local HTTPS LUD-16/LNURL-pay
+  server (debug-only user-CA trust): buying Sniper (300 sats) fetched a real
+  LNURL callback invoice, the mock wallet paid `pay_invoice` with a preimage,
+  and the Shop UI showed `sniper unlocked`/`Sniper OWNED`; the actual
+  `GameServices.payBetWinnersBlocking` returned `paid 1 winner(s) 50 sats`
+  against the mock LNURL/wallet; `BetSettlement` has 4 JVM tests; a signed
+  kind 30078 score profile published after `debug.ie.finish` was fetched and
+  verified from the local relay. Live mainnet wallet/seller/LNURL services and
+  public-relay publication still require live credentials and are not tested;
+  without `VITE_IE_SHOP_LUD16` the shop is read-only.
 - Gamepad `BUTTON_START` pause/resume is emulator-verified via synthetic
-  `adb shell input gamepad` events; analog stick/trigger axes and physical
-  controller behavior are untested on hardware (`adb shell input` joystick
-  scroll only accepts scroll axes). VR stereo split-view + gyro look + per-eye
-  HUD/touch are verified on the emulator; WebXR/OpenXR headset sessions and a
-  VR world-space menu plane are not ported (Web `xr.ts` integration path is
-  now covered by `tests/xr-mock.test.ts` with a mock runtime); no configurable
+  `adb shell input gamepad` events, and 1.1.31 injected a synthetic
+  `SOURCE_JOYSTICK` `AXIS_RTRIGGER=1` event to drive CTF throttle (`sharp
+  ship overlay active`); physical controller behavior/analog calibration is
+  untested on hardware. VR stereo split-view + gyro look + per-eye HUD/touch
+  are verified on the emulator; WebXR/OpenXR headset sessions and a VR
+  world-space menu plane are not ported (Web `xr.ts` integration path is
+  covered by `tests/xr-mock.test.ts` with a mock runtime); no configurable
   touch layout yet.
 - High-score rows are saved locally as per-match GameScore groups (best 10
   groups per board, shared match timestamp, Web `hashCode` ordering) and
@@ -422,7 +470,10 @@ menus/HUD remain part of the engine rendering.
   emulator-verified (status 0/2/3 via `thermalservice override-status`);
   real thermal throttling transitions and hardware pacing benefit still need
   a physical-device test.
-- `SettingsActivity` is exported for diagnostics; restrict or gate behind debug
-  builds before production release.
+- Android live visual capture in CI: local deterministic gate verified
+  (`npm run android:visual:gate`, 4 committed baselines), and the release
+  workflow now includes a KVM + Android emulator step; execution on GitHub
+  Actions has not been observed from this local environment. No
+  depth/object-mask comparison channels yet.
 - If a tool is missing, builds stop with an explicit error (no silent
   fallbacks); report missing SDK/NDK/device validation honestly.
