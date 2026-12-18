@@ -52,6 +52,15 @@ Validation date: 2026-12-18 (native services / WebRTC multiplayer host+guest + h
   Android `:app:assembleDebug`, API 35 emulator Android visual regression gate,
   APK asset checks) and published `InfinityEdge-android.apk`
   (`https://github.com/hdlopesrocha/infinity-edge-web/releases/tag/v1.1.33`).
+- Game-styled landing page release v1.1.34: `src/views/HomeView.vue` rebuilt
+  around the live WebGL menu backdrop, translucent sharp game panels, original
+  game logo/icons/buttons, mission-briefing holo card, mode/feature cards and
+  the sticky ACTIONS rail; verified with `npm run typecheck`, `npm test`
+  (337 passed/1 skipped), `npm run build` and `boot-e2e` PASS. GitHub Actions
+  run `50382201616` completed successfully (shared validation, Web tests/build/
+  visual gate, Android `:app:assembleDebug`, API 35 emulator visual gate, APK
+  checks) and published `InfinityEdge-android.apk`
+  (`https://github.com/hdlopesrocha/infinity-edge-web/releases/tag/v1.1.34`).
 - Visual parity tooling: `tools/visual-parity.mjs` decodes Chrome/adb PNG
   captures and computes SSIM/PSNR/MAE/mean colour delta with ignore masks and
   optional diff PNGs; `tests/visual-parity.test.ts` (5 tests) covers codec

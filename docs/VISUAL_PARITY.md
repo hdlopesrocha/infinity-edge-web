@@ -138,8 +138,9 @@ waits for that marker, writes `tests/visual-results/android/<scene>.png` via
 SSIM 1.0000 (bit-identical), `game-ctf-easy` SSIM 0.9997-0.9998 / PSNR 53+
 (frozen `READY IN 5` countdown frame). The release workflow adds a KVM +
 `reactivecircus/android-emulator-runner@v2` API 35 step that installs the
-debug APK and runs the gate before releasing; the tag v1.1.31, v1.1.32 and
-v1.1.33 GitHub Actions runs completed successfully with that step passing.
+debug APK and runs the gate before releasing; the tag v1.1.31, v1.1.32,
+v1.1.33 and v1.1.34 GitHub Actions runs completed successfully with that step
+passing.
 
 ## Scope and current coverage
 
@@ -153,7 +154,7 @@ v1.1.33 GitHub Actions runs completed successfully with that step passing.
   above (run locally and in the release workflow).
 - Deterministic Android regression baseline: 4 committed 1280x640 scenes
   under `tests/visual-baselines/android/` with the frozen-scene adb gate;
-  verified locally and in the tag v1.1.31/v1.1.32/v1.1.33 GitHub Actions emulator steps. Android
+  verified locally and in the tag v1.1.31/v1.1.32/v1.1.33/v1.1.34 GitHub Actions emulator steps. Android
   vs Web same-scene comparison still uses `visual-parity.mjs manifest` with
   `ignore` masks for animated backgrounds.
 - Not implemented: depth/object-mask comparison channels. HUD fonts and

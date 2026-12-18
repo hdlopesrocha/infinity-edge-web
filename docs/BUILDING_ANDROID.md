@@ -174,8 +174,8 @@ twice (`menu`/`settings`/`briefing-tt-easy-01` SSIM 1.0000; `game-ctf-easy`
 SSIM 0.9997-0.9998, PSNR 53+). `.github/workflows/release.yml` enables KVM and
 runs the same gate on `reactivecircus/android-emulator-runner@v2` (API 35
 `google_apis` x86_64, SwiftShader) before creating a release. The tag v1.1.31,
-v1.1.32 and v1.1.33 GitHub Actions runs completed successfully with the Android
-visual regression gate step passing and published the APK asset.
+v1.1.32, v1.1.33 and v1.1.34 GitHub Actions runs completed successfully with
+the Android visual regression gate step passing and published the APK asset.
 
 ## Controls (native Web-parity layout)
 
@@ -482,8 +482,8 @@ reference it. In-game menus/HUD remain part of the engine rendering.
   real thermal throttling transitions and hardware pacing benefit still need
   a physical-device test.
 - Android live visual capture in CI: deterministic gate verified locally
-  (`npm run android:visual:gate`, 4 committed baselines) and in the tag v1.1.31
-  GitHub Actions release run (KVM + Android emulator step passed). No
+  (`npm run android:visual:gate`, 4 committed baselines) and in the tag v1.1.31+
+  GitHub Actions release runs (KVM + Android emulator step passed). No
   depth/object-mask comparison channels yet.
 - If a tool is missing, builds stop with an explicit error (no silent
   fallbacks); report missing SDK/NDK/device validation honestly.
